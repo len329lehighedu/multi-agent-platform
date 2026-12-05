@@ -117,7 +117,11 @@ unit tests with the module's interpreter, loads the entry file as a Bokeh app an
 (a provider error, or an artifact rejected after its repair) it restarts at that step and keeps every
 artifact accepted before it (event `workflow.retried` with `step` and `agent_id`). When the build stopped
 while the Builder was writing (such as an output limit) it builds again from the approved plan (event
-`build.retried`). It returns 400 in any other state. A rejected artifact is kept in the run's records at
+`build.retried`). It returns 400 in any other state. An optional body `{"note": "..."}` (at most 1,000 characters) is the developer's guidance for a retried planning step: it is recorded on `workflow.retried` and added to that agent's instructions for this retry only.
+
+`GET /runs/{run_id}` also returns `can_retry` and `recovery`: for a run that stopped on a failure (`agent.failed`, `build.failed`, `revision.failed`) and has not recovered since, `{"kind", "title", "reason", "detail", "actions"}` in plain words, else `null`. `kind` is `budget`, `too_long`, `service`, `invalid_artifact`, `error`, `tests_fail`, `feature_rolled_back` or `change_undone`. Each action has `action` (`retry`, `change`, `new_run` or `wait`), `label`, `hint`, and optionally `prefill` (suggested text) and `note: true` (a retry that asks the developer for a note). Computed from events (`recovery.py`), no model tokens.
+
+A rejected artifact is kept in the run's records at
 `artifacts/rejected/<name>-<attempt>.json`; `artifact.rejected` gives that `path`.
 
 Names are compared loosely across artifacts (case, spacing and a trailing "(note)" do not matter), and
