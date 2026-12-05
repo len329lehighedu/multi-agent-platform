@@ -11,8 +11,39 @@ const SPECIALISTS = [
 ];
 const NAMES = { [HUB.id]: HUB.name, ...Object.fromEntries(SPECIALISTS.map((a) => [a.id, a.name])) };
 const LABELS = { idle: 'Idle', running: 'Working', waiting: 'Needs you', done: 'Done', failed: 'Failed' };
+// Server stage names stay in the data; the console reads them as protocol steps.
+const STAGE_LABELS = { intake: 'Scope', planning: 'Plan', architecture: 'Design', building: 'Build', qa: 'Test', review: 'Review' };
+const TONE_ICON = { blue: 'arrow', green: 'check', amber: 'alert', red: 'x', '': 'dot' };
 
-const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {} };
+const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {}, eventTime: null, failure: null, pendingFailure: null, pendingMessages: new Map(), replayUntil: 0 };
+
+function icon(name, className = '') {
+  const node = svg('svg', { class: `icon ${className}`.trim(), 'aria-hidden': 'true' });
+  svg('use', { href: `#i-${name}` }, node);
+  return node;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function ago(iso) {
+  if (!iso) return '';
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return 'just now';
+  const units = [[86400 * 365, 'y'], [86400 * 30, 'mo'], [86400, 'd'], [3600, 'h'], [60, 'min']];
+  const [size, unit] = units.find(([s]) => seconds >= s);
+  return `${Math.floor(seconds / size)} ${unit} ago`;
+}
+
+function clock(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
 
 function svg(tag, attrs = {}, parent) {
   const node = document.createElementNS(SVG, tag);
@@ -81,29 +112,161 @@ function renderStages(current) {
   const at = STAGES.indexOf(current === 'repair' ? 'qa' : current);
   STAGES.forEach((name, index) => {
     const item = document.createElement('li');
-    item.textContent = name;
+    item.textContent = STAGE_LABELS[name];
+    item.title = STAGE_LABELS[name];
     item.className = index < at ? 'done' : index === at ? 'current' : '';
+    if (index === at) item.setAttribute('aria-current', 'step');
+    if (index < at) item.append(el('span', 'visually-hidden', ', done'));
     stages.append(item);
   });
 }
 
-// Agent activity is rendered inline in the chat feed, in event order.
-function addTimeline(text, tone, detail) {
+// Agent activity is rendered inline in the chat feed, in event order. Consecutive steps fold into one
+// row (like tool calls in a coding agent): the row shows how many steps and the latest one.
+function activityGroup() {
+  const messages = $('#messages');
+  const last = messages.lastElementChild;
+  if (last?.classList.contains('activity')) return last;
+  const group = el('details', 'activity');
+  const summary = document.createElement('summary');
+  summary.append(icon('chevron', 'chev'), icon('dot', 'act-tone'), el('span', 'act-count'), el('span', 'act-last'));
+  group.append(summary, el('ol', 'act-list'));
+  messages.append(group);
+  markLive();
+  return group;
+}
+
+function addTimeline(text, tone = '', detail, options = {}) {
   $('#messages .empty')?.remove();
-  const item = document.createElement('div');
-  item.className = `evt ${tone || ''}`;
-  const title = document.createElement('span');
-  title.className = 'evt-title';
-  title.textContent = text;
-  item.append(title);
-  if (detail) {
-    const small = document.createElement('span');
-    small.className = 'evt-detail';
-    small.textContent = detail.length > 180 ? `${detail.slice(0, 180)}…` : detail;
-    item.append(small);
+  const group = activityGroup();
+  const item = el('li', `evt ${tone}`);
+  item.append(icon(TONE_ICON[tone] || 'dot'), el('span', 'evt-title', text), el('time', 'evt-time', clock(state.eventTime)));
+  if (detail) item.append(el('span', 'evt-detail', detail.length > 280 ? `${detail.slice(0, 280)}…` : detail));
+  if (options.files?.length) {
+    const chips = el('span', 'file-chips');
+    options.files.forEach((path) => {
+      const chip = el('button', 'file-chip');
+      chip.type = 'button';
+      chip.dataset.openFile = path;
+      chip.setAttribute('aria-label', `Open ${path} in Files`);
+      chip.append(icon('file'), el('span', '', path));
+      chips.append(chip);
+    });
+    item.append(chips);
   }
-  $('#messages').append(item);
+  const list = group.querySelector('.act-list');
+  list.append(item);
+  const count = list.children.length;
+  // The row keeps a failure once it holds one (a rejection is usually repaired a step later) and
+  // otherwise names the latest step that says something (skill loading does not).
+  const rank = { red: 1 };
+  const worst = group.dataset.tone || '';
+  const shown = (rank[worst] || 0) > (rank[tone] || 0) ? worst : tone || worst;
+  if (shown !== worst || tone || count === 1) {
+    group.dataset.tone = shown;
+    group.querySelector('.act-last').textContent = shown === tone ? text : group.querySelector('.act-last').textContent;
+  }
+  group.className = `activity ${group.dataset.tone || ''}${group.classList.contains('live') ? ' live' : ''}`;
+  group.querySelector('.act-tone use').setAttribute('href', `#i-${TONE_ICON[group.dataset.tone || ''] || 'dot'}`);
+  group.querySelector('.act-count').textContent = plural(count, 'step');
   $('#messages').scrollTop = $('#messages').scrollHeight;
+}
+
+// The newest activity row breathes while the agents work.
+function markLive() {
+  const groups = $('#messages').querySelectorAll('.activity');
+  groups.forEach((group, index) => group.classList.toggle('live', state.phase === 'running' && index === groups.length - 1));
+}
+
+/* ---------- message text: a small, safe Markdown subset ---------- */
+// Agent messages are plain text with light structure: "PROJECT PLAN: <title>", a short heading line
+// followed by "- " items, "Label: value" lines, and evidence lines such as "T2: passed — ...".
+// This builds DOM nodes (never innerHTML) for headings, lists, paragraphs, **bold**, `code` and
+// fenced code, and turns test outcomes into status marks.
+const OUTCOME = /^(passed|pass|failed|fail|not[ _]run|skipped|blocked|ready for review)\b/i;
+const OUTCOME_TONE = { pass: 'ok', passed: 'ok', 'ready for review': 'ok', failed: 'bad', fail: 'bad', blocked: 'bad' };
+
+function inline(target, text) {
+  // `code` and **bold**; everything else is text.
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  parts.forEach((part) => {
+    if (!part) return;
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) target.append(el('code', '', part.slice(1, -1)));
+    else if (part.startsWith('**') && part.endsWith('**') && part.length > 4) target.append(el('strong', '', part.slice(2, -2)));
+    else target.append(part);
+  });
+  return target;
+}
+
+// "AC1: text", "T2: passed — text", "Algorithm: SINDy": bold the label, mark an outcome.
+function labelled(target, text) {
+  const match = text.match(/^([A-Z][\w.]{0,7}|[A-Z][A-Za-z]+(?: [a-z]+){0,3}):\s+(.*)$/);
+  if (!match) return inline(target, text);
+  target.append(el('strong', 'md-label', `${match[1]}:`), ' ');
+  let rest = match[2];
+  const outcome = rest.match(OUTCOME);
+  if (outcome) {
+    const word = outcome[1].toLowerCase().replace('_', ' ');
+    target.append(el('span', `outcome ${OUTCOME_TONE[word] || 'idle'}`, word));
+    rest = rest.slice(outcome[0].length).replace(/^\s*[—–-]\s*/, ' ').replace(/^\s*\.\s*$/, '');
+  }
+  return inline(target, rest);
+}
+
+function renderMarkdown(text) {
+  const root = el('div', 'md');
+  const lines = text.replace(/\r/g, '').split('\n');
+  let para = null;
+  let list = null;
+  const close = () => { para = null; list = null; };
+  const isItem = (line) => /^\s*([-*•]|\d+[.)])\s+/.test(line || '');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      const code = [];
+      for (i += 1; i < lines.length && !lines[i].trim().startsWith('```'); i++) code.push(lines[i]);
+      const pre = el('pre', 'md-code');
+      pre.append(el('code', '', code.join('\n')));
+      root.append(pre);
+      close();
+      continue;
+    }
+    if (!trimmed) { close(); continue; }
+    const plan = trimmed.match(/^PROJECT PLAN:\s*(.+)$/);
+    const hash = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    const next = lines.slice(i + 1).find((l) => l.trim());
+    const shortHeading = !list && trimmed.length <= 64 && !/[.;,!?]$/.test(trimmed) && !isItem(line) && isItem(next) && !/^\S+:\s/.test(trimmed);
+    if (plan || hash || shortHeading) {
+      const level = plan || (hash && hash[1].length <= 2) ? 'h3' : 'h4';
+      root.append(inline(el(level, `md-${level}`), plan ? plan[1] : hash ? hash[2] : trimmed.replace(/:$/, '')));
+      close();
+      continue;
+    }
+    const item = line.match(/^\s*([-*•]|\d+[.)])\s+(.*)$/);
+    if (item) {
+      const ordered = /\d/.test(item[1]);
+      if (!list || list.tagName !== (ordered ? 'OL' : 'UL')) {
+        list = el(ordered ? 'ol' : 'ul');
+        root.append(list);
+      }
+      para = null;
+      list.append(labelled(el('li'), item[2]));
+      continue;
+    }
+    list = null;
+    if (para) para.append(el('br'));
+    else {
+      para = el('p');
+      root.append(para);
+    }
+    labelled(para, trimmed);
+  }
+  return root;
+}
+
+function initials(name) {
+  return name.split(/\s+/).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
 }
 
 function addMessage(message) {
@@ -114,8 +277,9 @@ function addMessage(message) {
   item.className = `msg ${message.role === 'user' ? 'user' : 'agent'}${message.content.includes('PROJECT PLAN:') ? ' plan' : ''}`;
   const who = document.createElement('small');
   who.textContent = message.role === 'user' ? 'You' : NAMES[message.agent_id] || 'Agent';
-  const body = document.createElement('div');
-  body.textContent = message.content;
+  who.dataset.initials = initials(who.textContent);
+  // Your own words stay verbatim; agent text gets its structure back.
+  const body = message.role === 'user' ? el('div', '', message.content) : renderMarkdown(message.content);
   item.append(who, body);
   $('#messages').append(item);
   $('#messages').scrollTop = $('#messages').scrollHeight;
@@ -135,15 +299,150 @@ async function syncMessages() {
 }
 
 /* ---------- phase (composer state) ---------- */
+/* ---------- failure card ---------- */
+// A failure is a decision, not a dead end: a plain reason, the raw error folded away, and the actions
+// that lead somewhere. The server words it (`recovery` on GET /runs/{id}, docs/api-contract.md):
+// {title, reason, detail, actions: [{action: retry|change|new_run|wait, label, hint, prefill?, note?}]}.
+// Failure events arm a client-side card at once (setFailure, shown by the next setPhase) and then ask
+// the server for its wording (scheduleRecovery). Any other phase change clears the card.
+
+function plainReason(error = '') {
+  if (/output limit/i.test(error)) return 'The answer grew longer than one reply allows. Ask for less at once, or split the work into smaller changes.';
+  const rejected = error.match(/^(\w+) rejected after repair/);
+  if (rejected) return `Its ${rejected[1].replace(/_/g, ' ')} failed the platform's checks twice, so the step stopped before anything was written.`;
+  if (/request failed|rate limit|overloaded|timed? ?out/i.test(error)) return 'The model service did not answer properly. This is usually temporary.';
+  if (/budget/i.test(error)) return 'The spending limit was reached, so no further calls were made.';
+  return 'The step stopped with an error.';
+}
+
+function setFailure(failure) {
+  state.pendingFailure = failure;
+}
+
+const ACTION_LABEL = { retry: 'Retry', change: 'Describe the problem', new_run: 'Start a new run' };
+
+function renderFailure() {
+  const failure = state.failure;
+  $('#failure-card').hidden = !failure;
+  closeNote();
+  if (!failure) return;
+  $('#failure-title').textContent = failure.title;
+  $('#failure-reason').textContent = failure.reason;
+  $('#failure-more').hidden = !failure.detail;
+  $('#failure-more').open = false;
+  $('#failure-detail').textContent = failure.detail || '';
+  const actions = (failure.actions || []).filter((a) => ACTION_LABEL[a.action] && (a.action !== 'retry' || state.canRetry));
+  // `wait` has nothing to press: it reads as the hint line.
+  const wait = (failure.actions || []).find((a) => a.action === 'wait');
+  const defaultHint = wait ? [wait.label, wait.hint].filter(Boolean).join('. ') : actions[0]?.hint || '';
+  $('#failure-hint').textContent = defaultHint;
+  $('#failure-actions').replaceChildren(...actions.map((action, index) => {
+    // The first action is the recommended one.
+    const button = el('button', index ? 'ghost' : 'primary', action.label || ACTION_LABEL[action.action]);
+    button.type = 'button';
+    if (action.hint) button.title = action.hint;
+    const showHint = () => { $('#failure-hint').textContent = action.hint || defaultHint; };
+    button.addEventListener('mouseenter', showHint);
+    button.addEventListener('focus', showHint);
+    button.addEventListener('click', () => runFailureAction(action));
+    return button;
+  }));
+  $('#failure-actions').hidden = !actions.length;
+}
+
+function runFailureAction(action) {
+  if (action.action === 'retry' && action.note) return openNote(action);
+  if (action.action === 'retry') return retryRun();
+  if (action.action === 'change') return describeProblem(action.prefill);
+  if (action.action === 'new_run') {
+    resetConsole();
+    if (action.prefill) $('#prompt').value = action.prefill;
+    $('#prompt').focus();
+  }
+}
+
+function openNote(action) {
+  const agent = action.label.match(/note to the (.+)$/i)?.[1];
+  $('#failure-note-label').textContent = agent ? `Note to the ${agent}` : 'Note to the agent';
+  $('#failure-note-text').value = action.prefill || '';
+  $('#failure-note-count').textContent = $('#failure-note-text').value.length;
+  $('#failure-note').hidden = false;
+  $('#failure-actions').hidden = true;
+  $('#failure-hint').hidden = true;
+  $('#failure-note-text').focus();
+}
+
+function closeNote(focus = false) {
+  $('#failure-note').hidden = true;
+  $('#failure-hint').hidden = false;
+  $('#failure-actions').hidden = !$('#failure-actions').children.length;
+  if (focus) $('#failure-actions button')?.focus();
+}
+
+function describeProblem(prefill = '') {
+  const change = document.querySelector('input[name=mode][value=change]');
+  if (change) change.checked = true;
+  $('#prompt').placeholder = 'Describe what is wrong, what you expected, and where you saw it…';
+  if (prefill && !$('#prompt').value.trim()) $('#prompt').value = prefill;
+  $('#prompt').focus();
+  $('#prompt').setSelectionRange($('#prompt').value.length, $('#prompt').value.length);
+}
+
+async function retryRun(note = '') {
+  state.canRetry = false;
+  setPhase('running');
+  try {
+    const options = { method: 'POST' };
+    if (note) options.body = JSON.stringify({ note });
+    await api(`/api/v1/runs/${state.runId}/retry`, options);
+    openStream(state.cursor);
+  } catch (error) {
+    showError(error.message);
+    setPhase('failed');
+    scheduleRecovery();
+  }
+}
+
+// The server's wording for the current failure. Applied only while the console still shows that
+// failure (not after a retry started) and only if the server has seen every event the console has.
+let recoveryTimer = null;
+function scheduleRecovery() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = setTimeout(loadRecovery, 250);
+}
+
+async function loadRecovery() {
+  const runId = state.runId;
+  if (!runId) return;
+  let run;
+  try { run = await api(`/api/v1/runs/${runId}`); } catch (error) { console.error(error); return; }
+  if (runId !== state.runId || (run.events.at(-1)?.sequence ?? 0) < state.cursor) return;
+  if (state.phase !== 'failed' && !(state.phase === 'built' && state.failure)) return;
+  state.canRetry = Boolean(run.can_retry);
+  if (run.recovery) state.failure = run.recovery;
+  renderFailure();
+  if (state.phase === 'failed') $('#status').textContent = state.canRetry ? 'Run failed. Retry the step, or start a new run.' : 'Run failed. Start a new run.';
+}
+
 function setPhase(phase, hint = '') {
   state.phase = phase;
+  state.failure = state.pendingFailure;
+  state.pendingFailure = null;
   const locked = phase === 'running' || phase === 'plan' || phase === 'failed' || phase === 'criterion';
   $('#criterion-box').hidden = phase !== 'criterion';
   $('#prompt').disabled = locked;
   $('#send').disabled = locked;
-  $('#approve').hidden = phase !== 'plan';
+  $('#plan-gate').hidden = phase !== 'plan';
   if (phase !== 'failed') state.canRetry = false;
-  $('#retry').hidden = !(phase === 'failed' && state.canRetry);
+  // Without a card (a run reopened mid-failure, an older event), Retry still gets one.
+  if (phase === 'failed' && !state.failure) {
+    state.failure = { title: 'The run stopped', reason: hint || 'Start a new run.', actions: [{ action: 'retry' }, { action: 'new_run' }] };
+    hint = '';
+  }
+  renderFailure();
+  $('#status').dataset.phase = phase;
+  $('#stages').dataset.phase = phase;
+  markLive();
   if (phase === 'built' && $('#mode-row').hidden) document.querySelector('input[name=mode][value=change]').checked = true;
   const directChange = phase === 'idle' && !state.runId && state.project?.has_module;
   if (directChange && $('#mode-row').hidden) document.querySelector('input[name=mode][value=change]').checked = true;
@@ -159,29 +458,63 @@ function setPhase(phase, hint = '') {
   };
   $('#status').textContent = text[phase];
   $('#hint').hidden = !hint;
-  $('#hint').textContent = hint;
+  $('#hint-text').textContent = hint;
   if (phase === 'waiting' || phase === 'plan' || phase === 'criterion') setChat(true);
   updateRail();
   $('#module-busy').hidden = !(phase === 'running' && state.project?.versions);
   syncEditor();
-  $('#prompt').placeholder = phase === 'waiting' ? 'Type your answer…' : phase === 'built' || directChange ? 'Describe a change (layout, labels, colours…) or a new feature' : '';
+  $('#prompt').placeholder = {
+    idle: 'Describe the module: what learners explore, the data, the method, how you will know it works…',
+    waiting: 'Type your answer…',
+    running: 'Agents are working. You can answer when they ask.',
+    plan: 'The chat reopens after you approve the plan, or start a new run.',
+    criterion: 'Decide on the threshold above.',
+    failed: 'Choose what to do next above.',
+    built: 'Describe a change (layout, labels, colours…) or a new feature',
+  }[phase] || '';
+  if (directChange) $('#prompt').placeholder = 'Describe a change (layout, labels, colours…) or a new feature';
   if (directChange) $('#status').textContent = 'Describe a change, or plan a new feature.';
   if (phase === 'waiting') $('#prompt').focus();
 }
 
 /* ---------- workspace: tabs, live module, files, collapsible chat ---------- */
-const TABS = ['module', 'agents', 'files', 'usage'];
+const TABS = ['module', 'checks', 'agents', 'files', 'usage'];
 
 function showTab(name) {
   state.tab = name;
   TABS.forEach((tab) => {
     $(`#panel-${tab}`).hidden = tab !== name;
     $(`#tab-${tab}`).setAttribute('aria-selected', String(tab === name));
+    $(`#tab-${tab}`).tabIndex = tab === name ? 0 : -1;
   });
   $('#preview-reload').hidden = name !== 'module';
-  if (name === 'files') loadFiles();
   if (name === 'usage') loadUsage();
+  if (name === 'checks') loadChecks();
   if (name === 'module') ensurePreview(false);
+  return name === 'files' ? loadFiles() : Promise.resolve();
+}
+
+// ARIA tab pattern: arrows, Home and End move between tabs and select them.
+function tabKeys(event) {
+  const at = TABS.indexOf(state.tab);
+  const next = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: TABS.length - 1 }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const name = TABS[(next + TABS.length) % TABS.length];
+  showTab(name);
+  $(`#tab-${name}`).focus();
+}
+
+async function openFromChat(path) {
+  // Keep an open file (and its unsaved edits) when the Files tab is already showing.
+  if (state.tab !== 'files' || !$('#file-list').children.length) await showTab('files');
+  const button = [...$('#file-list').querySelectorAll('button')].find((b) => b.dataset.path === path);
+  if (button) {
+    await openFile(path, button);
+    button.scrollIntoView({ block: 'nearest' });
+  } else {
+    setStatus(`${path} is no longer in the module.`, 'warn');
+  }
 }
 
 function setChat(open) {
@@ -352,27 +685,70 @@ async function revertEdit() {
   }
 }
 
+// Diff stats like a code review: +added −removed per changed file and in total.
+function diffStats(text) {
+  let add = 0;
+  let del = 0;
+  text.split('\n').forEach((line) => {
+    if (line.startsWith('+') && !line.startsWith('+++')) add += 1;
+    else if (line.startsWith('-') && !line.startsWith('---')) del += 1;
+  });
+  return { add, del };
+}
+
+function statNode(stat) {
+  const node = el('span', 'stat');
+  node.append(el('span', 'add', `+${stat.add}`), ' ', el('span', 'del', `−${stat.del}`));
+  return node;
+}
+
 async function refreshChanges() {
   if (!state.projectId) return;
+  const projectId = state.projectId;
   try {
-    const info = await api(`/api/v1/projects/${state.projectId}/changes`);
+    const info = await api(`/api/v1/projects/${projectId}/changes`);
     editor.changes = Object.fromEntries(info.changes.map((c) => [c.path, c.status]));
     const count = info.changes.length;
-    if (info.repo) {
-      $('#git-summary').textContent = `${info.branch ? `${info.branch} · ` : ''}${count ? plural(count, 'uncommitted change') : 'no uncommitted changes'}`;
-    } else {
-      $('#git-summary').textContent = info.since ? `${count ? plural(count, 'file') : 'No files'} changed since the ${info.since}` : '';
-    }
+    const since = info.repo ? 'last commit' : info.since;
+    const summary = $('#git-summary');
+    summary.replaceChildren(info.repo
+      ? `${info.branch ? `${info.branch} · ` : ''}${count ? plural(count, 'uncommitted change') : 'no uncommitted changes'}`
+      : info.since ? `${count ? plural(count, 'file') : 'No files'} changed since the ${info.since}` : '');
+    $('#changed-only').hidden = !count;
     $('#file-list').querySelectorAll('button').forEach((button) => {
       const status = editor.changes[button.dataset.path];
-      button.querySelector('.mark').textContent = status ? CHANGE_MARK[status] || '•' : '';
+      button.querySelector('.mark').replaceChildren(status ? CHANGE_MARK[status] || '•' : '');
       button.classList.toggle('changed', !!status);
-      button.setAttribute('aria-label', status ? `${button.dataset.path}, ${status} since the ${info.since || 'last commit'}` : button.dataset.path);
+      button.setAttribute('aria-label', status ? `${button.dataset.path}, ${status} since the ${since || 'last commit'}` : button.dataset.path);
     });
     syncEditor();
+    filterFiles();
+    // Line counts come from the same diff route the Diff button uses, one request per changed file.
+    const changed = info.changes.filter((c) => c.status !== 'deleted').slice(0, 40);
+    const stats = await Promise.all(changed.map(async (c) => {
+      const response = await fetch(`/api/v1/projects/${projectId}/diff?path=${encodeURIComponent(c.path)}`);
+      return [c.path, response.ok ? diffStats(await response.text()) : null];
+    }));
+    if (projectId !== state.projectId) return;
+    const total = { add: 0, del: 0 };
+    stats.forEach(([path, stat]) => {
+      if (!stat) return;
+      total.add += stat.add;
+      total.del += stat.del;
+      const button = [...$('#file-list').querySelectorAll('button')].find((b) => b.dataset.path === path);
+      if (button) button.querySelector('.mark').replaceChildren(statNode(stat));
+    });
+    if (count) summary.append(' · ', statNode(total));
   } catch (error) {
     $('#git-summary').textContent = '';
   }
+}
+
+function filterFiles() {
+  const only = $('#changed-only').getAttribute('aria-pressed') === 'true' && !$('#changed-only').hidden;
+  $('#file-list').querySelectorAll('li').forEach((li) => {
+    li.hidden = only && !li.querySelector('button.changed');
+  });
 }
 
 async function loadFiles() {
@@ -413,6 +789,193 @@ async function loadFiles() {
   } catch (error) {
     setStatus(error.message, 'warn');
   }
+}
+
+/* ---------- checks: the evidence for this run ---------- */
+// Everything here is read from the run's own events: the accepted task_spec (criteria), test_plan
+// (cases), qa_report (results, defects, verdict), build.checks (real test runs) and visual.* events.
+const CASE_TONE = { passed: 'ok', failed: 'bad', blocked: 'bad', not_run: 'idle', planned: 'idle' };
+const VERDICT = { ready_for_review: ['ok', 'Ready for review'], needs_repair: ['warn', 'Needs repair'], blocked: ['bad', 'Blocked'] };
+const METHOD = { unit_test: 'Unit test', ui_contract_test: 'UI contract test', browser_check: 'Browser check', scientific_oracle: 'Scientific oracle', manual: 'Manual review' };
+let checksTimer = null;
+
+function scheduleChecks() {
+  clearTimeout(checksTimer);
+  checksTimer = setTimeout(loadChecks, 400);
+}
+
+function outcomeMark(status) {
+  return el('span', `outcome ${CASE_TONE[status] || 'idle'}`, String(status || 'not run').replace('_', ' '));
+}
+
+function checkSection(title, note) {
+  const box = el('section', 'check-section');
+  box.append(el('h3', '', title));
+  if (note) box.append(el('p', 'check-note', note));
+  return box;
+}
+
+function criterionStatus(linked, results, hasReport) {
+  if (!hasReport) return 'planned';
+  const states = linked.map((c) => results[c.id]?.status || 'not_run');
+  if (states.includes('failed')) return 'failed';
+  if (states.includes('blocked')) return 'blocked';
+  return states.length && states.every((s) => s === 'passed') ? 'passed' : 'not_run';
+}
+
+async function loadChecks() {
+  const body = $('#checks-body');
+  const runId = state.runId || state.project?.runs?.[0]?.id;
+  const empty = (text) => { body.replaceChildren(el('p', 'check-empty', text)); $('#checks-badge').hidden = true; };
+  if (!runId) return empty('No run yet. Once the agents plan the tests and the build runs them, the evidence appears here.');
+  let run;
+  try {
+    run = await api(`/api/v1/runs/${runId}`);
+  } catch (error) {
+    return empty(error.message);
+  }
+  const events = run.events || [];
+  const accepted = {};
+  events.forEach((e) => { if (e.type === 'artifact.accepted' && e.data.artifact) accepted[e.data.name] = e.data.artifact; });
+  const criteria = (accepted.task_spec?.acceptance_criteria || []).map((c) => ({ ...c }));
+  events.filter((e) => e.type === 'criterion.amended').forEach((e) => {
+    const criterion = criteria.find((c) => c.id === e.data.criterion_id);
+    if (criterion) criterion.amended = `${e.data.current} → ${e.data.proposed}`;
+  });
+  const cases = accepted.test_plan?.cases || [];
+  const qa = accepted.qa_report;
+  const results = Object.fromEntries((qa?.results || []).map((r) => [r.case_id, r]));
+  const testRuns = events.filter((e) => e.type === 'build.checks');
+  const visual = events.filter((e) => ['visual.reviewed', 'visual.skipped', 'visual.fixed'].includes(e.type));
+  if (!criteria.length && !cases.length && !testRuns.length) return empty('No checks yet. The Tester plans them before the build; real test runs and the QA report follow it.');
+
+  const sections = [];
+
+  // Summary: the verdict and what the numbers are.
+  const summary = el('section', 'check-summary');
+  const counts = { passed: 0, failed: 0, blocked: 0, not_run: 0 };
+  Object.values(results).forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; });
+  const verdict = qa ? VERDICT[qa.verdict] || ['idle', qa.verdict] : ['idle', cases.length ? 'Planned, not run yet' : 'No QA report'];
+  summary.append(el('span', `verdict ${verdict[0]}`, verdict[1]));
+  const facts = el('p', 'check-facts');
+  if (qa) {
+    [['passed', 'passed'], ['failed', 'failed'], ['blocked', 'blocked'], ['not_run', 'not run']].forEach(([key, label]) => {
+      if (!counts[key] && key !== 'passed') return;
+      facts.append(el('b', '', counts[key]), ` ${label} · `);
+    });
+  } else facts.append(`${plural(cases.length, 'planned case')} · `);
+  const last = testRuns.at(-1);
+  facts.append(last ? `last test run ${last.data.passed ? 'passed' : 'failed'}${last.data.duration_ms ? ` in ${(last.data.duration_ms / 1000).toFixed(1)}s` : ''}` : 'tests not run yet');
+  summary.append(facts);
+  sections.push(summary);
+
+  if (criteria.length) {
+    const box = checkSection('Acceptance criteria', 'What "it works" means for this run, and the test cases that measure it.');
+    const list = el('ol', 'criteria');
+    criteria.forEach((c) => {
+      const linked = cases.filter((tc) => (tc.criterion_ids || []).includes(c.id));
+      const row = el('li', 'criterion');
+      const head = el('div', 'criterion-head');
+      head.append(el('strong', '', c.id), outcomeMark(criterionStatus(linked, results, !!qa)));
+      const text = el('p', '', c.statement);
+      const meta = el('p', 'check-meta', `${METHOD[c.verification] || c.verification || ''}${c.amended ? ` · threshold changed by you: ${c.amended}` : ''}`);
+      row.append(head, text, meta);
+      if (linked.length) {
+        const chips = el('div', 'case-chips');
+        linked.forEach((tc) => chips.append(el('span', `case-chip ${CASE_TONE[results[tc.id]?.status] || 'idle'}`, tc.id)));
+        row.append(chips);
+      }
+      list.append(row);
+    });
+    box.append(list);
+    sections.push(box);
+  }
+
+  if (cases.length) {
+    const box = checkSection('Test cases', qa ? 'Result and evidence from the Tester, read from the real test output.' : 'Planned by the Tester; nothing has run yet.');
+    const list = el('ul', 'cases');
+    cases.forEach((tc) => {
+      const result = results[tc.id];
+      const row = el('li', 'case');
+      const head = el('div', 'case-head');
+      head.append(el('strong', '', tc.id), el('span', 'case-layer', `${words(tc.layer || '')}${tc.edge_case ? ' · edge case' : ''}`));
+      if (qa) head.append(outcomeMark(result?.status || 'not_run'));
+      row.append(head, el('p', '', tc.description || ''));
+      if (result?.evidence) row.append(el('p', 'case-evidence', result.evidence));
+      list.append(row);
+    });
+    box.append(list);
+    sections.push(box);
+  }
+
+  if (qa?.defects?.length) {
+    const box = checkSection('Defects');
+    const list = el('ul', 'defects');
+    qa.defects.forEach((d) => {
+      const row = el('li', 'defect');
+      const head = el('div', 'case-head');
+      head.append(el('strong', '', d.id), el('span', `outcome ${d.severity === 'minor' ? 'idle' : 'bad'}`, d.severity), el('span', 'case-layer', `owner: ${AGENT_LABEL[d.owner] || d.owner}`));
+      const dl = el('dl', 'defect-facts');
+      dl.append(el('dt', '', 'Expected'), el('dd', '', d.expected), el('dt', '', 'Actual'), el('dd', '', d.actual));
+      row.append(head, dl);
+      list.append(row);
+    });
+    box.append(list);
+    sections.push(box);
+  }
+
+  if (testRuns.length) {
+    const box = checkSection('Automated test runs', 'Run by the platform, not by a model: the module\'s tests, then the app and every page rendered.');
+    const list = el('ul', 'test-runs');
+    testRuns.forEach((e) => {
+      const d = e.data;
+      const row = el('li', `test-run ${d.passed ? 'ok' : 'bad'}`);
+      const head = el('div', 'case-head');
+      head.append(icon(d.passed ? 'check' : 'x'), el('strong', '', `${d.label || 'Tests'}${d.round ? ` · repair ${d.round}` : ''}`),
+        el('span', 'case-layer', `${d.passed ? 'passed' : 'failed'}${d.duration_ms ? ` · ${(d.duration_ms / 1000).toFixed(1)}s` : ''} · ${clock(e.created_at)}`));
+      row.append(head);
+      if (d.command) row.append(el('code', 'test-command', d.command));
+      if (d.output) {
+        const more = el('details', 'test-output');
+        more.append(el('summary', '', 'Output'), el('pre', '', d.output));
+        row.append(more);
+      }
+      list.append(row);
+    });
+    box.append(list);
+    sections.push(box);
+  }
+
+  if (visual.length) {
+    const box = checkSection('Visual review', 'Screenshots of the page and every tab, reviewed by the Designer against the design.');
+    visual.forEach((e) => {
+      if (e.type === 'visual.skipped') box.append(el('p', 'check-meta', `Skipped: ${e.data.reason}`));
+      if (e.type === 'visual.fixed') box.append(el('p', 'check-meta', e.data.passed ? `Fixed in ${plural(e.data.files.length, 'file')}; the checks passed again.` : 'A fix was tried but broke the checks, so it was undone.'));
+      if (e.type === 'visual.reviewed') {
+        box.append(el('p', '', e.data.verdict === 'looks_right' ? 'The page and every tab look as designed.' : `${plural(e.data.issues.length, 'issue')} found:`));
+        if (e.data.issues?.length) {
+          const list = el('ul', 'visual-issues');
+          e.data.issues.forEach((issue) => {
+            const li = el('li');
+            if (typeof issue === 'string') li.textContent = issue;
+            else li.append(el('strong', '', `${issue.where || 'Page'}: `), issue.problem || '', issue.fix ? el('span', 'check-meta', ` Fix: ${issue.fix}`) : '');
+            list.append(li);
+          });
+          box.append(list);
+        }
+      }
+    });
+    sections.push(box);
+  }
+
+  body.replaceChildren(...sections);
+  // The tab says when something needs a look: failed or blocked cases, a failed test run, or a
+  // verdict that is not "ready for review".
+  const bad = counts.failed + counts.blocked + (last && !last.data.passed ? 1 : 0);
+  const flagged = bad || (qa && qa.verdict !== 'ready_for_review');
+  $('#checks-badge').hidden = !flagged;
+  $('#checks-badge').textContent = bad || '!';
+  $('#checks-badge').setAttribute('aria-label', flagged ? `${verdict[1]}${bad ? `, ${bad} failing` : ''}` : '');
 }
 
 const AGENT_LABEL = { project_manager: 'Project Manager', researcher: 'Researcher', designer: 'Designer', builder: 'Module Builder', tester: 'Tester' };
@@ -511,6 +1074,9 @@ async function loadUsage() {
 function handle(event) {
   const data = event.data;
   const hub = HUB.id;
+  state.eventTime = event.created_at;
+  if (['build.checks', 'build.completed', 'build.failed', 'visual.reviewed', 'visual.fixed', 'visual.skipped', 'criterion.amended'].includes(event.type)
+    || (event.type === 'artifact.accepted' && ['task_spec', 'test_plan', 'qa_report'].includes(data.name))) scheduleChecks();
   switch (event.type) {
     case 'workflow.started':
       setPhase('running');
@@ -563,8 +1129,8 @@ function handle(event) {
       addTimeline('You approved the plan', 'blue', 'The Builder starts writing the module.');
       break;
     case 'build.files_written':
-      addTimeline(`${data.label}: ${data.files.length} file(s) written`, 'blue',
-        `${data.files.join(', ')}${data.scaffolded?.length ? ` · platform added ${data.scaffolded.join(', ')}` : ''}`);
+      addTimeline(`${data.label}: ${plural(data.files.length, 'file')} written`, 'blue',
+        data.scaffolded?.length ? `Platform added ${data.scaffolded.join(', ')}` : '', { files: data.files });
       break;
     case 'build.files_read':
       addTimeline(`Builder read ${data.paths.length} file(s)`, 'blue', `${data.paths.join(', ')}${data.reason ? ` · ${data.reason}` : ''}`);
@@ -588,8 +1154,18 @@ function handle(event) {
       break;
     case 'build.failed':
       state.built = !data.rolled_back;
-      if (data.rolled_back) setPhase('failed', 'The feature could not pass the tests and the module was restored. Start a new feature with a more specific description.');
-      else setPhase('built', 'The build could not pass its own tests. Describe the problem for the Builder, or start a new run.');
+      if (data.rolled_back) {
+        setFailure({ title: 'The feature was rolled back', detail: data.reason,
+          reason: 'It could not pass the tests, so the module was put back exactly as it was. Plan it again with a more specific description.',
+          actions: [{ action: 'new_run', label: 'Plan the feature again' }] });
+        setPhase('failed');
+      } else {
+        setFailure({ title: 'The build did not pass its tests', detail: data.reason,
+          reason: 'The files are kept. Describe what is wrong and the Builder repairs it with the tests running again, or start over.',
+          actions: [{ action: 'change' }, { action: 'new_run' }] });
+        setPhase('built');
+      }
+      scheduleRecovery();
       scheduleRefresh();
       addTimeline('Build failed its tests', 'red', data.reason);
       break;
@@ -602,15 +1178,25 @@ function handle(event) {
       setPhase('built');
       scheduleRefresh();
       scheduleRefresh(true);
-      addTimeline(`Change ${data.number} applied`, 'green', `${data.files.join(', ')}`);
+      addTimeline(`Change ${data.number} applied`, 'green', '', { files: data.files });
       break;
     case 'revision.failed':
-      setPhase('built', 'That change could not be applied safely; the module was restored.');
+      setFailure({ title: `Change ${data.number} was rolled back`,
+        reason: 'Its tests did not pass, so the module was restored to the version before it. Describe the change differently, or in smaller steps.',
+        actions: [{ action: 'change', label: 'Describe it again' }] });
+      setPhase('built');
+      scheduleRecovery();
       addTimeline(`Change ${data.number} rolled back`, 'amber', 'Tests did not pass, previous version restored.');
       break;
-    case 'message.created':
-      if (!state.shown.has(data.message_id)) return syncMessages();
+    case 'message.created': {
+      // A reopened run places each stored message where its event is, between the activity rows.
+      const stored = state.pendingMessages.get(data.message_id);
+      if (stored) {
+        state.pendingMessages.delete(data.message_id);
+        addMessage(stored);
+      } else if (!state.shown.has(data.message_id)) return syncMessages();
       break;
+    }
     case 'question.asked':
       setNode(data.agent_id, 'waiting', 'Needs you');
       addTimeline(`${NAMES[data.agent_id]} needs your input`, 'amber', data.question);
@@ -660,14 +1246,23 @@ function handle(event) {
       state.retryHint = state.approved ? 'The plan is approved and kept. Retry the build without planning again.'
         : `Retry runs the ${NAMES[data.agent_id] || 'failed'} step again and keeps the work accepted before it.`;
       // A module already exists: a failed change must not lock the chat, the developer can try again.
-      if (state.built) setPhase('built', `The last change could not run: ${data.error}`);
-      else setPhase('failed', state.retryHint);
+      setFailure({ title: `${NAMES[data.agent_id] || 'An agent'} could not finish`, detail: data.error,
+        reason: `${plainReason(data.error)} ${state.built ? 'The module is unchanged.' : state.retryHint}`,
+        actions: state.built ? [{ action: 'change', label: 'Try the change again' }] : [{ action: 'retry' }, { action: 'new_run' }] });
+      setPhase(state.built ? 'built' : 'failed');
       setNode(data.agent_id, 'failed');
       setEdge(data.agent_id, '');
       addTimeline(`${NAMES[data.agent_id] || data.agent_id} failed`, 'red', data.error);
-      showError(`${NAMES[data.agent_id] || 'Agent'} failed: ${data.error}`);
+      scheduleRecovery(); // the card is the message; no toast
       break;
   }
+}
+
+// Messages without a message.created event (older runs) are shown once the replay has caught up.
+function flushPending(sequence) {
+  if (!state.pendingMessages.size || sequence < state.replayUntil) return;
+  state.pendingMessages.forEach(addMessage);
+  state.pendingMessages.clear();
 }
 
 function openStream(after) {
@@ -677,7 +1272,7 @@ function openStream(after) {
   source.addEventListener('run_event', (message) => {
     const event = JSON.parse(message.data);
     state.cursor = event.sequence;
-    state.queue = state.queue.then(() => handle(event)).catch(console.error);
+    state.queue = state.queue.then(() => handle(event)).then(() => flushPending(event.sequence)).catch(console.error);
   });
   source.addEventListener('end', () => source.close());
 }
@@ -709,7 +1304,7 @@ function resetConsole() {
   state.approved = false;
   state.built = false;
   state.canRetry = false;
-  Object.assign(state, { runId: null, cursor: 0, shown: new Set(), queue: Promise.resolve() });
+  Object.assign(state, { runId: null, cursor: 0, shown: new Set(), queue: Promise.resolve(), pendingMessages: new Map(), replayUntil: 0 });
   $('#messages').replaceChildren(emptyState());
   $('#prompt').value = '';
   buildGraph();
@@ -718,6 +1313,7 @@ function resetConsole() {
   populateRuns();
   syncUrl();
   showTab(state.project?.versions ? 'module' : 'agents');
+  scheduleChecks();
 }
 
 // "New run" / "New feature" button: a blank console that creates a run in the current project.
@@ -731,7 +1327,6 @@ const LANES = [
   ['ready', 'Ready', 'No module is ready yet.'],
   ['failed', 'Failed', 'Nothing has failed.'],
 ];
-const STRIP_LABELS = ['intake', 'planning', 'architecture', 'building', 'qa', 'review'];
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function projectCard(project) {
@@ -747,7 +1342,7 @@ function projectCard(project) {
   const strip = document.createElement('div');
   strip.className = 'assay';
   strip.setAttribute('role', 'img');
-  strip.setAttribute('aria-label', `Stages: ${project.strip.map((state, i) => `${STRIP_LABELS[i]} ${state}`).join(', ')}`);
+  strip.setAttribute('aria-label', `Stages: ${project.strip.map((cell, i) => `${STAGE_LABELS[STAGES[i]]} ${cell}`).join(', ')}`);
   project.strip.forEach((state) => {
     const cell = document.createElement('i');
     cell.className = state;
@@ -788,90 +1383,219 @@ function projectCard(project) {
   return wrap;
 }
 
-// Illustrative notebook covers. The plots do not represent measured project data.
+// Illustrative notebook covers, one family per kind of method. The plots do not represent measured
+// project data; the project id seeds the noise so every card differs.
+function coverKind(project) {
+  const text = [project.name, project.title, project.method_name].join(' ');
+  if (/knn|neighbo|classif|cluster|svm|tree/i.test(text)) return 'clusters';
+  if (/pinn|oscillat|pendulum|\bode\b|sindy|dynamic|lorenz/i.test(text)) return 'wave';
+  if (/polynom|overfit|cross-valid|regulari/i.test(text)) return 'poly';
+  if (/reinforcement|\brl\b|q-learn|bandit|policy/i.test(text)) return 'grid';
+  return 'line';
+}
+
+function seeded(text) {
+  let seed = [...String(text)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  return () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+}
+
 function moduleCover(project) {
+  const W = 640;
+  const H = 230;
   const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 170;
+  canvas.width = W;
+  canvas.height = H;
   canvas.setAttribute('aria-hidden', 'true');
   const ctx = canvas.getContext('2d');
-  const clusters = /knn|neighbor|classif/i.test([project.name, project.method_name].join(' '));
-  ctx.fillStyle = clusters ? '#e6f1eb' : '#eaf0fb';
-  ctx.fillRect(0, 0, 640, 170);
-  ctx.fillStyle = clusters ? '#abc9bf' : '#b8c8dc';
-  for (let x = 12; x < 640; x += 18) {
-    for (let y = 12; y < 170; y += 18) ctx.fillRect(x, y, 1.4, 1.4);
-  }
-  for (let i = 0; i < 72; i++) {
-    const t = i / 71;
-    const group = i % 3;
-    const x = clusters ? 140 + group * 165 + 74 * Math.sin(i * 7.3) : 32 + 576 * t;
-    const trend = 134 - 98 * t;
-    const y = clusters ? 74 + 20 * group + 38 * Math.cos(i * 3.4) : trend + 24 * Math.sin(i * 5.1);
-    ctx.fillStyle = clusters ? ['#217768', '#447eae', '#bd7537'][group] : '#799ecf';
+  const kind = coverKind(project);
+  const rand = seeded(project.id || project.name);
+  const noise = () => rand() + rand() - 1;
+  const green = kind === 'clusters';
+  ctx.fillStyle = green ? '#e6f1eb' : '#eaf0fb';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = green ? '#abc9bf' : '#b8c8dc';
+  for (let x = 14; x < W; x += 20) for (let y = 14; y < H; y += 20) ctx.fillRect(x, y, 1.5, 1.5);
+  const dot = (x, y, color, r = 4) => { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fill(); };
+  const curve = (f, color, width = 3, from = 30, to = W - 30) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.arc(x, y, 3.5, 0, 2 * Math.PI);
-    ctx.fill();
-  }
-  if (!clusters) {
-    ctx.strokeStyle = '#254d87';
+    for (let x = from; x <= to; x += 4) {
+      if (x === from) ctx.moveTo(x, f(x));
+      else ctx.lineTo(x, f(x));
+    }
+    ctx.stroke();
+  };
+  if (kind === 'clusters') {
+    const centres = [[170, 150], [330, 80], [480, 155]];
+    const colors = ['#217768', '#447eae', '#bd7537'];
+    for (let i = 0; i < 90; i++) {
+      const g = i % 3;
+      dot(centres[g][0] + 62 * noise(), centres[g][1] + 42 * noise(), colors[g]);
+    }
+  } else if (kind === 'wave') {
+    const f = (x) => 115 - 80 * Math.exp(-(x - 30) / 260) * Math.cos((x - 30) / 34);
+    curve(f, '#254d87');
+    for (let i = 0; i < 26; i++) {
+      const x = 40 + i * 22 + 6 * noise();
+      dot(x, f(x) + 14 * noise(), '#799ecf');
+    }
+  } else if (kind === 'poly') {
+    const truth = (x) => 115 - 70 * Math.sin((x - 30) / 95);
+    for (let i = 0; i < 22; i++) {
+      const x = 40 + i * 26;
+      dot(x, truth(x) + 22 * noise(), '#799ecf');
+    }
+    curve(truth, '#9fb4cf', 2);
+    curve((x) => truth(x) + 16 * Math.sin(x / 11) * Math.sin(x / 70), '#254d87', 2.5);
+  } else if (kind === 'grid') {
+    const size = 34;
+    const cols = 15;
+    const rows = 5;
+    const left = (W - cols * size) / 2;
+    const top = (H - rows * size) / 2;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const value = Math.max(0, 1 - (Math.abs(c - 12) + Math.abs(r - 1)) / 14) * (0.7 + 0.3 * rand());
+        ctx.fillStyle = `rgba(37, 77, 135, ${0.08 + value * 0.55})`;
+        ctx.fillRect(left + c * size + 2, top + r * size + 2, size - 4, size - 4);
+      }
+    }
+    ctx.strokeStyle = '#bd7537';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(32, 134);
-    ctx.lineTo(608, 36);
+    [[0, 3], [3, 3], [3, 2], [8, 2], [8, 1], [12, 1]].forEach(([c, r], i) => {
+      const x = left + c * size + size / 2;
+      const y = top + r * size + size / 2;
+      if (i) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+    });
     ctx.stroke();
+    dot(left + 12 * size + size / 2, top + size + size / 2, '#bd7537', 6);
+  } else {
+    const slope = 0.12 + 0.12 * rand();
+    const f = (x) => 180 - slope * (x - 30);
+    for (let i = 0; i < 70; i++) {
+      const x = 30 + (W - 60) * (i / 69);
+      dot(x, f(x) + 26 * noise(), '#799ecf', 3.5);
+    }
+    curve(f, '#254d87');
   }
   return canvas;
 }
 
+const COLUMN_LABEL = Object.fromEntries(LANES.map(([key, label]) => [key, label]));
+
+function stageTrack(strip) {
+  const track = el('div', 'assay');
+  track.setAttribute('role', 'img');
+  track.setAttribute('aria-label', `Stages: ${strip.map((cell, i) => `${STAGE_LABELS[STAGES[i]]} ${cell}`).join(', ')}`);
+  strip.forEach((cell) => track.append(el('i', cell)));
+  return track;
+}
+
 function libraryCard(project) {
-  const card = document.createElement('article');
-  card.className = 'library-card';
-  const body = document.createElement('div');
-  const status = document.createElement('small');
-  status.textContent = LANES.find(([key]) => key === project.column)?.[1] || 'Planning';
-  const heading = document.createElement('h2');
-  const link = document.createElement('a');
-  link.href = '?project=' + encodeURIComponent(project.id);
-  link.textContent = project.title || project.name;
+  const card = el('article', 'library-card');
+  const body = el('div', 'library-body');
+  const heading = el('h2');
+  const link = el('a', '', project.title || project.name);
+  link.href = `?project=${encodeURIComponent(project.id)}`;
+  link.addEventListener('click', (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey) return; // keep "open in new tab"
+    event.preventDefault();
+    openProject(project.id);
+  });
   heading.append(link);
-  const description = document.createElement('p');
-  description.textContent = project.learning_objective || project.summary || 'Open the project to define its learning objective.';
-  const facts = document.createElement('dl');
+  const description = el('p', '', project.learning_objective || project.summary || 'Open the project to define its learning objective.');
+  const facts = el('dl');
   for (const [label, value] of [['Method', project.method_name || 'Awaiting research'], ['Audience', project.audience || 'To be defined']]) {
-    const term = document.createElement('dt');
-    term.textContent = label;
-    const detail = document.createElement('dd');
-    detail.textContent = value;
-    facts.append(term, detail);
+    facts.append(el('dt', '', label), el('dd', '', value));
   }
-  body.append(status, heading, description, facts);
+  const foot = el('div', 'library-foot');
+  const row = el('div', 'foot-row');
+  const bits = [project.versions ? `v${project.versions}` : project.has_module ? 'uploaded' : 'no module yet'];
+  if (project.last_activity) bits.push(ago(project.last_activity));
+  row.append(el('span', `pill ${project.column}`, COLUMN_LABEL[project.column] || 'Planning'), el('span', 'facts', bits.join(' · ')));
   if (project.files) {
-    const download = document.createElement('a');
-    download.className = 'card-download';
+    const download = el('a', 'card-download');
     download.href = `/api/v1/projects/${project.id}/download`;
     download.setAttribute('download', `${project.download_name || 'module'}.zip`);
-    download.textContent = 'Download .zip';
     download.setAttribute('aria-label', `Download ${project.name} as a .zip`);
-    body.append(download);
+    download.title = 'Download .zip';
+    download.append(icon('download'), '.zip');
+    row.append(download);
   }
+  foot.append(stageTrack(project.strip), row);
+  body.append(heading, description, facts, foot);
   card.append(moduleCover(project), body);
   return card;
+}
+
+const RUN_KIND = { feature: 'Feature', change: 'Change', module: 'Module' };
+const RUN_STATE = {
+  ready_for_review: ['ok', 'check', 'verified'],
+  needs_review: ['bad', 'alert', 'tests failed'],
+  failed: ['bad', 'x', 'failed'],
+  awaiting_user: ['wait', 'help', 'needs you'],
+  active: ['live', 'pulse', 'running'],
+  cancelled: ['', 'x', 'cancelled'],
+};
+
+function runRow(project, run, text, tone) {
+  const li = document.createElement('li');
+  const button = el('button', `run-row ${tone[0]}`);
+  button.type = 'button';
+  const main = el('span', 'run-main');
+  main.append(el('b', '', text[0]), ` ${text[1]}`);
+  button.append(icon(tone[1]), main, el('span', 'run-meta', text[2]));
+  button.addEventListener('click', () => openProject(project.id, run?.id));
+  li.append(button);
+  return li;
+}
+
+// Same idea as board.short_goal on the server: the first sentence, without "Build a module where learners".
+function shortGoal(goal = '') {
+  let first = goal.trim().split(/(?<=[.!?])\s/)[0];
+  first = first.replace(/^(build|create|make|add)\s+(a|an)\s+(module|app|tab)\s+(where|that|which|for|to|in which)\s+(learners\s+)?/i, '');
+  first = first.charAt(0).toUpperCase() + first.slice(1);
+  return first.length > 120 ? `${first.slice(0, 119).trimEnd()}…` : first;
+}
+
+// The home's right rail: what needs the developer first, then what ran most recently.
+function renderRail(items) {
+  const needs = items.filter((p) => p.column === 'needs_you' || p.column === 'failed')
+    .sort((a, b) => Number(b.column === 'needs_you') - Number(a.column === 'needs_you'));
+  $('#needs-count').textContent = needs.length;
+  $('#needs-count').classList.toggle('alert', needs.length > 0);
+  $('.home-rail').classList.toggle('has-needs', needs.length > 0);
+  $('#needs-list').replaceChildren(...needs.map((p) => runRow(p, p.runs?.[0],
+    [p.name, `· ${p.reason}`, `${COLUMN_LABEL[p.column]} · ${ago(p.last_activity)}`],
+    p.column === 'needs_you' ? ['wait', 'help'] : ['bad', 'x'])));
+  if (!needs.length) $('#needs-list').append(el('li', 'rail-empty', 'Nothing is waiting for you. Questions, plans to approve and failures show up here.'));
+  const runs = items.flatMap((p) => (p.runs || []).map((r) => [p, r]))
+    .sort((a, b) => (b[1].updated_at || '').localeCompare(a[1].updated_at || '')).slice(0, 8);
+  $('#recent-list').replaceChildren(...runs.map(([p, r]) => {
+    const tone = RUN_STATE[r.status] || ['', 'dot', r.status];
+    return runRow(p, r, [RUN_KIND[r.kind] || 'Run', shortGoal(r.goal), `${p.name} · ${tone[2]} · ${ago(r.updated_at)}`], tone);
+  }));
+  if (!runs.length) $('#recent-list').append(el('li', 'rail-empty', 'No runs yet. Open a module and describe what to build.'));
 }
 
 function renderLab(items, spend) {
   const library = $('#module-library');
   library.replaceChildren(...items.map(libraryCard));
-  if (!items.length) library.textContent = 'Create your first project to add a module to the library.';
+  if (!items.length) library.append(el('p', 'library-empty', 'No modules yet. Use New module to create one with the agents, or upload a module you already have.'));
+  renderRail(items);
   const waiting = items.filter((p) => p.column === 'needs_you').length;
   const modules = items.filter((p) => p.has_module).length;
   const stats = $('#lab-stats');
   stats.replaceChildren();
-  [[items.length, 'project'], [modules, 'module'], [waiting, 'waiting for you']].forEach(([n, word], i) => {
+  [[items.length, items.length === 1 ? 'project' : 'projects'], [modules, modules === 1 ? 'module' : 'modules'], [waiting, waiting === 1 ? 'needs you' : 'need you']].forEach(([n, word], i) => {
     if (i) stats.append(' · ');
-    const b = document.createElement('b');
-    b.textContent = n;
-    stats.append(b, ` ${word === 'waiting for you' ? word : plural(n, word).replace(/^\d+ /, '')}`);
+    const part = el('span', i === 2 && n ? 'alert' : '');
+    part.append(el('b', '', n), ` ${word}`);
+    stats.append(part);
   });
   $('#lab-budget').hidden = !spend;
   if (spend) {
@@ -907,6 +1631,14 @@ function renderLab(items, spend) {
   $('#board').replaceChildren(...lanes);
 }
 
+function setCrumb(name) {
+  $('#crumb').textContent = name || '';
+  $('#crumb').hidden = !name;
+  $('#crumb-sep').hidden = !name;
+  // On the library itself its heading says where you are; the trail appears inside a project.
+  $('#crumb-home').hidden = !name;
+}
+
 async function showHome() {
   state.source?.close();
   Object.assign(state, { projectId: null, project: null, runId: null });
@@ -915,7 +1647,8 @@ async function showHome() {
   $('#new-run').hidden = true;
   $('#download-module').hidden = true;
   $('#new-project').hidden = false;
-  $('#crumb').textContent = 'Lab';
+  setCrumb('');
+  document.title = 'Module library · STEM VISUALIZATION';
   history.replaceState(null, '', location.pathname);
   const [{ items }, { spend }] = await Promise.all([api('/api/v1/projects'), api('/api/v1/spend').catch(() => ({ spend: null }))]);
   items.sort((a, b) => (b.last_activity || '').localeCompare(a.last_activity || ''));
@@ -927,7 +1660,8 @@ function enterConsole(project) {
   state.project = project ?? null;
   $('#home').hidden = true;
   $('#console').hidden = false;
-  $('#crumb').textContent = project ? project.name : 'Developer console';
+  setCrumb(project ? project.name : 'Developer console');
+  document.title = `${project ? project.name : 'Developer console'} · STEM VISUALIZATION`;
   syncDownload(project);
   $('#project-name-label').textContent = project ? project.name : 'Conversation';
   $('#new-run').hidden = false;
@@ -1029,8 +1763,18 @@ function populateRuns() {
   const runs = state.project?.runs ?? [];
   select.hidden = runs.length < 2 && !(runs.length === 1 && !state.runId);
   select.replaceChildren(...(state.runId ? [] : [new Option('New run…', '')]),
-    ...runs.map((r) => new Option(`${{ feature: 'Feature', change: 'Change' }[r.kind] || 'Module'}: ${r.goal.slice(0, 40)}`, r.id)));
+    ...runs.map((r) => new Option(`${RUN_KIND[r.kind] || 'Module'}: ${shortGoal(r.goal).slice(0, 60)}`, r.id)));
   select.value = state.runId || '';
+  // With one run (or none) there is nothing to pick: name the run instead.
+  const run = runs.find((r) => r.id === state.runId);
+  const title = $('#run-title');
+  title.replaceChildren();
+  if (select.hidden) {
+    if (run) title.append(el('b', '', `${RUN_KIND[run.kind] || 'Module'} run`), ` · ${shortGoal(run.goal)}`);
+    else title.append(el('b', '', 'New run'), state.project ? ` · ${state.project.name}` : '');
+    title.title = run ? run.goal.slice(0, 400) : '';
+  }
+  title.hidden = !select.hidden;
 }
 
 let refreshTimer = null;
@@ -1082,7 +1826,9 @@ async function restore(runId) {
     state.runId = runId;
     syncUrl();
     populateRuns();
-    run.messages.forEach(addMessage);
+    state.pendingMessages = new Map(run.messages.map((m) => [m.id, m]));
+    state.replayUntil = run.events.at(-1)?.sequence ?? 0;
+    flushPending(0);
     openStream(0);
   } catch (error) {
     resetConsole();
@@ -1119,6 +1865,10 @@ async function init() {
   $('#home-link').addEventListener('click', showHome);
   $('#new-project').addEventListener('click', () => { $('#project-form').hidden = false; $('#project-error').textContent = ''; syncProjectForm(); $('#project-name').focus(); });
   $('#editor-diff').addEventListener('click', toggleDiff);
+  $('#changed-only').addEventListener('click', (e) => {
+    e.currentTarget.setAttribute('aria-pressed', String(e.currentTarget.getAttribute('aria-pressed') !== 'true'));
+    filterFiles();
+  });
   $('#project-cancel').addEventListener('click', () => { $('#project-form').hidden = true; });
   $('#project-form').addEventListener('submit', submitProject);
   document.querySelectorAll('input[name="project-mode"]').forEach((radio) => radio.addEventListener('change', syncProjectForm));
@@ -1140,17 +1890,13 @@ async function init() {
       }
     });
   });
-  $('#retry').addEventListener('click', async () => {
-    state.canRetry = false;
-    setPhase('running');
-    try {
-      await api(`/api/v1/runs/${state.runId}/retry`, { method: 'POST' });
-      openStream(state.cursor);
-    } catch (error) {
-      showError(error.message);
-      state.canRetry = false;
-      setPhase('failed', '');
-    }
+  const sendNote = () => retryRun($('#failure-note-text').value.trim().slice(0, 1000));
+  $('#failure-note-send').addEventListener('click', sendNote);
+  $('#failure-note-cancel').addEventListener('click', () => closeNote(true));
+  $('#failure-note-text').addEventListener('input', (e) => { $('#failure-note-count').textContent = e.target.value.length; });
+  $('#failure-note-text').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeNote(true);
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendNote(); }
   });
   $('#approve').addEventListener('click', async () => {
     setPhase('running');
@@ -1165,7 +1911,12 @@ async function init() {
   // The example button is re-created by resetConsole(), so listen on the container.
   $('#messages').addEventListener('click', (e) => {
     if (e.target.id === 'example') { $('#prompt').value = EXAMPLE; $('#prompt').focus(); }
+    const chip = e.target.closest('[data-open-file]');
+    if (chip) openFromChat(chip.dataset.openFile);
   });
+  $('.tabs').addEventListener('keydown', (e) => { if (e.target.matches('.tab')) tabKeys(e); });
+  $('#crumb-home').addEventListener('click', showHome);
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) $('#mod-key').textContent = '⌘';
   $('#prompt').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('#composer').requestSubmit();
   });

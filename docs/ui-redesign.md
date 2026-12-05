@@ -1,0 +1,158 @@
+# Console redesign proposal
+
+Status: proposed and implemented on branch `ui-redesign` (December 2026). Scope: the home (module
+library) and the project console in `apps/web/`. No API route, event or backend file changes.
+
+## What stays
+
+The owner likes the current console, so this is an evolution, not a new look:
+
+- The white "lab" instrument panel: `#f5f7fa` ground, white surfaces, ink `#0f1722`, one brand blue,
+  amber = needs a human, green = verified, red = failed. Sans for reading, mono only for data.
+- Module library home, the pipeline board, chat on the left, Module / Agents / Files / Usage on the right,
+  the collapsible chat rail, the agent graph.
+- Every element id the JavaScript uses, every route, every event handler and its meaning.
+
+## What is wrong today
+
+1. **Activity floods the chat.** A feature run writes 60+ activity lines between two messages; the plan
+   and the questions get lost. Coding agents (Claude Code, Codex) fold tool calls into one collapsible
+   row per burst and keep the conversation readable.
+2. **Status is scattered.** The stage pills sit above the tabs, the phase text sits under the composer,
+   the gates (question, plan approval, threshold, failure) look like ordinary hints.
+3. **"Failed" is a dead end.** A failed run shows a red line and a disabled composer; the only way out is
+   a small Retry button, when the server allows it.
+4. **The home answers "what exists" but not "what needs me".** The pipeline board is folded away; the
+   library cards only link through their title and carry a status eyebrow.
+5. **Small craft debts.** 84 px top bar, equal-width stage boxes with a blinking cursor, unicode arrows as
+   icons, tabs without arrow-key navigation, mono used for prose (status line, prompt).
+
+## Patterns borrowed
+
+| From | Pattern | Here |
+| --- | --- | --- |
+| Claude Code (desktop) | Tool calls fold into one row; plan approval is a card; side panes for diff, preview, files | Activity groups, gate cards, workspace pane with tabs |
+| Codex (app and web) | Task list with status and "Needs input"; diff with +/- counts; live task sidebar | "Needs you" and "Recent runs" on the home; change counts in Files |
+| Lab notebooks, Jupyter, Observable | A run is a protocol: numbered steps, timestamps, evidence next to claims | Stage track named as protocol steps; mono timestamps and run ids |
+| The SINDy exemplar | Figure first, then text that teaches | Library cards keep the plot cover; the whole card opens the project |
+
+## Home
+
+```text
+┌─ STEM VISUALIZATION ── / Library ─────────────────────────────── [ New module ] ┐
+├──────────────────────────────────────────────────────────────────────────────────┤
+│ Module library                         4 projects · 3 modules · 0 need you  $$▮▯ │
+│ ┌ new-module form (create | upload) — unchanged, shown on "New module" ───────┐ │
+│ ┌──────────────────────────────────────────────────┐ ┌─ Needs you ───────────┐ │
+│ │ [cover] [cover] [cover]                          │ │ ● kNN · plan to approve│ │
+│ │ title   title   title       (whole card = link)  │ │ (empty: "Nothing is   │ │
+│ │ objective                                         │ │  waiting for you.")   │ │
+│ │ Method / Audience                                 │ ├─ Recent runs ─────────┤ │
+│ │ ▮▮▮▮▮▯ stage track · v1 · 19 files · 3 d ago  ↓  │ │ ✓ Feature · Regression │ │
+│ └──────────────────────────────────────────────────┘ │ ✓ Module  · PINNs      │ │
+│                                                        └───────────────────────┘ │
+│ ▸ Project pipeline (board, unchanged)                                             │
+└──────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Needs you** lists every project whose latest run waits for the developer, with the reason the server
+  already gives (`column`, `reason`). It sits first in reading order.
+- **Recent runs** is a Codex-style task list built from `projects[].runs`: status icon, kind, goal,
+  project, time. A row opens that run.
+- Library cards lose the status eyebrow; status moves into a footer with the six-step stage track,
+  version, file count and relative time. The title link stretches over the card; Download stays its
+  own link.
+
+## Project console
+
+```text
+┌─ STEM VISUALIZATION ── / Library / Regression ──────────── [Download .zip] [New feature] ┐
+├─ Run bar ────────────────────────────────────────────────────────────────────────────────┤
+│ Feature: Add cross-validation ▾   Scope ─ Plan ─ Design ─ Build ─ Test ─ Review   ● Ready │
+├──────────────────────────────────┬───────────────────────────────────────────────────────┤
+│ Conversation        [activity] « │ Module  Agents  Files  Usage            running · Reload│
+│                                  │ ┌───────────────────────────────────────────────────┐ │
+│ You                              │ │                                                   │ │
+│   Add a cross-validation tab…    │ │          live module / agent graph / files        │ │
+│ ▸ 14 steps · Tester replied  ✓   │ │                                                   │ │
+│ PM  Project plan …               │ │                                                   │ │
+│ ▸ 31 steps · Feature verified ✓  │ │                                                   │ │
+│   files: engine/cv.py tabs/cv.py │ │                                                   │ │
+│ ┌ gate card (question / plan /  ┐│ │                                                   │ │
+│ │ threshold / failure + actions)││ │                                                   │ │
+│ ┌ composer ─────────────────────┐│ │                                                   │ │
+│ │ Describe a change…            ││ │                                                   │ │
+│ │ (Change | New feature)  ⌘↵ Send│ └───────────────────────────────────────────────────┘ │
+└──────────────────────────────────┴───────────────────────────────────────────────────────┘
+```
+
+- **Run bar** joins the run picker, the stage track and the phase in one line. Stages keep their server
+  names in the data but read as protocol steps: Scope, Plan, Design, Build, Test, Review.
+- **Activity groups**: consecutive activity events fold into one `<details>` row: icon, count, the latest
+  step that says something (a failure stays in the row). Groups open folded; the newest breathes while
+  agents work; each step carries its time. "Agent activity" still hides them all. A reopened run places
+  each stored message at its `message.created` event, so history interleaves like the live view.
+- **File chips**: `build.files_written` lists files as buttons that open the file in the Files tab.
+- **Messages**: your messages keep the blue bubble; agent messages are plain text under the agent name,
+  like a transcript; the project plan is a document card.
+- **Gate cards** above the composer: question, plan approval, threshold decision and failure all share one
+  card shape (icon, title, plain-language text, actions), amber for "needs you", red for "failed".
+- **Composer**: one box with the mode switch and Send inside it, a `⌘↵` hint, the prompt in sans.
+- **Workspace**: one pane with underline tabs (arrow keys move between them), the preview state at the
+  right of the tab strip.
+
+### Second pass: reading and evidence
+
+- **Type**: one sans for everything people read: Hanken Grotesk (OFL, self-hosted in
+  `apps/web/static/fonts/`), an open stand-in for the sans in Claude's apps, which is not licensed for
+  reuse. Mono is kept for code, paths, diffs, test output and raw errors only.
+- **Agent messages as text**: a light Markdown pass in the browser (`renderMarkdown()` in `app.js`): the
+  `PROJECT PLAN:` line becomes the plan title, short lines before a list become headings, `-`/`1.`
+  lists, fenced code, inline `code` and bold, `Label:` lead-ins in bold, and test outcomes (passed,
+  failed, blocked, not run, ready for review) as small coloured marks. Your own messages stay verbatim.
+- **Checks tab**: the run's evidence in one place, built from events already stored: QA verdict and
+  counts; acceptance criteria with the cases that cover them and their status; test cases with the
+  Tester's evidence; defects; each automated test round (command, time, output folded); the visual
+  review. The tab badge shows the failing count, or `!` when the verdict is not ready for review.
+- **Files tab**: each changed file shows `+added −removed` lines, the summary adds the total, and
+  "Changed only" filters the list. Counts come from the existing `/diff` route, so they are measured
+  against the baseline (upload or first build), not per run. A per-run view needs a diff between two
+  commits, which no route offers today.
+
+## Failure card slot
+
+Today a failure ends in a red line and, sometimes, Retry. The card turns it into a decision:
+
+```text
+┌ ✕  The Builder could not finish                                    ┐
+│ Plain-language reason (one or two sentences).                       │
+│ ▸ Technical detail (the raw error, folded)                          │
+│ [Retry] [Retry with a note to the Tester] [Start over, simpler goal] │
+│ Runs the step again and keeps the earlier agents' work. (hint)      │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+- The server words it: `GET /runs/{id}` returns `recovery` (`{kind, title, reason, detail, actions}`,
+  computed from events by `recovery.py`) and `can_retry` (docs/api-contract.md). A failure event
+  (`agent.failed`, `build.failed`, `revision.failed`) shows a client-side card at once and then
+  fetches the run; the server's card replaces it if the console still shows that failure. No toast.
+- Actions, the first one primary: `retry` posts `POST /runs/{id}/retry`; a retry with `note: true` opens a
+  note box under the reason (prefilled from `prefill`, at most 1,000 characters, Escape cancels, ⌘↵
+  sends) and posts `{"note": ...}`; `change` puts `prefill` in the composer in "Change this module"
+  mode; `new_run` opens a blank run with `prefill` as the goal; `wait` has no button and reads as the
+  hint line. Each action's `hint` shows under the buttons for the focused or hovered one.
+
+## Accessibility
+
+- Keyboard: tabs follow the ARIA tab pattern (arrow keys, Home, End); activity groups are native
+  `<details>`; library cards are one link each plus their Download link; gate actions are buttons.
+- Contrast: all text pairs at or above 4.5:1 (checked by script), the green and faint greys darkened
+  where they fell short on the tinted ground.
+- Motion: one live cue (the running stage), off under `prefers-reduced-motion`.
+
+## Not in this change
+
+Live module beside the chat on wide screens, the details drawer and per-agent model choice stay as
+planned in PRODUCT.md. Needing backend work, so left for the session that owns it: a per-run diff
+(changes between a run's first and last commit), Stop for a running run, a live progress line while an
+agent works, and a one-click rollback to an earlier version from the console.
