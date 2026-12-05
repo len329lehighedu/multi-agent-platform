@@ -336,6 +336,23 @@ class PlanningRetryTests(Helpers):
         self.assertEqual(client.post(f"/api/v1/runs/{run_id}/retry").status_code, 400)
 
 
+    def test_a_run_made_before_a_step_existed_is_not_retried_at_that_step(self):
+        """Live bug (2026-12-05): an old run with no ui_spec, failed at the Tester, retried at the Designer and failed
+        with 'cannot transition from qa to architecture'. Such a run must be started again instead."""
+        from module_platform.domain import RunRecord, RunStatus
+        from module_platform.workflow import PlanningWorkflow
+        run = RunRecord.create("Build a SINDy module.")
+        run.append_event("workflow.started", {})
+        for name in ("task_spec", "research_brief", "design_spec"):
+            run.append_event("artifact.accepted", {"name": name, "artifact": {}})
+        run.append_event("agent.failed", {"agent_id": "tester", "error": "test_plan rejected after repair: cases: missing"})
+        run.status = RunStatus.FAILED
+        workflow = PlanningWorkflow.__new__(PlanningWorkflow)
+        self.assertFalse(workflow.can_retry(run))
+        from module_platform import recovery
+        self.assertEqual([a["action"] for a in recovery.explain(run, can_retry=False)["actions"]], ["new_run"])
+
+
 class AppLoadCheckTests(unittest.TestCase):
     """Unit tests can pass while Bokeh rejects the app itself; the build must catch that."""
 

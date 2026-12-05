@@ -185,7 +185,13 @@ class PlanningWorkflow:
         """A planning step that failed (a provider error, or an artifact rejected after its repair) can run again,
         keeping every artifact accepted before it."""
         types = {e.type for e in run.events}
-        return run.status == RunStatus.FAILED and "workflow.started" in types and not types & {"plan.ready", "plan.approved"}
+        if not (run.status == RunStatus.FAILED and "workflow.started" in types and not types & {"plan.ready", "plan.approved"}):
+            return False
+        # A run made before a step was added to STEPS (e.g. the Designer) has later artifacts but not that one:
+        # the missing step cannot run after them, so such a run is started again instead.
+        accepted = set(self.artifacts(run))
+        start = next((i for i, step in enumerate(STEPS) if step.artifact not in accepted), None)
+        return start is not None and not any(step.artifact in accepted for step in STEPS[start + 1:])
 
     def retry(self, run_id: str, note: str = "") -> RunRecord:
         """`note` is the developer's guidance for the failed step's agent (shown to it on this retry only)."""
