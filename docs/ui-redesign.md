@@ -1,0 +1,136 @@
+# Console redesign proposal
+
+Status: proposed and implemented on branch `ui-redesign` (December 2026). Scope: the home (module
+library) and the project console in `apps/web/`. No API route, event or backend file changes.
+
+## What stays
+
+The owner likes the current console, so this is an evolution, not a new look:
+
+- The white "lab" instrument panel: `#f5f7fa` ground, white surfaces, ink `#0f1722`, one brand blue,
+  amber = needs a human, green = verified, red = failed. Sans for reading, mono only for data.
+- Module library home, the pipeline board, chat on the left, Module / Agents / Files / Usage on the right,
+  the collapsible chat rail, the agent graph.
+- Every element id the JavaScript uses, every route, every event handler and its meaning.
+
+## What is wrong today
+
+1. **Activity floods the chat.** A feature run writes 60+ activity lines between two messages; the plan
+   and the questions get lost. Coding agents (Claude Code, Codex) fold tool calls into one collapsible
+   row per burst and keep the conversation readable.
+2. **Status is scattered.** The stage pills sit above the tabs, the phase text sits under the composer,
+   the gates (question, plan approval, threshold, failure) look like ordinary hints.
+3. **"Failed" is a dead end.** A failed run shows a red line and a disabled composer; the only way out is
+   a small Retry button, when the server allows it.
+4. **The home answers "what exists" but not "what needs me".** The pipeline board is folded away; the
+   library cards only link through their title and carry a status eyebrow.
+5. **Small craft debts.** 84 px top bar, equal-width stage boxes with a blinking cursor, unicode arrows as
+   icons, tabs without arrow-key navigation, mono used for prose (status line, prompt).
+
+## Patterns borrowed
+
+| From | Pattern | Here |
+| --- | --- | --- |
+| Claude Code (desktop) | Tool calls fold into one row; plan approval is a card; side panes for diff, preview, files | Activity groups, gate cards, workspace pane with tabs |
+| Codex (app and web) | Task list with status and "Needs input"; diff with +/- counts; live task sidebar | "Needs you" and "Recent runs" on the home; change counts in Files |
+| Lab notebooks, Jupyter, Observable | A run is a protocol: numbered steps, timestamps, evidence next to claims | Stage track named as protocol steps; mono timestamps and run ids |
+| The SINDy exemplar | Figure first, then text that teaches | Library cards keep the plot cover; the whole card opens the project |
+
+## Home
+
+```text
+┌─ STEM VISUALIZATION ── / Library ─────────────────────────────── [ New module ] ┐
+├──────────────────────────────────────────────────────────────────────────────────┤
+│ Module library                         4 projects · 3 modules · 0 need you  $$▮▯ │
+│ ┌ new-module form (create | upload) — unchanged, shown on "New module" ───────┐ │
+│ ┌──────────────────────────────────────────────────┐ ┌─ Needs you ───────────┐ │
+│ │ [cover] [cover] [cover]                          │ │ ● kNN · plan to approve│ │
+│ │ title   title   title       (whole card = link)  │ │ (empty: "Nothing is   │ │
+│ │ objective                                         │ │  waiting for you.")   │ │
+│ │ Method / Audience                                 │ ├─ Recent runs ─────────┤ │
+│ │ ▮▮▮▮▮▯ stage track · v1 · 19 files · 3 d ago  ↓  │ │ ✓ Feature · Regression │ │
+│ └──────────────────────────────────────────────────┘ │ ✓ Module  · PINNs      │ │
+│                                                        └───────────────────────┘ │
+│ ▸ Project pipeline (board, unchanged)                                             │
+└──────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Needs you** lists every project whose latest run waits for the developer, with the reason the server
+  already gives (`column`, `reason`). It sits first in reading order.
+- **Recent runs** is a Codex-style task list built from `projects[].runs`: status icon, kind, goal,
+  project, time. A row opens that run.
+- Library cards lose the status eyebrow; status moves into a footer with the six-step stage track,
+  version, file count and relative time. The title link stretches over the card; Download stays its
+  own link.
+
+## Project console
+
+```text
+┌─ STEM VISUALIZATION ── / Library / Regression ──────────── [Download .zip] [New feature] ┐
+├─ Run bar ────────────────────────────────────────────────────────────────────────────────┤
+│ Feature: Add cross-validation ▾   Scope ─ Plan ─ Design ─ Build ─ Test ─ Review   ● Ready │
+├──────────────────────────────────┬───────────────────────────────────────────────────────┤
+│ Conversation        [activity] « │ Module  Agents  Files  Usage            running · Reload│
+│                                  │ ┌───────────────────────────────────────────────────┐ │
+│ You                              │ │                                                   │ │
+│   Add a cross-validation tab…    │ │          live module / agent graph / files        │ │
+│ ▸ 14 steps · Tester replied  ✓   │ │                                                   │ │
+│ PM  Project plan …               │ │                                                   │ │
+│ ▸ 31 steps · Feature verified ✓  │ │                                                   │ │
+│   files: engine/cv.py tabs/cv.py │ │                                                   │ │
+│ ┌ gate card (question / plan /  ┐│ │                                                   │ │
+│ │ threshold / failure + actions)││ │                                                   │ │
+│ ┌ composer ─────────────────────┐│ │                                                   │ │
+│ │ Describe a change…            ││ │                                                   │ │
+│ │ (Change | New feature)  ⌘↵ Send│ └───────────────────────────────────────────────────┘ │
+└──────────────────────────────────┴───────────────────────────────────────────────────────┘
+```
+
+- **Run bar** joins the run picker, the stage track and the phase in one line. Stages keep their server
+  names in the data but read as protocol steps: Scope, Plan, Design, Build, Test, Review.
+- **Activity groups**: consecutive activity events fold into one `<details>` row: icon, count, the latest
+  step. The live group stays open while agents work; history opens folded. "Show agent activity" still
+  hides them all.
+- **File chips**: `build.files_written` lists files as buttons that open the file in the Files tab.
+- **Messages**: your messages keep the blue bubble; agent messages are plain text under the agent name,
+  like a transcript; the project plan is a document card.
+- **Gate cards** above the composer: question, plan approval, threshold decision and failure all share one
+  card shape (icon, title, plain-language text, actions), amber for "needs you", red for "failed".
+- **Composer**: one box with the mode switch and Send inside it, a `⌘↵` hint, the prompt in sans.
+- **Workspace**: one pane with underline tabs (arrow keys move between them), the preview state at the
+  right of the tab strip.
+
+## Failure card slot
+
+Today a failure ends in a red line and, sometimes, Retry. The card turns it into a decision:
+
+```text
+┌ ✕  The Builder could not finish                                    ┐
+│ Plain-language reason (one or two sentences).                       │
+│ ▸ Technical detail (the raw error, folded)                          │
+│ [Retry the step] [Describe the problem] [Start a new run]           │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+- Filled now from `agent.failed` and `build.failed` (rolled back), with the actions the console can
+  already perform: Retry (when the server allows it, same `POST /runs/{id}/retry`), Describe the problem
+  (opens the composer as a change request when a module exists), Start a new run.
+- Ready for the backend: a future event can supply its own text and actions. The console accepts an
+  event `run.failure_explained` with `{title, reason, detail, actions: [{id, label}]}`; action ids
+  `retry`, `describe`, `new_run` map to the buttons above. An action the console does not know yet (for
+  example `simplify`) needs one line in `FAILURE_ACTIONS` in `app.js` once its route exists; unknown ids
+  are not shown. Until that event exists nothing changes. This is a proposal for the session that owns
+  the backend; the name and shape are open.
+
+## Accessibility
+
+- Keyboard: tabs follow the ARIA tab pattern (arrow keys, Home, End); activity groups are native
+  `<details>`; library cards are one link each plus their Download link; gate actions are buttons.
+- Contrast: all text pairs at or above 4.5:1 (checked by script), the green and faint greys darkened
+  where they fell short on the tinted ground.
+- Motion: one live cue (the running stage), off under `prefers-reduced-motion`.
+
+## Not in this change
+
+Live module beside the chat on wide screens, a criteria board, the details drawer and per-agent model
+choice stay as planned in PRODUCT.md.
