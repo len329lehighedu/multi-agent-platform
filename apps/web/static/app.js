@@ -178,6 +178,93 @@ function markLive() {
   groups.forEach((group, index) => group.classList.toggle('live', state.phase === 'running' && index === groups.length - 1));
 }
 
+/* ---------- message text: a small, safe Markdown subset ---------- */
+// Agent messages are plain text with light structure: "PROJECT PLAN: <title>", a short heading line
+// followed by "- " items, "Label: value" lines, and evidence lines such as "T2: passed — ...".
+// This builds DOM nodes (never innerHTML) for headings, lists, paragraphs, **bold**, `code` and
+// fenced code, and turns test outcomes into status marks.
+const OUTCOME = /^(passed|pass|failed|fail|not[ _]run|skipped|blocked|ready for review)\b/i;
+const OUTCOME_TONE = { pass: 'ok', passed: 'ok', 'ready for review': 'ok', failed: 'bad', fail: 'bad', blocked: 'bad' };
+
+function inline(target, text) {
+  // `code` and **bold**; everything else is text.
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  parts.forEach((part) => {
+    if (!part) return;
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) target.append(el('code', '', part.slice(1, -1)));
+    else if (part.startsWith('**') && part.endsWith('**') && part.length > 4) target.append(el('strong', '', part.slice(2, -2)));
+    else target.append(part);
+  });
+  return target;
+}
+
+// "AC1: text", "T2: passed — text", "Algorithm: SINDy": bold the label, mark an outcome.
+function labelled(target, text) {
+  const match = text.match(/^([A-Z][\w.]{0,7}|[A-Z][A-Za-z]+(?: [a-z]+){0,3}):\s+(.*)$/);
+  if (!match) return inline(target, text);
+  target.append(el('strong', 'md-label', `${match[1]}:`), ' ');
+  let rest = match[2];
+  const outcome = rest.match(OUTCOME);
+  if (outcome) {
+    const word = outcome[1].toLowerCase().replace('_', ' ');
+    target.append(el('span', `outcome ${OUTCOME_TONE[word] || 'idle'}`, word));
+    rest = rest.slice(outcome[0].length).replace(/^\s*[—–-]\s*/, ' ').replace(/^\s*\.\s*$/, '');
+  }
+  return inline(target, rest);
+}
+
+function renderMarkdown(text) {
+  const root = el('div', 'md');
+  const lines = text.replace(/\r/g, '').split('\n');
+  let para = null;
+  let list = null;
+  const close = () => { para = null; list = null; };
+  const isItem = (line) => /^\s*([-*•]|\d+[.)])\s+/.test(line || '');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      const code = [];
+      for (i += 1; i < lines.length && !lines[i].trim().startsWith('```'); i++) code.push(lines[i]);
+      const pre = el('pre', 'md-code');
+      pre.append(el('code', '', code.join('\n')));
+      root.append(pre);
+      close();
+      continue;
+    }
+    if (!trimmed) { close(); continue; }
+    const plan = trimmed.match(/^PROJECT PLAN:\s*(.+)$/);
+    const hash = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    const next = lines.slice(i + 1).find((l) => l.trim());
+    const shortHeading = !list && trimmed.length <= 64 && !/[.;,!?]$/.test(trimmed) && !isItem(line) && isItem(next) && !/^\S+:\s/.test(trimmed);
+    if (plan || hash || shortHeading) {
+      const level = plan || (hash && hash[1].length <= 2) ? 'h3' : 'h4';
+      root.append(inline(el(level, `md-${level}`), plan ? plan[1] : hash ? hash[2] : trimmed.replace(/:$/, '')));
+      close();
+      continue;
+    }
+    const item = line.match(/^\s*([-*•]|\d+[.)])\s+(.*)$/);
+    if (item) {
+      const ordered = /\d/.test(item[1]);
+      if (!list || list.tagName !== (ordered ? 'OL' : 'UL')) {
+        list = el(ordered ? 'ol' : 'ul');
+        root.append(list);
+      }
+      para = null;
+      list.append(labelled(el('li'), item[2]));
+      continue;
+    }
+    list = null;
+    if (para) para.append(el('br'));
+    else {
+      para = el('p');
+      root.append(para);
+    }
+    labelled(para, trimmed);
+  }
+  return root;
+}
+
 function initials(name) {
   return name.split(/\s+/).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
 }
@@ -191,8 +278,8 @@ function addMessage(message) {
   const who = document.createElement('small');
   who.textContent = message.role === 'user' ? 'You' : NAMES[message.agent_id] || 'Agent';
   who.dataset.initials = initials(who.textContent);
-  const body = document.createElement('div');
-  body.textContent = message.content;
+  // Your own words stay verbatim; agent text gets its structure back.
+  const body = message.role === 'user' ? el('div', '', message.content) : renderMarkdown(message.content);
   item.append(who, body);
   $('#messages').append(item);
   $('#messages').scrollTop = $('#messages').scrollHeight;
