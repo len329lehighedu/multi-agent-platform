@@ -13,8 +13,8 @@ request being unrealistic (fix intake or criteria).
 
 | # | Module | Kind | Compared with | Result | Cost |
 | --- | --- | --- | --- | --- | --- |
-| 1 | SINDy | rebuild | `SINDy/` | | |
-| 2 | Catalysis (OCM data) | rebuild | `catalysis_visualization/` | | |
+| 1 | SINDy | rebuild | `SINDy/` | built; 2 revisions polished it | $0.17 |
+| 2 | Catalysis (OCM data) | rebuild | `catalysis_visualization/` | tests failed (unrealistic R2 + skill gap); fixed by revision 3 | $0.20 |
 | 3 | Digital lab twin (PBR surrogate) | rebuild | `digital_lab_twin/` | | |
 | 4 | Bayesian optimization (PBR lutein) | rebuild | `bayesian_optimization/` | | |
 | 5 | SEIR with parameter fitting | rebuild | `SEIR_Model/` | | |
@@ -128,3 +128,93 @@ original: the Ensemble tab, residual diagnostics, multi-trajectory upload, and t
 These would be features ("New feature") rather than part of the first build.
 
 **Total for module 1: $0.17** (build $0.15, two revisions $0.02). Campaign spend so far: $0.72.
+
+## 2. OCM catalysis (rebuild, from an uploaded dataset)
+
+Prompt: [`docs/campaign/02-catalysis.txt`](campaign/02-catalysis.txt). This is the first real test of "upload a
+dataset and ask for a module around it": the project was created by uploading only
+`data/OCM-data.csv` (12,708 rows × 32 columns; one column is named `"Support "` with a trailing space).
+
+### Planning and build ($0.15)
+
+- Researcher rejected once: hyperparameter names `svm_C` and a comma-joined list as a name; fixed in its
+  repair (the snake_case rule from earlier runs worked as intended).
+- Tester rejected once: no case for AC9; fixed in its repair.
+- The agents read the provided data correctly (the new note gave them columns, rows and the first row):
+  they stripped column names, dropped leaking columns from the features, and chose a **grouped split by
+  catalyst** (`GroupShuffleSplit` on `Name`), which is stricter than what I asked for.
+- **Build failed its tests after two repair rounds** (`build.failed`, files kept). The new recovery
+  explanation for this state read: "The module was built, but some tests still fail … test_ac1…,
+  test_ac5…, test_ac6…", with a "Ask the Builder to fix it" action prefilled with those names.
+
+### Diagnosis: two different causes
+
+1. **My request was unrealistic.** I asked for test R2 > 0.5 for a random forest on operating conditions.
+   Measured (200 trees, seed 42, test 0.2):
+
+   | features | random split | split by catalyst |
+   | --- | --- | --- |
+   | operating conditions | 0.35 | 0.198 |
+   | + catalyst composition | **0.888** | 0.352 |
+
+   No correct code could pass AC1. The criterion question (which asks the user about an unreachable
+   threshold) did not fire, because other tests were crashing at the same time and the platform only asks
+   when every failure is a criterion assertion.
+2. **The platform's own skill was wrong.** The UI tests asserted that a model was stored without pressing
+   Train. The `test-design` skill told agents to "invoke a button callback as `handler()`", but Bokeh has no
+   public way to get a Button's callback, so Haiku could not write a test that presses a button. The repair
+   instruction also told the Builder not to touch tests unless they contradict the design.
+
+### Recovery (three change requests, $0.04)
+
+- Revision 1 (catalyst features + "press Train in the tests"): failed after two repairs and **was undone
+  automatically**, so the module stayed as it was.
+- Revision 2 (same, plus the new `(layout, actions)` convention): failed and was undone. Its first error
+  was `KeyError: ['Support_ID'] not in index`: the data loader treated `Support_ID` as text and dropped it;
+  after that the train handler caught the error into the status line, so the tests only saw `None`. The
+  Builder never saw `engine/data_io.py`, because the swallowed error named no file.
+- Revision 3, with the exact diagnosis (keep `Support_ID`, default features = operating + catalyst, a
+  Split select `random` / `by_catalyst`, AC1 on the random split, a test that the grouped split scores
+  lower, tests press `actions["train"]()` and show the status text on failure): **passed first time**.
+
+Using the module after revision 3 (every button pressed, no server errors): Explore (filters, scatter with
+marginal histograms, correlation heatmap), Regression (test R2 0.887, parity plots, feature importances with
+temperature first), Classification, Predict. Remaining weaknesses, not fixed (the owner asked to pause here):
+the Predict tab is sliders and one number with no plot and no catalyst choice; total flow, the individual
+flows and CH4/O2 are independent sliders that can contradict each other (10 + 40 + 20 ≠ 100); two sliders
+default to their maximum; the right-hand histogram's axis labels overlap; the heatmap has no colour bar;
+the parity plots lack the y = x line and axis labels.
+
+### Platform fixes from module 2
+
+- **Tab actions convention** (`module-architecture`, reference layout, `test-design`): every tab function
+  returns `(layout, actions)`, `actions = {"train": train, "refresh": refresh}`; the entry refreshes a tab
+  with `actions["refresh"]()`, tests press a button with `actions["train"]()`. A test that asserts a result
+  must perform the action first.
+- **Repair instruction**: a test that checks the result of an action it never performs is a wrong test
+  and may be fixed, without weakening what it asserts about the science.
+- **`scientific-oracle`**: a performance threshold on real data depends on the split (rows at random
+  against grouped by catalyst/patient); name the split in the criterion and list the threshold as
+  unmeasured.
+- **`plot-design`**: the Predict tab shows the prediction on a plot (one input swept, current setting
+  marked, data range shaded); derived inputs (ratios, totals) are computed, never separate sliders; slider
+  defaults inside the data; parity plots have y = x and labelled axes.
+- **Failure recovery** (`recovery.py`, new): `GET /runs/{id}` now returns `can_retry` and `recovery`
+  (`kind`, `title`, `reason` in plain words, `detail`, `actions` such as Retry, Retry with a note to the
+  agent (prefilled with the first problem), Ask the Builder to fix the failing tests (prefilled), Start over
+  with a smaller goal, or "ask the owner to raise the budget"). `POST /runs/{id}/retry` accepts
+  `{"note": "..."}`, which is added to the failed agent's instructions for that retry only. The console
+  does not show this yet; the UI redesign session has a slot for it.
+
+### Proposed next (not built)
+
+- **Data probe**: when a project starts from uploaded data, the platform (no model tokens) fits a quick
+  baseline (linear and random forest, random and grouped split if an ID column exists) and gives the
+  Researcher the measured scores, so thresholds are set from evidence instead of guessed.
+- The criterion question could fire for a failing threshold assertion even when other tests crash, once
+  those crashes are fixed (today it waits until every failure is a criterion assertion).
+- The library shows "Ready" for a project whose last build failed its tests once a later revision is
+  undone; it should say "Needs you".
+
+**Total for module 2: $0.20** (plan and build $0.15, three revisions $0.04, two of which were undone).
+Campaign spend so far: $0.91 (from $0.54 at the start: $0.37 for two modules).

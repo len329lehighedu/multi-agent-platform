@@ -15,4 +15,6 @@ owner: designer
 
 **Interaction.** Expensive work (training, fitting) runs on a button, never on a slider move; cheap views (a time cursor, a selection) update live. Later tabs refresh when opened, so lists of trained runs stay current. Hover shows the variable and value with units. A run-history table lets the learner restore any earlier run.
 
+**Predict tab.** A prediction is shown on a plot, not only as a number: the prediction as one chosen input sweeps its range, the current setting marked, with the training data range shaded. Inputs that are derived (a ratio, a total, a sum of flows) are computed from the others and displayed, never separate sliders that can contradict them; slider defaults sit inside the data, not at an end. A parity plot (predicted against actual) has the y = x line and both axes labelled.
+
 **Controls.** One control per exposed hyperparameter, `hyperparameter` set to its exact name from the research brief; sliders for bounded numbers, selects for categories, text only for exact entry. A setting several tabs share (data, noise, seed) is one control in one tab, read by the others.

@@ -496,7 +496,7 @@ class ModuleBuilder:
             context = (self._design_context(self.store.get(run_id), known, condensed=True)
                        + f"\n\nThe module's automated checks failed. Real output (tail):\n{result['output']}\n\nRelevant files:\n"
                        + self._files_block(module, existing, only_in=result["output"])
-                       + "\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, fix the test, not the engine. Reply with the JSON object described in your instructions.")
+                       + "\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, or checks the result of an action it never performs (asserts that a model was trained without calling the Train handler), fix the test so it performs the action; never weaken what it asserts about the science. Reply with the JSON object described in your instructions.")
             fix = self._call_builder(run_id, f"{label} repair {round_number + 1}", context, known, initial=False, existing=existing, kind="repair")
             self._apply(run_id, module, fix, f"{label} repair {round_number + 1}")
             self._stage(run_id, RunStage.QA, f"{label}: re-running tests")

@@ -17,6 +17,7 @@ from .store import JsonProjectStore, JsonRunStore, ProjectNotFound, RunNotFound
 from .workspaces import Baseline, WorkspaceManager, module_files as list_module_files, resolve_module_path
 from . import transfer
 from . import gitinfo
+from . import recovery
 from .layout import COMMANDS, COMMANDS_BOKEH_ONLY, COMMANDS_OWN_PAGE, SELF_START_MARK, entry_stem, find_entry, has_page, python_for
 from .domain import RunStatus
 from .providers import AnthropicProvider, OpenAIProvider, ReplayProvider
@@ -299,7 +300,9 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
 
     @app.get("/api/v1/runs/<run_id>")
     def get_run(run_id: str):
-        return jsonify(orchestrator.store.get(run_id).to_dict())
+        run = orchestrator.store.get(run_id)
+        can_retry = workflow.can_retry(run) or builder.can_retry(run)
+        return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry)})
 
     @app.post("/api/v1/runs/<run_id>/messages")
     def add_message(run_id: str):
@@ -329,8 +332,10 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.post("/api/v1/runs/<run_id>/retry")
     def retry(run_id: str):
         run = orchestrator.store.get(run_id)
+        payload = request.get_json(silent=True) or {}
+        note = str(payload.get("note", ""))[:1000] if isinstance(payload, dict) else ""
         if workflow.can_retry(run):  # a planning step failed: run it again, keeping the accepted artifacts
-            return jsonify(workflow.retry(run_id).to_dict()), 202
+            return jsonify(workflow.retry(run_id, note).to_dict()), 202
         return jsonify(builder.retry(run_id).to_dict()), 202
 
     @app.get("/api/v1/runs/<run_id>/files")

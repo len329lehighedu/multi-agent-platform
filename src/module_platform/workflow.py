@@ -20,6 +20,7 @@ from pathlib import Path
 from threading import Lock, Thread
 
 from . import artifacts as checks
+from .recovery import retry_note
 from .artifacts import ArtifactSchemas
 from .domain import Message, RunRecord, RunStage, RunStatus
 from .environment import module_environment_note
@@ -186,7 +187,8 @@ class PlanningWorkflow:
         types = {e.type for e in run.events}
         return run.status == RunStatus.FAILED and "workflow.started" in types and not types & {"plan.ready", "plan.approved"}
 
-    def retry(self, run_id: str) -> RunRecord:
+    def retry(self, run_id: str, note: str = "") -> RunRecord:
+        """`note` is the developer's guidance for the failed step's agent (shown to it on this retry only)."""
         with self._lock:
             if run_id in self._active:
                 raise ValueError("this run is already working")
@@ -197,7 +199,8 @@ class PlanningWorkflow:
             start = next(index for index, step in enumerate(STEPS) if step.artifact not in accepted)
             self._active.add(run_id)
         try:
-            run.append_event("workflow.retried", {"step": start, "agent_id": STEPS[start].agent_id})
+            run.append_event("workflow.retried", {"step": start, "agent_id": STEPS[start].agent_id,
+                                                  **({"note": note.strip()[:1000]} if note.strip() else {})})
             run.status = RunStatus.ACTIVE
             self.orchestrator.store.save(run)
             Thread(target=self._execute, args=(run_id, start), daemon=True).start()
@@ -273,6 +276,7 @@ class PlanningWorkflow:
                        f"to the module folder: write `engine/model.py`, never `{Path(run.module_path).name}/engine/model.py`.\n\n")
         if existing is None and run.module_path:
             prefix += provided_files_note(Path(run.module_path), provided_files(run))
+        prefix += retry_note(run, index)
         messages = [{"role": "user", "content": prefix + self._feature_note(run, existing) + self._context(run, step, resumed, known)}]
         usage: dict = {}
         started = time.monotonic()
