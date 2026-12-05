@@ -8,7 +8,7 @@
 @font-face { font-family: "Hanken Grotesk"; font-style: italic; font-weight: 100 900; font-display: swap; src: url("fonts/hanken-grotesk-italic-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: "Hanken Grotesk"; font-style: italic; font-weight: 100 900; font-display: swap; src: url("fonts/hanken-grotesk-italic-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 :root {
-  --bg: #f5f7fa; --ground: #f3f4f7; --panel: #ffffff; --panel-2: #f7f9fc; --raise: #eef2f7; --wash: rgba(15, 23, 34, .055);
+  --bg: #f5f7fa; --ground: #eeecec; --split: #d6d4d4; --panel: #ffffff; --panel-2: #f7f9fc; --raise: #eef2f7; --wash: rgba(15, 23, 34, .055);
   --line: #dfe5ee; --line-2: #c5cedb;
   --ink: #0f1722; --muted: #566377; --faint: #586477;
   --blue: #1d6fd1; --blue-ink: #1a5fb4; --blue-soft: #e8f1fb; --blue-ring: rgba(29, 111, 209, .16);
@@ -221,18 +221,12 @@ option { background: var(--panel); }
 .stages[data-phase=built] li.current { color: var(--ink); }
 .stages[data-phase=built] li.current::before { content: ""; border-color: var(--green); background: var(--green) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 12px no-repeat; }
 
-/* The ground: white with a liquid, mirror-like finish: a cool light from the top left, a diagonal
-   sheen like light across glass, a trace of green low down; all too soft to change text contrast. */
-.workbench { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(360px, 5fr) minmax(0, 7fr); gap: 16px; padding: 16px 24px 20px;
-  background:
-    linear-gradient(118deg, transparent 14%, rgba(255, 255, 255, .95) 30%, rgba(255, 255, 255, .2) 40%, transparent 47%, transparent 60%, rgba(255, 255, 255, .8) 70%, transparent 80%),
-    radial-gradient(60% 50% at 0% 0%, rgba(29, 111, 209, .10), transparent 70%),
-    radial-gradient(45% 40% at 40% 100%, rgba(110, 150, 230, .07), transparent 70%),
-    radial-gradient(40% 35% at 0% 85%, rgba(11, 122, 79, .06), transparent 70%),
-    linear-gradient(180deg, #f8f9fb 0%, #eef0f4 100%); }
-.chat { container-type: inline-size; }
+/* Two flat columns, like a sidebar beside a page: the conversation on a flat light grey, the
+   workspace white to the edges, one hairline between them. Tone alone separates them. */
+.workbench { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(360px, 5fr) minmax(0, 7fr); }
+.chat { container-type: inline-size; padding: 12px 16px 16px 20px; background: var(--ground); }
 .chat, .workspace { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.workspace { background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-1); }
+.workspace { background: var(--panel); border-left: 1px solid var(--split); }
 .chat-head { display: flex; align-items: center; gap: 12px; padding: 4px 4px 6px 10px; }
 .pane-title { flex: 1; margin: 0; font-size: 14px; font-weight: 650; }
 .toggle { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; white-space: nowrap; }
@@ -332,7 +326,7 @@ option { background: var(--panel); }
 .criterion-facts dt { color: var(--amber-ink); }
 .criterion-facts dd { margin: 0; overflow-wrap: anywhere; }
 
-.prompt-box { border: 1px solid var(--line-2); border-radius: 12px; background: rgba(255, 255, 255, .86); box-shadow: inset 0 1px 0 #fff, var(--shadow-1); -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
+.prompt-box { border: 1px solid var(--line-2); border-radius: 12px; background: #fff; box-shadow: var(--shadow-1); transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
 .prompt-box:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-ring); }
 .prompt-box textarea { display: block; width: 100%; resize: none; padding: 12px 14px 4px; border: 0; border-radius: 12px; background: transparent; font: 14.5px/1.55 var(--sans); }
 .prompt-box textarea:focus { outline: none; }
@@ -485,9 +479,9 @@ option { background: var(--panel); }
 .console.chat-closed .chat-rail { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; height: 100%; padding: 14px 0; border: 0; border-radius: 12px; background: none; color: var(--muted); }
 .console.chat-closed .chat-rail:hover { color: var(--blue-ink); background: var(--blue-soft); }
 /* chat closed: the workspace runs edge to edge, the rail is a thin strip on the ground */
-.console.chat-closed .workbench { grid-template-columns: 44px minmax(0, 1fr); gap: 0; padding: 0; }
-.console.chat-closed .chat-rail { border-radius: 0; border-right: 1px solid var(--line); }
-.console.chat-closed .workspace { border: 0; box-shadow: none; }
+.console.chat-closed .workbench { grid-template-columns: 44px minmax(0, 1fr); }
+.console.chat-closed .chat { padding: 0; }
+.console.chat-closed .chat-rail { border-radius: 0; }
 
 /* full view: only the module and one slim bar to leave it */
 .full-bar { display: none; }
@@ -526,12 +520,14 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
   .run-pick { flex: 1 1 100%; }
   .stages { order: 3; flex: 1 1 100%; }
   .status { margin-left: 0; }
-  .workbench { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
+  .workbench { grid-template-columns: minmax(0, 1fr); }
+  .chat { padding: 12px; }
+  .workspace { border-left: 0; border-top: 1px solid var(--split); }
   .chat { min-height: 520px; max-height: 80vh; }
   .panel { min-height: 420px; }
   .files-panel { grid-template-columns: 1fr; }
   .console.chat-closed .workbench { grid-template-columns: 1fr; }
-  .console.chat-closed .chat-rail { flex-direction: row; height: 48px; padding: 0 16px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .console.chat-closed .chat-rail { flex-direction: row; height: 48px; padding: 0 16px; }
   .rail-label { writing-mode: initial; }
   .tabs { flex-wrap: wrap; }
   .home { padding: 20px 14px 32px; }
