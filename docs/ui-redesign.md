@@ -101,6 +101,24 @@ The owner likes the current console, so this is an evolution, not a new look:
 - **Workspace**: one pane with underline tabs (arrow keys move between them), the preview state at the
   right of the tab strip.
 
+### Second pass: reading and evidence
+
+- **Type**: one sans for everything people read: Hanken Grotesk (OFL, self-hosted in
+  `apps/web/static/fonts/`), an open stand-in for the sans in Claude's apps, which is not licensed for
+  reuse. Mono is kept for code, paths, diffs, test output and raw errors only.
+- **Agent messages as text**: a light Markdown pass in the browser (`renderMarkdown()` in `app.js`): the
+  `PROJECT PLAN:` line becomes the plan title, short lines before a list become headings, `-`/`1.`
+  lists, fenced code, inline `code` and bold, `Label:` lead-ins in bold, and test outcomes (passed,
+  failed, blocked, not run, ready for review) as small coloured marks. Your own messages stay verbatim.
+- **Checks tab**: the run's evidence in one place, built from events already stored: QA verdict and
+  counts; acceptance criteria with the cases that cover them and their status; test cases with the
+  Tester's evidence; defects; each automated test round (command, time, output folded); the visual
+  review. The tab badge shows the failing count, or `!` when the verdict is not ready for review.
+- **Files tab**: each changed file shows `+added −removed` lines, the summary adds the total, and
+  "Changed only" filters the list. Counts come from the existing `/diff` route, so they are measured
+  against the baseline (upload or first build), not per run. A per-run view needs a diff between two
+  commits, which no route offers today.
+
 ## Failure card slot
 
 Today a failure ends in a red line and, sometimes, Retry. The card turns it into a decision:
@@ -133,5 +151,7 @@ Today a failure ends in a red line and, sometimes, Retry. The card turns it into
 
 ## Not in this change
 
-Live module beside the chat on wide screens, a criteria board, the details drawer and per-agent model
-choice stay as planned in PRODUCT.md.
+Live module beside the chat on wide screens, the details drawer and per-agent model choice stay as
+planned in PRODUCT.md. Needing backend work, so left for the session that owns it: a per-run diff
+(changes between a run's first and last commit), Stop for a running run, a live progress line while an
+agent works, and a one-click rollback to an earlier version from the console.
