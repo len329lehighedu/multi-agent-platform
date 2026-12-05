@@ -140,10 +140,16 @@
               <p id="failure-title" class="gate-title"></p>
               <p id="failure-reason" class="gate-text"></p>
               <details id="failure-more" class="gate-more"><summary>Technical detail</summary><pre id="failure-detail"></pre></details>
-              <div class="gate-actions">
-                <button id="retry" class="primary" type="button" hidden>Retry the step</button>
-                <button id="failure-describe" class="ghost" type="button" hidden>Describe the problem</button>
-                <button id="failure-new" class="ghost" type="button" hidden>Start a new run</button>
+              <div id="failure-actions" class="gate-actions"></div>
+              <p id="failure-hint" class="gate-hint" aria-live="polite"></p>
+              <div id="failure-note" class="gate-note" role="group" aria-labelledby="failure-note-label" hidden>
+                <label id="failure-note-label" for="failure-note-text">Note to the agent</label>
+                <textarea id="failure-note-text" rows="3" maxlength="1000" aria-describedby="failure-note-help"></textarea>
+                <p id="failure-note-help" class="gate-hint">Added to the agent's instructions for this retry only. <span id="failure-note-count">0</span>/1000</p>
+                <div class="gate-actions">
+                  <button id="failure-note-send" class="primary" type="button">Retry with this note</button>
+                  <button id="failure-note-cancel" class="ghost" type="button">Cancel</button>
+                </div>
               </div>
             </div>
           </div>

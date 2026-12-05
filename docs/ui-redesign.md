@@ -127,19 +127,20 @@ Today a failure ends in a red line and, sometimes, Retry. The card turns it into
 ┌ ✕  The Builder could not finish                                    ┐
 │ Plain-language reason (one or two sentences).                       │
 │ ▸ Technical detail (the raw error, folded)                          │
-│ [Retry the step] [Describe the problem] [Start a new run]           │
+│ [Retry] [Retry with a note to the Tester] [Start over, simpler goal] │
+│ Runs the step again and keeps the earlier agents' work. (hint)      │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-- Filled now from `agent.failed` and `build.failed` (rolled back), with the actions the console can
-  already perform: Retry (when the server allows it, same `POST /runs/{id}/retry`), Describe the problem
-  (opens the composer as a change request when a module exists), Start a new run.
-- Ready for the backend: a future event can supply its own text and actions. The console accepts an
-  event `run.failure_explained` with `{title, reason, detail, actions: [{id, label}]}`; action ids
-  `retry`, `describe`, `new_run` map to the buttons above. An action the console does not know yet (for
-  example `simplify`) needs one line in `FAILURE_ACTIONS` in `app.js` once its route exists; unknown ids
-  are not shown. Until that event exists nothing changes. This is a proposal for the session that owns
-  the backend; the name and shape are open.
+- The server words it: `GET /runs/{id}` returns `recovery` (`{kind, title, reason, detail, actions}`,
+  computed from events by `recovery.py`) and `can_retry` (docs/api-contract.md). A failure event
+  (`agent.failed`, `build.failed`, `revision.failed`) shows a client-side card at once and then
+  fetches the run; the server's card replaces it if the console still shows that failure. No toast.
+- Actions, the first one primary: `retry` posts `POST /runs/{id}/retry`; a retry with `note: true` opens a
+  note box under the reason (prefilled from `prefill`, at most 1,000 characters, Escape cancels, ⌘↵
+  sends) and posts `{"note": ...}`; `change` puts `prefill` in the composer in "Change this module"
+  mode; `new_run` opens a blank run with `prefill` as the goal; `wait` has no button and reads as the
+  hint line. Each action's `hint` shows under the buttons for the focused or hovered one.
 
 ## Accessibility
 

@@ -301,9 +301,10 @@ async function syncMessages() {
 /* ---------- phase (composer state) ---------- */
 /* ---------- failure card ---------- */
 // A failure is a decision, not a dead end: a plain reason, the raw error folded away, and the actions
-// the console can take. setFailure() arms the card for the next setPhase(); any other phase change
-// clears it.
-const FAILURE_ACTIONS = { retry: '#retry', describe: '#failure-describe', new_run: '#failure-new' };
+// that lead somewhere. The server words it (`recovery` on GET /runs/{id}, docs/api-contract.md):
+// {title, reason, detail, actions: [{action: retry|change|new_run|wait, label, hint, prefill?, note?}]}.
+// Failure events arm a client-side card at once (setFailure, shown by the next setPhase) and then ask
+// the server for its wording (scheduleRecovery). Any other phase change clears the card.
 
 function plainReason(error = '') {
   if (/output limit/i.test(error)) return 'The answer grew longer than one reply allows. Ask for less at once, or split the work into smaller changes.';
@@ -318,31 +319,109 @@ function setFailure(failure) {
   state.pendingFailure = failure;
 }
 
+const ACTION_LABEL = { retry: 'Retry', change: 'Describe the problem', new_run: 'Start a new run' };
+
 function renderFailure() {
   const failure = state.failure;
   $('#failure-card').hidden = !failure;
+  closeNote();
   if (!failure) return;
   $('#failure-title').textContent = failure.title;
   $('#failure-reason').textContent = failure.reason;
   $('#failure-more').hidden = !failure.detail;
+  $('#failure-more').open = false;
   $('#failure-detail').textContent = failure.detail || '';
-  const actions = failure.actions.filter((a) => a.id !== 'retry' || state.canRetry);
-  Object.entries(FAILURE_ACTIONS).forEach(([id, selector]) => {
-    const action = actions.find((a) => a.id === id);
-    $(selector).hidden = !action;
-    if (action?.label) $(selector).textContent = action.label;
-  });
-  // The first action shown is the recommended one.
-  Object.values(FAILURE_ACTIONS).forEach((selector) => $(selector).classList.replace('primary', 'ghost'));
-  const first = actions.find((a) => FAILURE_ACTIONS[a.id]);
-  if (first) $(FAILURE_ACTIONS[first.id]).classList.replace('ghost', 'primary');
+  const actions = (failure.actions || []).filter((a) => ACTION_LABEL[a.action] && (a.action !== 'retry' || state.canRetry));
+  // `wait` has nothing to press: it reads as the hint line.
+  const wait = (failure.actions || []).find((a) => a.action === 'wait');
+  const defaultHint = wait ? [wait.label, wait.hint].filter(Boolean).join('. ') : actions[0]?.hint || '';
+  $('#failure-hint').textContent = defaultHint;
+  $('#failure-actions').replaceChildren(...actions.map((action, index) => {
+    // The first action is the recommended one.
+    const button = el('button', index ? 'ghost' : 'primary', action.label || ACTION_LABEL[action.action]);
+    button.type = 'button';
+    if (action.hint) button.title = action.hint;
+    const showHint = () => { $('#failure-hint').textContent = action.hint || defaultHint; };
+    button.addEventListener('mouseenter', showHint);
+    button.addEventListener('focus', showHint);
+    button.addEventListener('click', () => runFailureAction(action));
+    return button;
+  }));
+  $('#failure-actions').hidden = !actions.length;
 }
 
-function describeProblem() {
+function runFailureAction(action) {
+  if (action.action === 'retry' && action.note) return openNote(action);
+  if (action.action === 'retry') return retryRun();
+  if (action.action === 'change') return describeProblem(action.prefill);
+  if (action.action === 'new_run') {
+    resetConsole();
+    if (action.prefill) $('#prompt').value = action.prefill;
+    $('#prompt').focus();
+  }
+}
+
+function openNote(action) {
+  const agent = action.label.match(/note to the (.+)$/i)?.[1];
+  $('#failure-note-label').textContent = agent ? `Note to the ${agent}` : 'Note to the agent';
+  $('#failure-note-text').value = action.prefill || '';
+  $('#failure-note-count').textContent = $('#failure-note-text').value.length;
+  $('#failure-note').hidden = false;
+  $('#failure-actions').hidden = true;
+  $('#failure-hint').hidden = true;
+  $('#failure-note-text').focus();
+}
+
+function closeNote(focus = false) {
+  $('#failure-note').hidden = true;
+  $('#failure-hint').hidden = false;
+  $('#failure-actions').hidden = !$('#failure-actions').children.length;
+  if (focus) $('#failure-actions button')?.focus();
+}
+
+function describeProblem(prefill = '') {
   const change = document.querySelector('input[name=mode][value=change]');
   if (change) change.checked = true;
   $('#prompt').placeholder = 'Describe what is wrong, what you expected, and where you saw it…';
+  if (prefill && !$('#prompt').value.trim()) $('#prompt').value = prefill;
   $('#prompt').focus();
+  $('#prompt').setSelectionRange($('#prompt').value.length, $('#prompt').value.length);
+}
+
+async function retryRun(note = '') {
+  state.canRetry = false;
+  setPhase('running');
+  try {
+    const options = { method: 'POST' };
+    if (note) options.body = JSON.stringify({ note });
+    await api(`/api/v1/runs/${state.runId}/retry`, options);
+    openStream(state.cursor);
+  } catch (error) {
+    showError(error.message);
+    setPhase('failed');
+    scheduleRecovery();
+  }
+}
+
+// The server's wording for the current failure. Applied only while the console still shows that
+// failure (not after a retry started) and only if the server has seen every event the console has.
+let recoveryTimer = null;
+function scheduleRecovery() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = setTimeout(loadRecovery, 250);
+}
+
+async function loadRecovery() {
+  const runId = state.runId;
+  if (!runId) return;
+  let run;
+  try { run = await api(`/api/v1/runs/${runId}`); } catch (error) { console.error(error); return; }
+  if (runId !== state.runId || (run.events.at(-1)?.sequence ?? 0) < state.cursor) return;
+  if (state.phase !== 'failed' && !(state.phase === 'built' && state.failure)) return;
+  state.canRetry = Boolean(run.can_retry);
+  if (run.recovery) state.failure = run.recovery;
+  renderFailure();
+  if (state.phase === 'failed') $('#status').textContent = state.canRetry ? 'Run failed. Retry the step, or start a new run.' : 'Run failed. Start a new run.';
 }
 
 function setPhase(phase, hint = '') {
@@ -357,7 +436,7 @@ function setPhase(phase, hint = '') {
   if (phase !== 'failed') state.canRetry = false;
   // Without a card (a run reopened mid-failure, an older event), Retry still gets one.
   if (phase === 'failed' && !state.failure) {
-    state.failure = { title: 'The run stopped', reason: hint || 'Start a new run.', actions: [{ id: 'retry' }, { id: 'new_run' }] };
+    state.failure = { title: 'The run stopped', reason: hint || 'Start a new run.', actions: [{ action: 'retry' }, { action: 'new_run' }] };
     hint = '';
   }
   renderFailure();
@@ -1078,14 +1157,15 @@ function handle(event) {
       if (data.rolled_back) {
         setFailure({ title: 'The feature was rolled back', detail: data.reason,
           reason: 'It could not pass the tests, so the module was put back exactly as it was. Plan it again with a more specific description.',
-          actions: [{ id: 'new_run', label: 'Plan the feature again' }] });
+          actions: [{ action: 'new_run', label: 'Plan the feature again' }] });
         setPhase('failed');
       } else {
         setFailure({ title: 'The build did not pass its tests', detail: data.reason,
           reason: 'The files are kept. Describe what is wrong and the Builder repairs it with the tests running again, or start over.',
-          actions: [{ id: 'describe' }, { id: 'new_run' }] });
+          actions: [{ action: 'change' }, { action: 'new_run' }] });
         setPhase('built');
       }
+      scheduleRecovery();
       scheduleRefresh();
       addTimeline('Build failed its tests', 'red', data.reason);
       break;
@@ -1103,8 +1183,9 @@ function handle(event) {
     case 'revision.failed':
       setFailure({ title: `Change ${data.number} was rolled back`,
         reason: 'Its tests did not pass, so the module was restored to the version before it. Describe the change differently, or in smaller steps.',
-        actions: [{ id: 'describe', label: 'Describe it again' }] });
+        actions: [{ action: 'change', label: 'Describe it again' }] });
       setPhase('built');
+      scheduleRecovery();
       addTimeline(`Change ${data.number} rolled back`, 'amber', 'Tests did not pass, previous version restored.');
       break;
     case 'message.created': {
@@ -1167,18 +1248,12 @@ function handle(event) {
       // A module already exists: a failed change must not lock the chat, the developer can try again.
       setFailure({ title: `${NAMES[data.agent_id] || 'An agent'} could not finish`, detail: data.error,
         reason: `${plainReason(data.error)} ${state.built ? 'The module is unchanged.' : state.retryHint}`,
-        actions: state.built ? [{ id: 'describe', label: 'Try the change again' }] : [{ id: 'retry' }, { id: 'new_run' }] });
+        actions: state.built ? [{ action: 'change', label: 'Try the change again' }] : [{ action: 'retry' }, { action: 'new_run' }] });
       setPhase(state.built ? 'built' : 'failed');
       setNode(data.agent_id, 'failed');
       setEdge(data.agent_id, '');
       addTimeline(`${NAMES[data.agent_id] || data.agent_id} failed`, 'red', data.error);
-      showError(`${NAMES[data.agent_id] || 'Agent'} failed: ${data.error}`);
-      break;
-    case 'run.failure_explained':
-      // Proposed backend event (docs/ui-redesign.md): the server words the failure and its actions.
-      setFailure({ title: data.title || 'The run stopped', reason: data.reason || '', detail: data.detail || '',
-        actions: (data.actions || []).filter((a) => FAILURE_ACTIONS[a.id]) });
-      setPhase(state.built ? 'built' : 'failed');
+      scheduleRecovery(); // the card is the message; no toast
       break;
   }
 }
@@ -1815,17 +1890,13 @@ async function init() {
       }
     });
   });
-  $('#retry').addEventListener('click', async () => {
-    state.canRetry = false;
-    setPhase('running');
-    try {
-      await api(`/api/v1/runs/${state.runId}/retry`, { method: 'POST' });
-      openStream(state.cursor);
-    } catch (error) {
-      showError(error.message);
-      state.canRetry = false;
-      setPhase('failed', '');
-    }
+  const sendNote = () => retryRun($('#failure-note-text').value.trim().slice(0, 1000));
+  $('#failure-note-send').addEventListener('click', sendNote);
+  $('#failure-note-cancel').addEventListener('click', () => closeNote(true));
+  $('#failure-note-text').addEventListener('input', (e) => { $('#failure-note-count').textContent = e.target.value.length; });
+  $('#failure-note-text').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeNote(true);
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendNote(); }
   });
   $('#approve').addEventListener('click', async () => {
     setPhase('running');
@@ -1845,8 +1916,6 @@ async function init() {
   });
   $('.tabs').addEventListener('keydown', (e) => { if (e.target.matches('.tab')) tabKeys(e); });
   $('#crumb-home').addEventListener('click', showHome);
-  $('#failure-describe').addEventListener('click', describeProblem);
-  $('#failure-new').addEventListener('click', resetConsole);
   if (/Mac|iPhone|iPad/.test(navigator.platform)) $('#mod-key').textContent = '⌘';
   $('#prompt').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('#composer').requestSubmit();

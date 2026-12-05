@@ -307,6 +307,13 @@ option { background: var(--panel); }
 #hint { align-items: center; padding: 9px 14px; }
 .gate-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .gate-actions button { padding: 6px 12px; font-size: 13px; }
+.gate-actions[hidden] { display: none; }
+.gate-hint { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.gate-hint:empty { display: none; }
+.gate-note { margin-top: 10px; }
+.gate-note label { display: block; margin-bottom: 4px; font-weight: 600; font-size: 13px; }
+.gate-note textarea { width: 100%; min-height: 64px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); color: var(--ink); font: 13.5px/1.5 var(--sans); resize: vertical; }
+.gate-note textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; border-color: var(--blue); }
 .gate.red .ghost { border-color: var(--red-line); }
 .gate-more { margin-top: 8px; font-size: 12.5px; }
 .gate-more summary { width: fit-content; color: var(--red-ink); font-weight: 600; cursor: pointer; }
