@@ -183,6 +183,7 @@
       <section class="workspace" aria-label="Workspace">
         <div class="tabs" role="tablist" aria-label="Workspace">
           <button class="tab" role="tab" id="tab-module" data-tab="module" aria-controls="panel-module" aria-selected="false" tabindex="-1">Module</button>
+          <button class="tab" role="tab" id="tab-checks" data-tab="checks" aria-controls="panel-checks" aria-selected="false" tabindex="-1">Checks <span id="checks-badge" class="tab-badge" hidden></span></button>
           <button class="tab" role="tab" id="tab-agents" data-tab="agents" aria-controls="panel-agents" aria-selected="true">Agents</button>
           <button class="tab" role="tab" id="tab-files" data-tab="files" aria-controls="panel-files" aria-selected="false" tabindex="-1">Files</button>
           <button class="tab" role="tab" id="tab-usage" data-tab="usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Usage</button>
@@ -193,6 +194,9 @@
           <iframe id="module-frame" title="Live module preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"></iframe>
           <div id="module-note" class="module-note" role="status"></div>
           <div id="module-busy" class="module-busy" hidden><span>Agents are changing the module&hellip;</span></div>
+        </div>
+        <div id="panel-checks" class="panel checks-panel" role="tabpanel" aria-labelledby="tab-checks" hidden>
+          <div id="checks-body" class="checks-body"></div>
         </div>
         <div id="panel-agents" class="panel graph-card" role="tabpanel" aria-labelledby="tab-agents">
           <svg id="graph" viewBox="0 0 680 440" role="img" aria-label="Agent workflow graph"></svg>

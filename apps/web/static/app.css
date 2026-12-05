@@ -401,6 +401,43 @@ option { background: var(--panel); }
 .diff-view .del { background: var(--red-soft); color: var(--red-ink); }
 .diff-view .hunk { color: var(--blue-ink); background: var(--blue-soft); }
 
+/* checks: the evidence for this run */
+.checks-panel { overflow: auto; }
+.checks-body { display: grid; gap: 26px; align-content: start; max-width: 880px; padding: 18px 22px 28px; }
+.check-empty { margin: 40px auto; max-width: 420px; color: var(--muted); text-align: center; }
+.check-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.verdict { padding: 3px 11px; border-radius: 99px; background: var(--raise); color: var(--muted); font-weight: 650; font-size: 13px; }
+.verdict.ok { background: var(--green-soft); color: var(--green); }
+.verdict.warn { background: var(--amber-soft); color: var(--amber-ink); }
+.verdict.bad { background: var(--red-soft); color: var(--red-ink); }
+.check-facts { margin: 0; color: var(--muted); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.check-facts b { color: var(--ink); font-weight: 650; }
+.check-section h3 { margin: 0 0 2px; font-size: 15px; }
+.check-note { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+.check-meta { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+.criteria, .cases, .defects, .test-runs, .visual-issues { margin: 0; padding: 0; list-style: none; }
+.criterion, .case, .defect, .test-run { padding: 10px 0; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.5; }
+.criterion p, .case p { margin: 2px 0 0; }
+.criterion-head, .case-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.case-layer { color: var(--muted); font-size: 12.5px; }
+.case-head .outcome { margin-left: auto; }
+.case-evidence { color: var(--muted); }
+.case-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.case-chip { padding: 0 7px; border: 1px solid var(--line-2); border-radius: 6px; color: var(--muted); font: 12px/20px var(--mono); }
+.case-chip.ok { border-color: #a9d3bf; background: var(--green-soft); color: var(--green); }
+.case-chip.bad { border-color: var(--red-line); background: var(--red-soft); color: var(--red-ink); }
+.defect-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 6px 0 0; }
+.defect-facts dt { color: var(--muted); }
+.defect-facts dd { margin: 0; overflow-wrap: anywhere; }
+.test-run .icon { color: var(--green); }
+.test-run.bad .icon { color: var(--red); }
+.test-command { display: block; margin-top: 4px; color: var(--muted); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+.test-output { margin-top: 6px; }
+.test-output summary { width: fit-content; color: var(--blue-ink); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.test-output pre { max-height: 280px; margin: 6px 0 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.visual-issues li { margin: 4px 0; font-size: 13.5px; }
+.tab-badge { display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 5px; border-radius: 99px; background: var(--red-soft); color: var(--red-ink); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+
 /* usage */
 .usage-panel { overflow: auto; padding: 18px 20px; display: grid; gap: 28px; align-content: start; }
 .usage-panel h3 { margin: 0 0 4px; font-size: 15px; }

@@ -399,7 +399,7 @@ function setPhase(phase, hint = '') {
 }
 
 /* ---------- workspace: tabs, live module, files, collapsible chat ---------- */
-const TABS = ['module', 'agents', 'files', 'usage'];
+const TABS = ['module', 'checks', 'agents', 'files', 'usage'];
 
 function showTab(name) {
   state.tab = name;
@@ -410,6 +410,7 @@ function showTab(name) {
   });
   $('#preview-reload').hidden = name !== 'module';
   if (name === 'usage') loadUsage();
+  if (name === 'checks') loadChecks();
   if (name === 'module') ensurePreview(false);
   return name === 'files' ? loadFiles() : Promise.resolve();
 }
@@ -668,6 +669,193 @@ async function loadFiles() {
   }
 }
 
+/* ---------- checks: the evidence for this run ---------- */
+// Everything here is read from the run's own events: the accepted task_spec (criteria), test_plan
+// (cases), qa_report (results, defects, verdict), build.checks (real test runs) and visual.* events.
+const CASE_TONE = { passed: 'ok', failed: 'bad', blocked: 'bad', not_run: 'idle', planned: 'idle' };
+const VERDICT = { ready_for_review: ['ok', 'Ready for review'], needs_repair: ['warn', 'Needs repair'], blocked: ['bad', 'Blocked'] };
+const METHOD = { unit_test: 'Unit test', ui_contract_test: 'UI contract test', browser_check: 'Browser check', scientific_oracle: 'Scientific oracle', manual: 'Manual review' };
+let checksTimer = null;
+
+function scheduleChecks() {
+  clearTimeout(checksTimer);
+  checksTimer = setTimeout(loadChecks, 400);
+}
+
+function outcomeMark(status) {
+  return el('span', `outcome ${CASE_TONE[status] || 'idle'}`, String(status || 'not run').replace('_', ' '));
+}
+
+function checkSection(title, note) {
+  const box = el('section', 'check-section');
+  box.append(el('h3', '', title));
+  if (note) box.append(el('p', 'check-note', note));
+  return box;
+}
+
+function criterionStatus(linked, results, hasReport) {
+  if (!hasReport) return 'planned';
+  const states = linked.map((c) => results[c.id]?.status || 'not_run');
+  if (states.includes('failed')) return 'failed';
+  if (states.includes('blocked')) return 'blocked';
+  return states.length && states.every((s) => s === 'passed') ? 'passed' : 'not_run';
+}
+
+async function loadChecks() {
+  const body = $('#checks-body');
+  const runId = state.runId || state.project?.runs?.[0]?.id;
+  const empty = (text) => { body.replaceChildren(el('p', 'check-empty', text)); $('#checks-badge').hidden = true; };
+  if (!runId) return empty('No run yet. Once the agents plan the tests and the build runs them, the evidence appears here.');
+  let run;
+  try {
+    run = await api(`/api/v1/runs/${runId}`);
+  } catch (error) {
+    return empty(error.message);
+  }
+  const events = run.events || [];
+  const accepted = {};
+  events.forEach((e) => { if (e.type === 'artifact.accepted' && e.data.artifact) accepted[e.data.name] = e.data.artifact; });
+  const criteria = (accepted.task_spec?.acceptance_criteria || []).map((c) => ({ ...c }));
+  events.filter((e) => e.type === 'criterion.amended').forEach((e) => {
+    const criterion = criteria.find((c) => c.id === e.data.criterion_id);
+    if (criterion) criterion.amended = `${e.data.current} → ${e.data.proposed}`;
+  });
+  const cases = accepted.test_plan?.cases || [];
+  const qa = accepted.qa_report;
+  const results = Object.fromEntries((qa?.results || []).map((r) => [r.case_id, r]));
+  const testRuns = events.filter((e) => e.type === 'build.checks');
+  const visual = events.filter((e) => ['visual.reviewed', 'visual.skipped', 'visual.fixed'].includes(e.type));
+  if (!criteria.length && !cases.length && !testRuns.length) return empty('No checks yet. The Tester plans them before the build; real test runs and the QA report follow it.');
+
+  const sections = [];
+
+  // Summary: the verdict and what the numbers are.
+  const summary = el('section', 'check-summary');
+  const counts = { passed: 0, failed: 0, blocked: 0, not_run: 0 };
+  Object.values(results).forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; });
+  const verdict = qa ? VERDICT[qa.verdict] || ['idle', qa.verdict] : ['idle', cases.length ? 'Planned, not run yet' : 'No QA report'];
+  summary.append(el('span', `verdict ${verdict[0]}`, verdict[1]));
+  const facts = el('p', 'check-facts');
+  if (qa) {
+    [['passed', 'passed'], ['failed', 'failed'], ['blocked', 'blocked'], ['not_run', 'not run']].forEach(([key, label]) => {
+      if (!counts[key] && key !== 'passed') return;
+      facts.append(el('b', '', counts[key]), ` ${label} · `);
+    });
+  } else facts.append(`${plural(cases.length, 'planned case')} · `);
+  const last = testRuns.at(-1);
+  facts.append(last ? `last test run ${last.data.passed ? 'passed' : 'failed'}${last.data.duration_ms ? ` in ${(last.data.duration_ms / 1000).toFixed(1)}s` : ''}` : 'tests not run yet');
+  summary.append(facts);
+  sections.push(summary);
+
+  if (criteria.length) {
+    const box = checkSection('Acceptance criteria', 'What "it works" means for this run, and the test cases that measure it.');
+    const list = el('ol', 'criteria');
+    criteria.forEach((c) => {
+      const linked = cases.filter((tc) => (tc.criterion_ids || []).includes(c.id));
+      const row = el('li', 'criterion');
+      const head = el('div', 'criterion-head');
+      head.append(el('strong', '', c.id), outcomeMark(criterionStatus(linked, results, !!qa)));
+      const text = el('p', '', c.statement);
+      const meta = el('p', 'check-meta', `${METHOD[c.verification] || c.verification || ''}${c.amended ? ` · threshold changed by you: ${c.amended}` : ''}`);
+      row.append(head, text, meta);
+      if (linked.length) {
+        const chips = el('div', 'case-chips');
+        linked.forEach((tc) => chips.append(el('span', `case-chip ${CASE_TONE[results[tc.id]?.status] || 'idle'}`, tc.id)));
+        row.append(chips);
+      }
+      list.append(row);
+    });
+    box.append(list);
+    sections.push(box);
+  }
+
+  if (cases.length) {
+    const box = checkSection('Test cases', qa ? 'Result and evidence from the Tester, read from the real test output.' : 'Planned by the Tester; nothing has run yet.');
+    const list = el('ul', 'cases');
+    cases.forEach((tc) => {
+      const result = results[tc.id];
+      const row = el('li', 'case');
+      const head = el('div', 'case-head');
+      head.append(el('strong', '', tc.id), el('span', 'case-layer', `${words(tc.layer || '')}${tc.edge_case ? ' · edge case' : ''}`));
+      if (qa) head.append(outcomeMark(result?.status || 'not_run'));
+      row.append(head, el('p', '', tc.description || ''));
+      if (result?.evidence) row.append(el('p', 'case-evidence', result.evidence));
+      list.append(row);
+    });
+    box.append(list);
+    sections.push(box);
+  }
+
+  if (qa?.defects?.length) {
+    const box = checkSection('Defects');
+    const list = el('ul', 'defects');
+    qa.defects.forEach((d) => {
+      const row = el('li', 'defect');
+      const head = el('div', 'case-head');
+      head.append(el('strong', '', d.id), el('span', `outcome ${d.severity === 'minor' ? 'idle' : 'bad'}`, d.severity), el('span', 'case-layer', `owner: ${AGENT_LABEL[d.owner] || d.owner}`));
+      const dl = el('dl', 'defect-facts');
+      dl.append(el('dt', '', 'Expected'), el('dd', '', d.expected), el('dt', '', 'Actual'), el('dd', '', d.actual));
+      row.append(head, dl);
+      list.append(row);
+    });
+    box.append(list);
+    sections.push(box);
+  }
+
+  if (testRuns.length) {
+    const box = checkSection('Automated test runs', 'Run by the platform, not by a model: the module\'s tests, then the app and every page rendered.');
+    const list = el('ul', 'test-runs');
+    testRuns.forEach((e) => {
+      const d = e.data;
+      const row = el('li', `test-run ${d.passed ? 'ok' : 'bad'}`);
+      const head = el('div', 'case-head');
+      head.append(icon(d.passed ? 'check' : 'x'), el('strong', '', `${d.label || 'Tests'}${d.round ? ` · repair ${d.round}` : ''}`),
+        el('span', 'case-layer', `${d.passed ? 'passed' : 'failed'}${d.duration_ms ? ` · ${(d.duration_ms / 1000).toFixed(1)}s` : ''} · ${clock(e.created_at)}`));
+      row.append(head);
+      if (d.command) row.append(el('code', 'test-command', d.command));
+      if (d.output) {
+        const more = el('details', 'test-output');
+        more.append(el('summary', '', 'Output'), el('pre', '', d.output));
+        row.append(more);
+      }
+      list.append(row);
+    });
+    box.append(list);
+    sections.push(box);
+  }
+
+  if (visual.length) {
+    const box = checkSection('Visual review', 'Screenshots of the page and every tab, reviewed by the Designer against the design.');
+    visual.forEach((e) => {
+      if (e.type === 'visual.skipped') box.append(el('p', 'check-meta', `Skipped: ${e.data.reason}`));
+      if (e.type === 'visual.fixed') box.append(el('p', 'check-meta', e.data.passed ? `Fixed in ${plural(e.data.files.length, 'file')}; the checks passed again.` : 'A fix was tried but broke the checks, so it was undone.'));
+      if (e.type === 'visual.reviewed') {
+        box.append(el('p', '', e.data.verdict === 'looks_right' ? 'The page and every tab look as designed.' : `${plural(e.data.issues.length, 'issue')} found:`));
+        if (e.data.issues?.length) {
+          const list = el('ul', 'visual-issues');
+          e.data.issues.forEach((issue) => {
+            const li = el('li');
+            if (typeof issue === 'string') li.textContent = issue;
+            else li.append(el('strong', '', `${issue.where || 'Page'}: `), issue.problem || '', issue.fix ? el('span', 'check-meta', ` Fix: ${issue.fix}`) : '');
+            list.append(li);
+          });
+          box.append(list);
+        }
+      }
+    });
+    sections.push(box);
+  }
+
+  body.replaceChildren(...sections);
+  // The tab says when something needs a look: failed or blocked cases, a failed test run, or a
+  // verdict that is not "ready for review".
+  const bad = counts.failed + counts.blocked + (last && !last.data.passed ? 1 : 0);
+  const flagged = bad || (qa && qa.verdict !== 'ready_for_review');
+  $('#checks-badge').hidden = !flagged;
+  $('#checks-badge').textContent = bad || '!';
+  $('#checks-badge').setAttribute('aria-label', flagged ? `${verdict[1]}${bad ? `, ${bad} failing` : ''}` : '');
+}
+
 const AGENT_LABEL = { project_manager: 'Project Manager', researcher: 'Researcher', designer: 'Designer', builder: 'Module Builder', tester: 'Tester' };
 const money = (value) => `$${(value || 0).toFixed(4)}`;
 const words = (text) => text.split('_').join(' ');
@@ -765,6 +953,8 @@ function handle(event) {
   const data = event.data;
   const hub = HUB.id;
   state.eventTime = event.created_at;
+  if (['build.checks', 'build.completed', 'build.failed', 'visual.reviewed', 'visual.fixed', 'visual.skipped', 'criterion.amended'].includes(event.type)
+    || (event.type === 'artifact.accepted' && ['task_spec', 'test_plan', 'qa_report'].includes(data.name))) scheduleChecks();
   switch (event.type) {
     case 'workflow.started':
       setPhase('running');
@@ -1005,6 +1195,7 @@ function resetConsole() {
   populateRuns();
   syncUrl();
   showTab(state.project?.versions ? 'module' : 'agents');
+  scheduleChecks();
 }
 
 // "New run" / "New feature" button: a blank console that creates a run in the current project.
