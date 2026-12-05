@@ -606,27 +606,70 @@ async function revertEdit() {
   }
 }
 
+// Diff stats like a code review: +added −removed per changed file and in total.
+function diffStats(text) {
+  let add = 0;
+  let del = 0;
+  text.split('\n').forEach((line) => {
+    if (line.startsWith('+') && !line.startsWith('+++')) add += 1;
+    else if (line.startsWith('-') && !line.startsWith('---')) del += 1;
+  });
+  return { add, del };
+}
+
+function statNode(stat) {
+  const node = el('span', 'stat');
+  node.append(el('span', 'add', `+${stat.add}`), ' ', el('span', 'del', `−${stat.del}`));
+  return node;
+}
+
 async function refreshChanges() {
   if (!state.projectId) return;
+  const projectId = state.projectId;
   try {
-    const info = await api(`/api/v1/projects/${state.projectId}/changes`);
+    const info = await api(`/api/v1/projects/${projectId}/changes`);
     editor.changes = Object.fromEntries(info.changes.map((c) => [c.path, c.status]));
     const count = info.changes.length;
-    if (info.repo) {
-      $('#git-summary').textContent = `${info.branch ? `${info.branch} · ` : ''}${count ? plural(count, 'uncommitted change') : 'no uncommitted changes'}`;
-    } else {
-      $('#git-summary').textContent = info.since ? `${count ? plural(count, 'file') : 'No files'} changed since the ${info.since}` : '';
-    }
+    const since = info.repo ? 'last commit' : info.since;
+    const summary = $('#git-summary');
+    summary.replaceChildren(info.repo
+      ? `${info.branch ? `${info.branch} · ` : ''}${count ? plural(count, 'uncommitted change') : 'no uncommitted changes'}`
+      : info.since ? `${count ? plural(count, 'file') : 'No files'} changed since the ${info.since}` : '');
+    $('#changed-only').hidden = !count;
     $('#file-list').querySelectorAll('button').forEach((button) => {
       const status = editor.changes[button.dataset.path];
-      button.querySelector('.mark').textContent = status ? CHANGE_MARK[status] || '•' : '';
+      button.querySelector('.mark').replaceChildren(status ? CHANGE_MARK[status] || '•' : '');
       button.classList.toggle('changed', !!status);
-      button.setAttribute('aria-label', status ? `${button.dataset.path}, ${status} since the ${info.since || 'last commit'}` : button.dataset.path);
+      button.setAttribute('aria-label', status ? `${button.dataset.path}, ${status} since the ${since || 'last commit'}` : button.dataset.path);
     });
     syncEditor();
+    filterFiles();
+    // Line counts come from the same diff route the Diff button uses, one request per changed file.
+    const changed = info.changes.filter((c) => c.status !== 'deleted').slice(0, 40);
+    const stats = await Promise.all(changed.map(async (c) => {
+      const response = await fetch(`/api/v1/projects/${projectId}/diff?path=${encodeURIComponent(c.path)}`);
+      return [c.path, response.ok ? diffStats(await response.text()) : null];
+    }));
+    if (projectId !== state.projectId) return;
+    const total = { add: 0, del: 0 };
+    stats.forEach(([path, stat]) => {
+      if (!stat) return;
+      total.add += stat.add;
+      total.del += stat.del;
+      const button = [...$('#file-list').querySelectorAll('button')].find((b) => b.dataset.path === path);
+      if (button) button.querySelector('.mark').replaceChildren(statNode(stat));
+    });
+    if (count) summary.append(' · ', statNode(total));
   } catch (error) {
     $('#git-summary').textContent = '';
   }
+}
+
+function filterFiles() {
+  const only = $('#changed-only').getAttribute('aria-pressed') === 'true' && !$('#changed-only').hidden;
+  $('#file-list').querySelectorAll('li').forEach((li) => {
+    li.hidden = only && !li.querySelector('button.changed');
+  });
 }
 
 async function loadFiles() {
@@ -1747,6 +1790,10 @@ async function init() {
   $('#home-link').addEventListener('click', showHome);
   $('#new-project').addEventListener('click', () => { $('#project-form').hidden = false; $('#project-error').textContent = ''; syncProjectForm(); $('#project-name').focus(); });
   $('#editor-diff').addEventListener('click', toggleDiff);
+  $('#changed-only').addEventListener('click', (e) => {
+    e.currentTarget.setAttribute('aria-pressed', String(e.currentTarget.getAttribute('aria-pressed') !== 'true'));
+    filterFiles();
+  });
   $('#project-cancel').addEventListener('click', () => { $('#project-form').hidden = true; });
   $('#project-form').addEventListener('submit', submitProject);
   document.querySelectorAll('input[name="project-mode"]').forEach((radio) => radio.addEventListener('change', syncProjectForm));

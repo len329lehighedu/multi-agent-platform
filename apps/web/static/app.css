@@ -378,8 +378,12 @@ option { background: var(--panel); }
 /* files */
 .files-panel { display: grid; grid-template-columns: minmax(190px, 1fr) 3fr; overflow: hidden; }
 .file-side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--panel-2); }
-.git-summary { margin: 0; padding: 9px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font: 12px var(--sans); }
-.git-summary:empty { display: none; }
+.file-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 10px 8px 12px; border-bottom: 1px solid var(--line); }
+.file-head:not(:has(.git-summary:not(:empty))):not(:has(#changed-only:not([hidden]))) { display: none; }
+.git-summary { flex: 1 1 auto; margin: 0; color: var(--muted); font: 12.5px var(--sans); }
+#changed-only[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-soft); color: var(--blue-ink); }
+.stat { font: 600 11.5px var(--mono); white-space: nowrap; }
+.stat .add { color: var(--green); } .stat .del { color: var(--red-ink); }
 .file-list { flex: 1; margin: 0; padding: 6px; list-style: none; overflow-y: auto; font: 12px/1.4 var(--mono); }
 .file-list button { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 5px 8px; border: 0; border-radius: 6px; background: none; color: var(--muted); text-align: left; overflow-wrap: anywhere; }
 .file-list button:hover { background: var(--raise); color: var(--ink); }

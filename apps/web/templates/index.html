@@ -203,7 +203,10 @@
         </div>
         <div id="panel-files" class="panel files-panel" role="tabpanel" aria-labelledby="tab-files" hidden>
           <div class="file-side">
-            <p id="git-summary" class="git-summary"></p>
+            <div class="file-head">
+              <p id="git-summary" class="git-summary"></p>
+              <button id="changed-only" class="ghost small" type="button" aria-pressed="false" hidden>Changed only</button>
+            </div>
             <ul id="file-list" class="file-list"></ul>
           </div>
           <div class="editor">
