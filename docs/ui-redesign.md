@@ -89,8 +89,9 @@ The owner likes the current console, so this is an evolution, not a new look:
 - **Run bar** joins the run picker, the stage track and the phase in one line. Stages keep their server
   names in the data but read as protocol steps: Scope, Plan, Design, Build, Test, Review.
 - **Activity groups**: consecutive activity events fold into one `<details>` row: icon, count, the latest
-  step. The live group stays open while agents work; history opens folded. "Show agent activity" still
-  hides them all.
+  step that says something (a failure stays in the row). Groups open folded; the newest breathes while
+  agents work; each step carries its time. "Agent activity" still hides them all. A reopened run places
+  each stored message at its `message.created` event, so history interleaves like the live view.
 - **File chips**: `build.files_written` lists files as buttons that open the file in the Files tab.
 - **Messages**: your messages keep the blue bubble; agent messages are plain text under the agent name,
   like a transcript; the project plan is a document card.
