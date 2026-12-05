@@ -23,6 +23,9 @@
     <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6.5 3.5h11v17h-11z"/><path d="M9.5 8h5M9.5 11.5h5M9.5 15h3"/></symbol>
     <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/></symbol>
     <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3.5 12h4l2-5 4 10 2-5h5"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14.5 4.5h5v5M19.5 4.5l-6 6M9.5 19.5h-5v-5M4.5 19.5l6-6"/></symbol>
+    <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M19.5 9.5h-5v-5M14.5 9.5l5.5-5.5M4.5 14.5h5v5M9.5 14.5 4 20"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M13.5 4.5h6v6M19.5 4.5l-8 8"/><path d="M17.5 13.5v6h-13v-13h6"/></symbol>
     <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M14 9.5l-2 2.5 2 2.5"/></symbol>
   </svg>
 
@@ -187,6 +190,12 @@
       </section>
 
       <section class="workspace" aria-label="Workspace">
+        <div id="full-bar" class="full-bar" role="toolbar" aria-label="Full view">
+          <span id="full-title" class="full-title"></span>
+          <a id="full-open" class="ghost small" href="#" target="_blank" rel="noopener" hidden><svg class="icon"><use href="#i-external"/></svg>Open in new tab</a>
+          <button id="full-reload" class="ghost small" type="button"><svg class="icon"><use href="#i-refresh"/></svg>Reload</button>
+          <button id="full-exit" class="ghost small" type="button" aria-keyshortcuts="Escape"><svg class="icon"><use href="#i-shrink"/></svg>Exit full view <kbd>Esc</kbd></button>
+        </div>
         <div class="tabs" role="tablist" aria-label="Workspace">
           <button class="tab" role="tab" id="tab-module" data-tab="module" aria-controls="panel-module" aria-selected="false" tabindex="-1">Module</button>
           <button class="tab" role="tab" id="tab-checks" data-tab="checks" aria-controls="panel-checks" aria-selected="false" tabindex="-1">Checks <span id="checks-badge" class="tab-badge" hidden></span></button>
@@ -195,6 +204,7 @@
           <button class="tab" role="tab" id="tab-usage" data-tab="usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Usage</button>
           <span id="preview-state" class="preview-state"></span>
           <button id="preview-reload" class="ghost small" type="button" hidden><svg class="icon"><use href="#i-refresh"/></svg>Reload</button>
+          <button id="full-view" class="ghost small" type="button" title="Show only the module, filling the screen" hidden><svg class="icon"><use href="#i-expand"/></svg>Full view</button>
         </div>
         <div id="panel-module" class="panel module-panel" role="tabpanel" aria-labelledby="tab-module" hidden>
           <iframe id="module-frame" title="Live module preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"></iframe>

@@ -488,6 +488,7 @@ function showTab(name) {
     $(`#tab-${tab}`).tabIndex = tab === name ? 0 : -1;
   });
   $('#preview-reload').hidden = name !== 'module';
+  $('#full-view').hidden = name !== 'module';
   if (name === 'usage') loadUsage();
   if (name === 'checks') loadChecks();
   if (name === 'module') ensurePreview(false);
@@ -523,6 +524,39 @@ function setChat(open) {
   $('#chat-rail').hidden = open;
   $('#chat-rail').setAttribute('aria-expanded', String(open));
   updateRail();
+}
+
+// Full view: the module alone, edge to edge, with one slim bar to leave it. It also asks the browser
+// for full screen; leaving full screen (Esc there) leaves full view too.
+function setFullView(on) {
+  if (on === document.body.classList.contains('full-view')) return;
+  document.body.classList.toggle('full-view', on);
+  if (on) {
+    if (state.tab !== 'module') showTab('module');
+    $('#full-title').textContent = state.project?.title || state.project?.name || 'Module';
+    syncFullOpen();
+    $('#full-exit').focus();
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (!$('#console').hidden) $('#full-view').focus();
+  }
+}
+
+function syncFullOpen() {
+  const src = $('#module-frame').getAttribute('src');
+  $('#full-open').hidden = !src;
+  if (src) $('#full-open').href = src;
+}
+
+// Esc inside the module leaves full view too, when the module is on this origin.
+function watchFrameKeys() {
+  syncFullOpen();
+  try {
+    $('#module-frame').contentWindow.document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && document.body.classList.contains('full-view')) setFullView(false);
+    });
+  } catch { /* another origin: the Exit button and the page's own Esc still work */ }
 }
 
 // A collapsed chat must never hide a gate: show a dot whenever the agents wait for the developer.
@@ -1640,6 +1674,7 @@ function setCrumb(name) {
 }
 
 async function showHome() {
+  setFullView(false);
   state.source?.close();
   Object.assign(state, { projectId: null, project: null, runId: null });
   $('#home').hidden = false;
@@ -1855,6 +1890,16 @@ async function init() {
   $('#chat-collapse').addEventListener('click', () => setChat(false));
   $('#chat-rail').addEventListener('click', () => setChat(true));
   $('#preview-reload').addEventListener('click', () => ensurePreview(true));
+  $('#full-view').addEventListener('click', () => setFullView(true));
+  $('#full-exit').addEventListener('click', () => setFullView(false));
+  $('#full-reload').addEventListener('click', () => ensurePreview(true));
+  $('#module-frame').addEventListener('load', watchFrameKeys);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.body.classList.contains('full-view')) setFullView(false);
+  });
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && document.body.classList.contains('full-view')) setFullView(false);
+  });
   $('#editor-save').addEventListener('click', saveFile);
   $('#editor-revert').addEventListener('click', revertEdit);
   $('#file-editor').addEventListener('input', syncEditor);
