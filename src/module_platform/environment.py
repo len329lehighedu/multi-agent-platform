@@ -1,12 +1,28 @@
-"""What generated modules may import: the science packages installed in the shared interpreter."""
+"""What generated modules may import: the packages installed in the interpreter that runs the module."""
 
 from __future__ import annotations
 
+import json
 import platform
+import subprocess
+import sys
+from functools import lru_cache
 from importlib import metadata
 
-# Only packages a module may choose from; the platform's own dependencies (Flask, SDKs) are not offered.
-SCIENCE_PACKAGES = ("numpy", "scipy", "pandas", "scikit-learn", "bokeh", "torch", "jax", "matplotlib")
+# Only packages a module may choose from; the platform's other dependencies (SDKs) are not offered.
+# Flask serves the module's page (flask_app.py), so its version belongs in the module's requirements.
+SCIENCE_PACKAGES = ("numpy", "scipy", "pandas", "scikit-learn", "bokeh", "flask", "torch", "jax", "matplotlib")
+_PROBE = """
+import json, platform, sys
+from importlib import metadata
+found = {}
+for name in sys.argv[1:]:
+    try:
+        found[name] = metadata.version(name)
+    except metadata.PackageNotFoundError:
+        pass
+print(json.dumps({"python": platform.python_version(), "packages": found}))
+"""
 
 
 def available_packages() -> dict[str, str]:
@@ -19,8 +35,43 @@ def available_packages() -> dict[str, str]:
     return found
 
 
-def environment_note() -> str:
-    listed = ", ".join(f"{name} {version}" for name, version in available_packages().items())
-    return (f"Module environment: Python {platform.python_version()}, CPU only. Installed packages (import only these and the "
+@lru_cache(maxsize=16)
+def _other_interpreter(python: str, extra: tuple[str, ...]) -> tuple[str, dict]:
+    names = list(dict.fromkeys(SCIENCE_PACKAGES + extra))
+    try:
+        done = subprocess.run([python, "-c", _PROBE, *names], capture_output=True, text=True, timeout=30)
+        data = json.loads(done.stdout)
+        return data["python"], data["packages"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return platform.python_version(), available_packages()
+
+
+def environment_note(python: str | None = None, extra: tuple[str, ...] = ()) -> str:
+    """`python` is the module's interpreter when it is not the platform's; `extra` adds the module's own requirements."""
+    if python and python != sys.executable:
+        version, packages = _other_interpreter(python, tuple(extra))
+    else:
+        version, packages = platform.python_version(), available_packages()
+    listed = ", ".join(f"{name} {v}" for name, v in packages.items())
+    return (f"Module environment: Python {version}, CPU only. Installed packages (import only these and the "
             f"standard library; pin these exact versions): {listed}. Tests and the live preview run in this same environment, "
             "and tests time out after 180 seconds.\n\n")
+
+
+def module_environment_note(module) -> str:
+    """The note for one module folder: its own interpreter and requirements when it has them."""
+    from pathlib import Path
+
+    from .layout import python_for
+
+    if module is None or not Path(module).is_dir():
+        return environment_note()
+    requirements = Path(module) / "requirements.txt"
+    extra = []
+    if requirements.is_file():
+        import re
+        for line in requirements.read_text(encoding="utf-8", errors="replace").splitlines():
+            name = re.split(r"[<>=!~\[;\s]", line.strip(), maxsplit=1)[0]
+            if name and not name.startswith(("#", "-")):
+                extra.append(name)
+    return environment_note(python_for(Path(module)), tuple(extra))

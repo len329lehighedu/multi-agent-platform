@@ -1,5 +1,7 @@
 """Explicit orchestration state; model/tool execution will attach here."""
 
+from pathlib import Path
+
 from .agents import AgentCatalog
 from .domain import Message, RunRecord, RunStage, RunStatus
 from .store import JsonRunStore
@@ -14,7 +16,37 @@ class Orchestrator:
         self.agents = agents
         self.workspaces = workspaces
 
-    def create_run(self, goal: str, created_by: str = "local-user", provider: str | None = None, project_id: str | None = None) -> RunRecord:
+    def create_project(self, name: str, created_by: str = "local-user", module_path: str | None = None):
+        """A project whose module lives in the platform (named after the project, so a download unpacks as
+        `<Name>/`), or, with `module_path`, in a folder of the developer's own (API only)."""
+        from .layout import entry_stem
+
+        project = self.projects.create(name, created_by, module_path)
+        if not module_path:
+            folder = self.workspaces.project_dir(project.id) / entry_stem(project.name)
+            folder.mkdir(parents=True, exist_ok=True)
+            project = self.projects.set_module_path(project.id, str(folder))
+        else:
+            Path(module_path).mkdir(exist_ok=True)
+        return project
+
+    def is_external(self, project) -> bool:
+        """The module is in a developer's own folder rather than in the platform's data root."""
+        return bool(project.module_path) and self.workspaces.root.resolve() not in Path(project.module_path).resolve().parents
+
+    def module_dir(self, project_id: str) -> Path:
+        """The project's module folder: its own folder when it has one, else the earlier location in the data root."""
+        project = self.projects.get(project_id)
+        if project.module_path:
+            path = Path(project.module_path)
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+        return self.workspaces.project_module(project_id)
+
+    def create_run(self, goal: str, created_by: str = "local-user", provider: str | None = None, project_id: str | None = None,
+                   mode: str | None = None) -> RunRecord:
+        """`mode="change"` on a project that already has module files (an uploaded module) skips planning:
+        the run starts in review, ready for direct change requests to the Builder, like after a build."""
         goal = goal.strip()
         if not goal:
             raise ValueError("goal is required")
@@ -22,10 +54,11 @@ class Orchestrator:
         if project_id:
             if self.projects is None:
                 raise ValueError("projects are not enabled")
-            self.projects.get(project_id)
-            module = self.workspaces.project_module(project_id)
+            module = self.module_dir(project_id)
             run.project_id, run.module_path = project_id, str(module)
             run.kind = "feature" if module_files(module) else "module"
+            if mode == "change" and run.kind == "feature":
+                run.kind, run.stage, run.status = "change", RunStage.REVIEW, RunStatus.READY_FOR_REVIEW
             run.workspace_path = str(self.workspaces.create(run.id, with_module=False))
             self.projects.touch(project_id)
         else:
@@ -35,7 +68,10 @@ class Orchestrator:
         return self.store.create(run)
 
     def delete_project(self, project_id: str) -> int:
-        """Permanently remove a project, its module files and all its runs. Returns the number of runs removed."""
+        """Permanently remove a project and all its runs. Returns the number of runs removed.
+
+        A module in its own folder stays on disk: it belongs to the developer. Only a module kept in the
+        platform's data root (projects created without a folder) is removed with the project."""
         if self.projects is None:
             raise ValueError("projects are not enabled")
         self.projects.get(project_id)

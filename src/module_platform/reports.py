@@ -15,6 +15,7 @@ from .domain import RunRecord
 # Failure kinds read from real test output; the first matching pattern wins.
 FAILURE_KINDS = (
     ("bokeh_load", re.compile(r"failed to load as a Bokeh app")),
+    ("page_render", re.compile(r"The Flask page .*(failed to render|does not embed)")),
     ("timeout", re.compile(r"timed out after")),
     ("missing_package", re.compile(r"ModuleNotFoundError|No module named")),
     ("syntax", re.compile(r"SyntaxError|IndentationError")),
@@ -42,6 +43,7 @@ HINTS = {
     "rejection:empty_list": "the agent's skill: the field needs at least one item",
     "rejection:empty_file": "code-conventions: never write an empty file",
     "failure:bokeh_load": "bokeh-ui-design: add the Bokeh API rule from the failing output",
+    "failure:page_render": "module-architecture: index.html renders {{ script | safe }}; sections are plain HTML",
     "failure:missing_package": "package-selection / code-conventions: import only installed packages",
     "failure:assertion": "scientific-oracle / test-design: reachable thresholds with margin (or the criterion question)",
     "failure:timeout": "performance-optimization: keep tests fast (smaller sizes in tests)",
@@ -92,7 +94,7 @@ def run_report(run: RunRecord) -> dict:
     artifact_by_step = {e.data.get("step"): e.data.get("name") for e in run.events if e.type == "artifact.accepted" and isinstance(e.data.get("step"), int)}
     for event in run.events:
         data = event.data
-        if event.type == "agent.completed":
+        if event.type in ("agent.completed", "agent.billed"):  # billed: calls of a step that was rejected in the end
             usage = data.get("usage") or {}
             replayed = replayed or bool(usage.get("replayed"))
             priced = priced or "cost_usd" in usage

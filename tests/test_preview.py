@@ -53,6 +53,29 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual([r["state"] for r in results], ["running", "running"])
         self.assertEqual(self.manager.status("p1", self.module)["state"], "running")
 
+    def test_module_with_a_page_runs_bokeh_and_flask_together(self):
+        from module_platform.layout import scaffold
+
+        module = self.root / "Gas_Laws"
+        (module / "templates" / "fragment").mkdir(parents=True)
+        (module / "Gas_Laws.py").write_text(GOOD)
+        (module / "templates" / "index.html").write_text("<html><body><h1>Gas laws</h1>{{ script | safe }}</body></html>")
+        (module / "templates" / "fragment" / "storyline.html").write_text("<h2>Storyline</h2>")
+        scaffold(module)
+        logs = self.root / "records"
+        info = self.manager.start("p2", module, logs)
+        self.assertEqual((info["state"], info["mode"]), ("running", "page"), info)
+        with urllib.request.urlopen(info["url"], timeout=5) as response:
+            page = response.read().decode()
+        self.assertIn("Gas laws", page)
+        self.assertIn("/Gas_Laws/autoload.js", page)  # the page embeds the running Bokeh app
+        with urllib.request.urlopen(info["url"] + "fragment/storyline", timeout=5) as response:
+            self.assertIn("Storyline", response.read().decode())
+        self.assertTrue((logs / "preview-bokeh.log").is_file() and (logs / "preview-page.log").is_file())
+        self.assertFalse(any(p.name.startswith("preview") for p in module.iterdir()), "logs never go into the module folder")
+        self.manager.stop("p2")
+        self.assertEqual(self.manager.status("p2", module)["state"], "stopped")
+
     def test_broken_module_reports_log_tail(self):
         (self.module / "main.py").write_text(BAD)
         # bokeh serves the page and fails per session, so the server starts; the page itself shows the error

@@ -10,7 +10,7 @@ The current foundation provides:
 - an HTTP API for a future web chat client;
 - a framework-neutral model-provider interface;
 - an agent catalog loaded from versioned repository configuration;
-- isolated per-run workspace directories;
+- one folder per module, created by the agents or uploaded, downloaded as a .zip that runs with `python3 flask_app.py`;
 - explicit, validated workflow transitions;
 
 The developer console at `/` shows the orchestrator handing work to the Planner, Architect, Builder and QA agents, with a live graph, stage tracker and event timeline. The Project Manager, Researcher, Builder and Tester each return a validated artifact, and the Project Manager ends with one consolidated plan: what the module does, the algorithm, how success is defined, and what you can do with the MVP. This slice produces a plan only; no agent writes code or runs tools yet. The Project Manager may pause the run to ask you one question. See [docs/process.md](docs/process.md).
@@ -30,7 +30,7 @@ Module Foundry API
         └── workspace manager
                 │
                 ▼
-        isolated module workspace
+        one module folder per project (upload / download .zip)
 ```
 
 See [architecture.md](docs/architecture.md), [product-vision.md](docs/product-vision.md),
@@ -84,7 +84,7 @@ config/replay/            recorded agent responses for offline demos
 docs/                     product, architecture, and API decisions
 src/module_platform/      API-independent orchestration core + Flask adapter
 tests/                    foundation acceptance tests
-var/                      local run state and workspaces (ignored)
+var/                      local run state, logs and rollback snapshots (ignored)
 ```
 
 Deferred work is tracked in [docs/deferred-decisions.md](docs/deferred-decisions.md).

@@ -1,8 +1,12 @@
 """Live preview of a project's module.
 
-Generated code never runs inside the platform process: each preview is a `bokeh serve`
-subprocess bound to 127.0.0.1 on a free port. The platform only supervises it (start, health
-check, log tail, stop). The module's entry file is `main.py` (a Bokeh directory app).
+Generated code never runs inside the platform process. A module with a Flask page (the SINDy
+layout) runs as two subprocesses bound to 127.0.0.1 on free ports, as `python3 flask_app.py` does:
+`bokeh serve <Entry>.py`, then `flask_app.py` with BOKEH_URL and PORT pointing at it. The preview
+shows the Flask page, so the developer sees what learners will see. A Bokeh-only module (an
+earlier `main.py` directory app, or an entry script without a page) runs as `bokeh serve` alone.
+The platform only supervises the processes (start, health check, log tail, stop); logs go to the
+platform's records, never into the module folder.
 """
 
 from __future__ import annotations
@@ -19,8 +23,9 @@ import urllib.request
 from pathlib import Path
 from threading import Lock, current_thread, main_thread
 
+from .layout import LEGACY_ENTRY, find_entry, python_for
+
 LOG_TAIL = 3000
-ENTRY = "main.py"
 
 
 class PreviewManager:
@@ -51,63 +56,78 @@ class PreviewManager:
 
     # -- public --------------------------------------------------------------
 
-    def status(self, project_id: str, module_dir: Path) -> dict:
+    @staticmethod
+    def _no_entry() -> dict:
+        return {"state": "no_entry", "message": "The module has no Bokeh entry file yet (a script that calls curdoc()).",
+                "url": None, "log": "", "mode": None}
+
+    def status(self, project_id: str, module_dir: Path, log_dir: Path | None = None) -> dict:
         with self._lock:
             item = self._items.get(project_id)
-            if item and item["process"].poll() is None:
+            if item and all(p.poll() is None for p in item["processes"]):
                 return self._view(item, "running")
-            if item:  # exited on its own
+            if item:  # a process exited on its own
                 return self._view(item, "failed", "the module process stopped")
-        if not (Path(module_dir) / ENTRY).is_file():
-            return {"state": "no_entry", "message": f"The module has no {ENTRY} yet.", "url": None, "log": ""}
-        return {"state": "stopped", "url": None, "message": "", "log": ""}
+        if not find_entry(Path(module_dir)):
+            return self._no_entry()
+        return {"state": "stopped", "url": None, "message": "", "log": "", "mode": None}
 
-    def start(self, project_id: str, module_dir: Path) -> dict:
+    def start(self, project_id: str, module_dir: Path, log_dir: Path | None = None) -> dict:
         """Start (or restart, so changed code is picked up) the preview and wait until it answers.
 
         Starts of one project are serialized: two overlapping requests must not kill each other's process."""
         with self._lock:
             gate = self._starting.setdefault(project_id, Lock())
         with gate:
-            return self._start(project_id, module_dir)
+            return self._start(project_id, Path(module_dir).resolve(), Path(log_dir) if log_dir else None)
 
-    def _start(self, project_id: str, module_dir: Path) -> dict:
-        module_dir = Path(module_dir).resolve()
-        if not (module_dir / ENTRY).is_file():
-            return {"state": "no_entry", "message": f"The module has no {ENTRY} yet.", "url": None, "log": ""}
+    def _start(self, project_id: str, module_dir: Path, log_dir: Path | None) -> dict:
+        entry = find_entry(module_dir)
+        if not entry:
+            return self._no_entry()
         self.stop(project_id)
+        log_dir = log_dir or module_dir.parent
+        log_dir.mkdir(parents=True, exist_ok=True)
+        page = entry != LEGACY_ENTRY and (module_dir / "flask_app.py").is_file()
+        python = self.python if self.python != sys.executable else python_for(module_dir)
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
         with self._lock:
             while len(self._items) >= self.max_running:
                 oldest = min(self._items, key=lambda key: self._items[key]["started"])
                 self._terminate(self._items.pop(oldest))
-            port = self._free_port()
-            log_path = module_dir.parent / "preview.log"
-            log = open(log_path, "wb")
-            origins = [f"127.0.0.1:{port}", f"localhost:{port}"]
-            command = [self.python, "-m", "bokeh", "serve", str(module_dir), "--address", "127.0.0.1", "--port", str(port)]
-            for origin in origins:
+            bokeh_port, page_port = self._free_port(), (self._free_port() if page else None)
+            app_name = module_dir.name if entry == LEGACY_ENTRY else Path(entry).stem
+            target = str(module_dir) if entry == LEGACY_ENTRY else entry
+            viewer = page_port or bokeh_port
+            command = [python, "-m", "bokeh", "serve", target, "--address", "127.0.0.1", "--port", str(bokeh_port)]
+            for origin in sorted({f"127.0.0.1:{viewer}", f"localhost:{viewer}", f"127.0.0.1:{bokeh_port}", f"localhost:{bokeh_port}"}):
                 command += ["--allow-websocket-origin", origin]
-            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+            item = {"processes": [], "logs": [], "log_files": [], "started": time.time(), "mode": "page" if page else "bokeh",
+                    "url": f"http://127.0.0.1:{page_port}/" if page else f"http://127.0.0.1:{bokeh_port}/{app_name}"}
             try:
-                process = subprocess.Popen(command, cwd=module_dir, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+                self._spawn(item, command, module_dir, env, log_dir / "preview-bokeh.log")
+                if page:
+                    page_env = {**env, "BOKEH_URL": f"http://127.0.0.1:{bokeh_port}/{app_name}", "PORT": str(page_port),
+                                "HOST": "127.0.0.1", "FLASK_DEBUG": "false"}
+                    self._spawn(item, [python, "flask_app.py"], module_dir, page_env, log_dir / "preview-page.log")
             except OSError as error:
-                log.close()
-                return {"state": "failed", "message": f"could not start the module: {error}", "url": None, "log": ""}
-            item = {"process": process, "port": port, "log": log_path, "log_file": log, "name": module_dir.name, "started": time.time()}
+                self._terminate(item)
+                return {"state": "failed", "message": f"could not start the module: {error}", "url": None, "log": "", "mode": None}
             self._items[project_id] = item
+        checks = [f"http://127.0.0.1:{bokeh_port}/{app_name}"] + ([item["url"]] if page else [])
         deadline = time.time() + self.startup_timeout
         while time.time() < deadline:
-            if process.poll() is not None:
+            if any(p.poll() is not None for p in item["processes"]):
                 break
-            if self._answers(port, module_dir.name):
+            if all(self._answers(url) for url in checks):
                 return self.status(project_id, module_dir)
             time.sleep(0.25)
         with self._lock:
             if self._items.get(project_id) is item:
                 self._items.pop(project_id)
-        reason = "the module exited while starting" if process.poll() is not None else "the module did not answer in time"
+        reason = "the module exited while starting" if any(p.poll() is not None for p in item["processes"]) else "the module did not answer in time"
         self._terminate(item)
-        return {"state": "failed", "message": reason, "url": None, "log": self._tail(log_path)}
+        return {"state": "failed", "message": reason, "url": None, "log": self._tail(item["logs"]), "mode": item["mode"]}
 
     def stop(self, project_id: str) -> None:
         with self._lock:
@@ -123,16 +143,28 @@ class PreviewManager:
 
     # -- internals -----------------------------------------------------------
 
+    @staticmethod
+    def _spawn(item: dict, command: list[str], cwd: Path, env: dict, log_path: Path) -> None:
+        log = open(log_path, "wb")
+        item["logs"].append(log_path)
+        item["log_files"].append(log)
+        item["processes"].append(subprocess.Popen(command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True))
+
     def _view(self, item: dict, state: str, message: str = "") -> dict:
-        url = f"http://127.0.0.1:{item['port']}/{item['name']}" if state == "running" else None
-        return {"state": state, "url": url, "message": message, "log": self._tail(item["log"]) if state != "running" else ""}
+        return {"state": state, "url": item["url"] if state == "running" else None, "message": message, "mode": item["mode"],
+                "log": self._tail(item["logs"]) if state != "running" else ""}
 
     @staticmethod
-    def _tail(path: Path) -> str:
-        try:
-            return Path(path).read_text(encoding="utf-8", errors="replace")[-LOG_TAIL:]
-        except OSError:
-            return ""
+    def _tail(paths: list[Path]) -> str:
+        parts = []
+        for path in paths:
+            try:
+                text = Path(path).read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if text:
+                parts.append(f"[{Path(path).stem}]\n{text[-LOG_TAIL:]}")
+        return "\n\n".join(parts)[-LOG_TAIL * 2:]
 
     @staticmethod
     def _free_port() -> int:
@@ -141,23 +173,25 @@ class PreviewManager:
             return sock.getsockname()[1]
 
     @staticmethod
-    def _answers(port: int, name: str) -> bool:
+    def _answers(url: str) -> bool:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/{name}", timeout=2) as response:
+            with urllib.request.urlopen(url, timeout=2) as response:
                 return response.status == 200
         except (urllib.error.URLError, OSError):
             return False
 
     @staticmethod
     def _terminate(item: dict) -> None:
-        process = item["process"]
-        if process.poll() is None:
-            process.terminate()
+        for process in item["processes"]:
+            if process.poll() is None:
+                process.terminate()
+        for process in item["processes"]:
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
-        try:
-            item["log_file"].close()
-        except OSError:
-            pass
+        for log in item["log_files"]:
+            try:
+                log.close()
+            except OSError:
+                pass

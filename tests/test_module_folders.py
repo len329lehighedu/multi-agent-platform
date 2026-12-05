@@ -1,0 +1,434 @@
+"""Module folders: in the platform (created or uploaded, downloaded as a zip) or, through the API, a developer's own folder."""
+
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from module_platform import build as build_module
+from module_platform.workspaces import Snapshot, file_index, resolve_module_path
+from test_build import BROKEN, Scripted, reply
+from test_projects import ENGINE
+from test_workflow import PROJECT_ROOT, Helpers, Tweaked
+
+
+def git(folder, *args):
+    return subprocess.run(["git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com", *args], cwd=folder,
+                          capture_output=True, text=True, check=True).stdout
+
+
+class FolderRules(unittest.TestCase):
+    def test_folder_must_be_a_real_place_outside_the_platform(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        path, existing = resolve_module_path(str(outside / "Gas_Laws"), [PROJECT_ROOT])
+        self.assertEqual((path.name, existing), ("Gas_Laws", False))
+        for bad, why in ((str(PROJECT_ROOT / "modules" / "x"), "outside the platform"), ("relative/x", "absolute"),
+                         (str(outside / "missing" / "x"), "parent folder"), (str(Path.home()), "home folder"),
+                         (str(PROJECT_ROOT.parent), "outside the platform"), ("", "required")):
+            with self.assertRaises(ValueError, msg=bad) as caught:
+                resolve_module_path(bad, [PROJECT_ROOT])
+            self.assertIn(why, str(caught.exception))
+
+    def test_snapshot_undoes_only_what_the_change_wrote(self):
+        module = Path(tempfile.mkdtemp())
+        records = Path(tempfile.mkdtemp())
+        (module / "a.py").write_text("a = 1\n")
+        (module / "mine.txt").write_text("developer's notes\n")
+        snapshot = Snapshot(records / "snapshot")
+        snapshot.begin()
+        snapshot.record(module, ["a.py", "new.py"])
+        (module / "a.py").write_text("a = 2\n")
+        (module / "new.py").write_text("x = 1\n")
+        (module / "mine.txt").write_text("edited meanwhile\n")
+        self.assertEqual(snapshot.restore(module), ["a.py", "new.py"])
+        self.assertEqual((module / "a.py").read_text(), "a = 1\n")
+        self.assertFalse((module / "new.py").exists())
+        self.assertEqual((module / "mine.txt").read_text(), "edited meanwhile\n")
+        self.assertFalse(snapshot.active)
+
+    def test_module_runs_with_its_own_environment_when_it_has_one(self):
+        import sys
+        from module_platform.layout import python_for, requirement_imports
+
+        module = Path(tempfile.mkdtemp()) / "Mod"
+        module.mkdir()
+        self.assertEqual(python_for(module), sys.executable)
+        (module / "requirements.txt").write_text("Flask==3.1\nscikit-learn==1.9\ngunicorn==26\n# comment\n")
+        self.assertEqual(requirement_imports(module), ["flask", "sklearn"])
+        venv = module / ".venv" / "bin"
+        venv.mkdir(parents=True)
+        (venv / "python").write_text("")
+        self.assertEqual(python_for(module), str(venv / "python"))
+
+    def test_file_index_summarises_without_reading_everything(self):
+        module = Path(tempfile.mkdtemp())
+        (module / "engine").mkdir()
+        (module / "engine" / "model.py").write_text('"""Fits the model."""\ndef fit():\n    pass\nclass Engine:\n    pass\n')
+        (module / "data.csv").write_text("x\n1\n")
+        index = file_index(module)
+        self.assertIn("engine/model.py", index)
+        self.assertIn("Fits the model.; defines fit, Engine", index)
+        self.assertIn("data and images (not readable): 1 file(s)", index)
+
+
+class InPlatformTests(Helpers):
+    """Create a module or upload an existing one; agents change the platform's copy; download it as a zip."""
+
+    def upload(self, client, files, name=""):
+        from io import BytesIO
+        data = {"name": name, "files": [(BytesIO(content), path) for path, content in files.items()]}
+        return client.post("/api/v1/projects/upload", data=data, content_type="multipart/form-data")
+
+    def finish(self, client, run_id):
+        if self.wait_settled(client, run_id)["status"] == "awaiting_user":
+            client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Use built-in systems"})
+            self.wait_settled(client, run_id)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        return self.wait_settled(client, run_id)
+
+    def start(self, client, project_id, goal):
+        run = client.post("/api/v1/runs", json={"goal": goal, "project_id": project_id}).get_json()
+        client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": goal})
+        return run["id"]
+
+    def test_created_module_is_named_after_the_project_and_downloads_as_a_runnable_zip(self):
+        import io
+        import zipfile
+
+        client = self.make_client({"replay": Tweaked()})
+        project = client.post("/api/v1/projects", json={"name": "Gas Laws"}).get_json()
+        self.assertFalse(project["external"])
+        self.assertTrue(project["module_dir"].endswith("/Gas_Laws"))
+        run_id = self.start(client, project["id"], "Build the module")
+        run = self.finish(client, run_id)
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-3:])
+        response = client.get(f"/api/v1/projects/{project['id']}/download")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('filename="Gas_Laws.zip"', response.headers["Content-Disposition"])
+        names = zipfile.ZipFile(io.BytesIO(response.data)).namelist()
+        self.assertTrue(all(n.startswith("Gas_Laws/") for n in names))
+        for expected in ("Gas_Laws/flask_app.py", "Gas_Laws/command.txt", "Gas_Laws/templates/index.html", f"Gas_Laws/{ENGINE}"):
+            self.assertIn(expected, names)
+        self.assertFalse(any("__pycache__" in n or "/." in n for n in names))
+
+        # changes are measured against the first build
+        self.assertEqual(client.get(f"/api/v1/projects/{project['id']}/changes").get_json()["changes"], [])
+        provider_edit = client.put(f"/api/v1/runs/{run_id}/files/{ENGINE}", json={"content": "def fit_line(xs, ys):\n    return 2.0, 1.0\n"})
+        self.assertEqual(provider_edit.status_code, 200)
+        changes = client.get(f"/api/v1/projects/{project['id']}/changes").get_json()
+        self.assertEqual((changes["since"], changes["changes"]), ("first build", [{"path": ENGINE, "status": "modified"}]))
+        self.assertIn("+    return 2.0, 1.0", client.get(f"/api/v1/projects/{project['id']}/diff?path={ENGINE}").data.decode())
+
+    def test_uploaded_folder_is_copied_cleaned_and_extended_as_a_feature(self):
+        maker = self.make_client({"replay": Tweaked()})
+        made = maker.post("/api/v1/projects", json={"name": "Made"}).get_json()
+        self.finish(maker, self.start(maker, made["id"], "Build the module"))
+        source = Path(made["module_dir"])
+        files = {f"Pendulum/{p.relative_to(source).as_posix()}": p.read_bytes() for p in source.rglob("*") if p.is_file()}
+        files["Pendulum/.git/config"] = b"[core]"
+        files["Pendulum/engine/__pycache__/x.pyc"] = b"x"
+        files["Pendulum/.DS_Store"] = b"x"
+
+        client = self.make_client({"replay": Tweaked()})
+        response = self.upload(client, files)
+        self.assertEqual(response.status_code, 201, response.get_json())
+        project = response.get_json()
+        self.assertEqual(project["name"], "Pendulum")
+        self.assertTrue(project["has_module"])
+        module = Path(project["module_dir"])
+        self.assertTrue((module / ENGINE).is_file())
+        self.assertFalse((module / ".git").exists() or (module / ".DS_Store").exists() or (module / "engine" / "__pycache__").exists())
+        changes = client.get(f"/api/v1/projects/{project['id']}/changes").get_json()
+        self.assertEqual((changes["since"], changes["changes"]), ("upload", []))
+        run = client.get(f"/api/v1/runs/{self.start(client, project['id'], 'Add a bootstrap tab')}").get_json()
+        self.assertEqual(run["kind"], "feature")
+        self.wait_settled(client, run["id"])
+
+    def test_uploaded_module_takes_a_direct_change_without_a_plan(self):
+        maker = self.make_client({"replay": Tweaked()})
+        made = maker.post("/api/v1/projects", json={"name": "Made"}).get_json()
+        self.finish(maker, self.start(maker, made["id"], "Build the module"))
+        source = Path(made["module_dir"])
+        files = {f"Pendulum/{p.relative_to(source).as_posix()}": p.read_bytes() for p in source.rglob("*") if p.is_file()}
+        new_tab = "def layout(engine):\n    return {'title': 'Fit', 'controls': ['x'], 'plots': ['p']}\n"
+        provider = Scripted(on_revision=lambda content: reply({"tabs/train_tab.py": new_tab}))
+        client = self.make_client({"replay": provider})
+        project = self.upload(client, files).get_json()
+        run = client.post("/api/v1/runs", json={"goal": "Rename the train tab", "project_id": project["id"], "mode": "change"}).get_json()
+        self.assertEqual((run["kind"], run["stage"], run["status"]), ("change", "review", "ready_for_review"))
+        self.assertEqual(client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": "Rename the train tab to Fit"}).status_code, 202)
+        done = self.wait_settled(client, run["id"])
+        self.assertEqual(done["status"], "ready_for_review", done["events"][-3:])
+        self.assertIn("revision.completed", [e["type"] for e in done["events"]])
+        self.assertEqual(provider.builder_calls, ["revision"])  # no planning agents, no design
+        prompt = provider.requests[-1].messages[0]["content"]
+        self.assertIn("written outside the platform", prompt)
+        changes = client.get(f"/api/v1/projects/{project['id']}/changes").get_json()["changes"]
+        self.assertIn({"path": "tabs/train_tab.py", "status": "modified"}, changes)
+
+    def test_zip_upload_and_unsafe_uploads(self):
+        import io
+        import zipfile
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("Kinetics/kinetics.py", "from bokeh.io import curdoc\nfrom bokeh.models import Div\ncurdoc().add_root(Div())\n")
+            archive.writestr("__MACOSX/Kinetics/._kinetics.py", "junk")
+        client = self.make_client({"replay": Tweaked()})
+        project = self.upload(client, {"Kinetics.zip": buffer.getvalue()}).get_json()
+        self.assertEqual((project["name"], project["entry"], project["files"]), ("Kinetics", "kinetics.py", 1))
+        self.assertEqual(self.upload(client, {"../evil.py": b"x"}).status_code, 400)
+        self.assertEqual(self.upload(client, {"a/.git/config": b"x"}).status_code, 400)  # nothing left to import
+        self.assertEqual(self.upload(client, {"bad.zip": b"not a zip"}).status_code, 400)
+
+
+class FlaskAppTests(unittest.TestCase):
+    def test_python_flask_app_starts_the_page_and_the_bokeh_server(self):
+        import os
+        import re
+        import signal
+        import sys
+        import time
+        import urllib.request
+        from module_platform.layout import scaffold
+
+        module = Path(tempfile.mkdtemp()) / "Demo"
+        (module / "templates" / "fragment").mkdir(parents=True)
+        (module / "Demo.py").write_text("from bokeh.io import curdoc\nfrom bokeh.models import Div\ncurdoc().add_root(Div(text='hi'))\n")
+        (module / "templates" / "index.html").write_text("<html><body>{{ script | safe }}</body></html>")
+        (module / "templates" / "fragment" / "about.html").write_text("<h2>About</h2>")
+        self.assertEqual(scaffold(module), ["flask_app.py", "command.txt"])
+        port = _free_port()
+        env = {**os.environ, "PORT": str(port), "BROWSER": "true"}  # BROWSER=true: no real browser window in tests
+        env.pop("BOKEH_URL", None)
+        process = subprocess.Popen([sys.executable, "flask_app.py"], cwd=module, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        self.addCleanup(lambda: process.poll() is None and os.killpg(process.pid, signal.SIGKILL))
+        page = ""
+        for _ in range(80):
+            try:
+                page = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1).read().decode()
+                break
+            except OSError:
+                time.sleep(0.25)
+        app_url = re.search(r"bokeh-absolute-url=(http://127\.0\.0\.1:\d+/Demo)", page)
+        self.assertTrue(app_url, page[:300])
+        for _ in range(80):
+            try:
+                self.assertEqual(urllib.request.urlopen(app_url.group(1), timeout=1).status, 200)
+                break
+            except OSError:
+                time.sleep(0.25)
+        else:
+            self.fail("the Bokeh server did not start")
+        process.send_signal(signal.SIGTERM)  # a kill or a closed terminal; Ctrl+C (SIGINT) exits the same way
+        process.wait(timeout=15)
+        time.sleep(1)
+        with self.assertRaises(OSError):
+            urllib.request.urlopen(app_url.group(1), timeout=1)
+
+
+def _free_port():
+    import socket
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class ExternalFolderTests(Helpers):
+    def setUp(self):
+        self.outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.outside, True)
+
+    def project(self, client, folder, name=""):
+        response = client.post("/api/v1/projects", json={"name": name, "module_path": str(folder)})
+        self.assertEqual(response.status_code, 201, response.get_json())
+        return response.get_json()
+
+    def plan(self, client, project_id, goal="Build the module"):
+        run = client.post("/api/v1/runs", json={"goal": goal, "project_id": project_id}).get_json()
+        client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": goal})
+        if self.wait_settled(client, run["id"])["status"] == "awaiting_user":
+            client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": "Use built-in systems"})
+            self.wait_settled(client, run["id"])
+        return run["id"]
+
+    def build(self, client, project_id, goal="Build the module"):
+        run_id = self.plan(client, project_id, goal)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        return run_id, self.wait_settled(client, run_id)
+
+    def test_new_module_is_built_in_its_own_folder_and_runs_on_its_own(self):
+        client = self.make_client({"replay": Tweaked()})
+        folder = self.outside / "Pendulum_SINDy"
+        project = self.project(client, folder)
+        self.assertEqual((project["name"], project["external"], project["module_dir"]), ("Pendulum_SINDy", True, str(folder.resolve())))
+        run_id, run = self.build(client, project["id"])
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-3:])
+        self.assertTrue((folder / ENGINE).is_file())
+        self.assertTrue((folder / "templates" / "index.html").is_file())
+        written = next(e for e in run["events"] if e["type"] == "build.files_written")
+        self.assertEqual(written["data"]["scaffolded"], ["templates/base.html", "static/css/module.css", "flask_app.py", "command.txt"])
+        self.assertIn("python3 flask_app.py", (folder / "command.txt").read_text())
+        self.assertIn('ENTRY = "pendulum_sindy.py"', (folder / "flask_app.py").read_text())
+        self.assertFalse((folder / ".git").exists(), "the platform must never create commits in a module folder")
+        self.assertFalse(any(p.name.startswith("preview") for p in folder.iterdir()))
+        summary = client.get(f"/api/v1/projects/{project['id']}").get_json()
+        self.assertEqual((summary["entry"], summary["has_page"]), ("pendulum_sindy.py", True))
+
+        self.assertEqual(client.delete(f"/api/v1/projects/{project['id']}").status_code, 200)
+        self.assertTrue((folder / ENGINE).is_file(), "deleting a project never deletes the developer's module folder")
+
+    def test_two_projects_cannot_share_a_folder_and_bad_folders_are_refused(self):
+        client = self.make_client({"replay": Tweaked()})
+        self.project(client, self.outside / "A", "First")
+        self.assertEqual(client.post("/api/v1/projects", json={"name": "Second", "module_path": str(self.outside / "A")}).status_code, 400)
+        self.assertEqual(client.post("/api/v1/projects", json={"name": "Inside", "module_path": str(PROJECT_ROOT / "x")}).status_code, 400)
+        checked = client.post("/api/v1/module-folder", json={"module_path": str(self.outside / "B")}).get_json()
+        self.assertEqual((checked["exists"], checked["has_files"]), (False, False))
+
+    def test_existing_module_is_extended_and_a_failed_change_touches_nothing_else(self):
+        class BreaksEngine(Scripted):
+            def generate(inner, request):
+                key = request.metadata.get("key", "")
+                if key == "file_set:repair":
+                    return reply({ENGINE: BROKEN}, "still broken")
+                if key == "file_set:build":
+                    response = super().generate(request)
+                    for item in response.structured_output["artifact"]["files"]:
+                        if item["path"] == ENGINE:
+                            item["content"] = BROKEN
+                    return response
+                return super().generate(request)
+
+        # A module that exists before the platform sees it: built elsewhere, then opened as a project.
+        maker = self.make_client({"replay": Tweaked()})
+        source = self.outside / "Made"
+        self.build(maker, self.project(maker, source)["id"])
+        folder = self.outside / "Existing"
+        shutil.copytree(source, folder)
+        (folder / "NOTES.md").write_text("developer's own file\n")
+        good = (folder / ENGINE).read_text()
+
+        client = self.make_client({"replay": BreaksEngine()})
+        project = self.project(client, folder)
+        run_id, run = self.build(client, project["id"], "Add a bootstrap tab")
+        self.assertEqual(run["kind"], "feature")
+        self.assertEqual(run["status"], "needs_review")
+        self.assertEqual((folder / ENGINE).read_text(), good)
+        self.assertEqual((folder / "NOTES.md").read_text(), "developer's own file\n")
+        restored = next(e for e in run["events"] if e["type"] == "module.restored")
+        self.assertIn(ENGINE, restored["data"]["files"])
+        self.assertNotIn("NOTES.md", restored["data"]["files"])
+
+    def test_git_is_read_only_and_uncommitted_work_is_reported(self):
+        client = self.make_client({"replay": Tweaked()})
+        folder = self.outside / "repo" / "Gas_Laws"
+        folder.mkdir(parents=True)
+        (folder / "README.md").write_text("# Gas laws\n")
+        git(folder.parent, "init", "-q")
+        git(folder.parent, "add", "-A")
+        git(folder.parent, "commit", "-q", "-m", "start")
+        (folder / "README.md").write_text("# Gas laws\nwork in progress\n")
+        project = self.project(client, folder)
+        changes = client.get(f"/api/v1/projects/{project['id']}/changes").get_json()
+        self.assertTrue(changes["repo"])
+        self.assertEqual(changes["changes"], [{"path": "README.md", "status": "modified"}])
+        diff = client.get(f"/api/v1/projects/{project['id']}/diff?path=README.md").data.decode()
+        self.assertIn("+work in progress", diff)
+
+        run_id, run = self.build(client, project["id"])
+        types = [e["type"] for e in run["events"]]
+        self.assertIn("module.uncommitted", types)
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-3:])
+        self.assertEqual(git(folder.parent, "rev-list", "--count", "HEAD").strip(), "1", "the platform must not commit")
+        listed = {c["path"]: c["status"] for c in client.get(f"/api/v1/projects/{project['id']}/changes").get_json()["changes"]}
+        self.assertEqual(listed[ENGINE], "added")
+        self.assertIn(f"+++ b/{ENGINE}", client.get(f"/api/v1/projects/{project['id']}/diff?path={ENGINE}").data.decode())
+
+    def test_large_module_change_reads_only_the_chosen_files(self):
+        original = build_module.READ_ALL_LIMIT
+        build_module.READ_ALL_LIMIT = 100
+        self.addCleanup(setattr, build_module, "READ_ALL_LIMIT", original)
+        provider = Scripted(on_revision=lambda content: reply({"tabs/train_tab.py": "def layout(engine):\n    return {'title': 'Train', 'controls': ['x'], 'plots': ['p']}\n"}))
+        client = self.make_client({"replay": provider})
+        project = self.project(client, self.outside / "Big")
+        run_id, run = self.build(client, project["id"])
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Rename the train tab title"}).status_code, 202)
+        run = self.wait_settled(client, run_id)
+        picked = next(e for e in run["events"] if e["type"] == "build.files_read")
+        self.assertEqual(picked["data"]["paths"], ["tabs/train_tab.py", "tests/test_ui_contracts.py"])
+        prompt = provider.requests[-1].messages[0]["content"] if provider.requests[-1].metadata.get("key") == "file_set:revision" else \
+            next(r for r in reversed(provider.requests) if r.metadata.get("key") == "file_set:revision").messages[0]["content"]
+        self.assertIn("--- tabs/train_tab.py", prompt)
+        self.assertNotIn("--- engine/sindy_model.py", prompt)
+        self.assertIn("File map of the whole module", prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class VisualReviewTests(Helpers):
+    """After the checks pass the Designer reviews screenshots and the Builder fixes what it found, once."""
+
+    start, finish = InPlatformTests.start, InPlatformTests.finish
+
+    def test_designer_review_leads_to_one_checked_fix(self):
+        import json as _json
+        from module_platform.providers.base import ModelResponse
+
+        fixed_story = '<div class="sv-page"><h2>A shorter title</h2></div>\n'
+
+        class Fake(Scripted):
+            def generate(inner, request):
+                if request.metadata.get("key") == "visual_review":
+                    inner.review = request.messages[0]["content"]
+                    data = {"message": "One issue.", "question": None, "handoff_summary": "1 issue", "artifact": {"verdict": "fix", "issues": [
+                        {"where": "page", "problem": "The storyline title is cut off.", "fix": "templates/fragment/storyline.html: shorten the title"}]}}
+                    return ModelResponse(text=_json.dumps(data), structured_output=data, usage={})
+                return super().generate(request)
+
+        provider = Fake()
+        provider.handlers["visual"] = lambda content: reply({"templates/fragment/storyline.html": fixed_story})
+        client = self.make_client({"fake": provider})
+        builder = client.application.extensions["module_foundry"]["builder"]
+        shot = Path(tempfile.mkdtemp()) / "page.jpg"
+        shot.write_bytes(b"jpeg")
+        captured = []
+
+        def screenshots(run, out_dir, titles):
+            captured.append(titles)
+            return {"shots": [{"name": "page", "what": "the page", "path": str(shot)}], "console_errors": [],
+                    "app_rendered": True, "missing_tabs": []}
+
+        builder.screenshots = screenshots
+        project = client.post("/api/v1/projects", json={"name": "Visual"}).get_json()
+        run = self.finish(client, self.start(client, project["id"], "Build the module"))
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-4:])
+        self.assertEqual(captured, [["Train & Validate", "Test", "Predict"]])
+        events = {e["type"]: e["data"] for e in run["events"]}
+        self.assertEqual(events["visual.reviewed"]["verdict"], "fix")
+        self.assertTrue(events["visual.fixed"]["passed"])
+        self.assertEqual((Path(project["module_dir"]) / "templates/fragment/storyline.html").read_text(), fixed_story)
+        self.assertTrue(any(block.get("type") == "image" for block in provider.review))
+        summary = [m["content"] for m in run["messages"] if m["role"] == "agent"][-1]
+        self.assertIn("Visual review: 1 issue(s) found and fixed", summary)
+
+    def test_missing_app_is_found_by_code_and_a_failing_fix_is_undone(self):
+        provider = Scripted()
+        provider.handlers["visual"] = lambda content: reply({"engine/sindy_model.py": BROKEN})
+        client = self.make_client({"fake": provider})
+        builder = client.application.extensions["module_foundry"]["builder"]
+        builder.screenshots = lambda run, out_dir, titles: {"shots": [], "console_errors": ["boom"], "app_rendered": False, "missing_tabs": ["Test"]}
+        project = client.post("/api/v1/projects", json={"name": "NoApp"}).get_json()
+        run = self.finish(client, self.start(client, project["id"], "Build the module"))
+        events = {e["type"]: e["data"] for e in run["events"]}
+        problems = [i["problem"] for i in events["visual.reviewed"]["issues"]]
+        self.assertIn("The Bokeh app does not appear on the page.", problems)
+        self.assertIn("The ui_spec tab 'Test' is not in the app.", problems)
+        self.assertFalse(events["visual.fixed"]["passed"])
+        self.assertNotEqual((Path(project["module_dir"]) / "engine/sindy_model.py").read_text(), BROKEN)
+        self.assertEqual(run["status"], "ready_for_review")

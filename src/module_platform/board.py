@@ -16,6 +16,8 @@ PLANNING_STAGES = {"intake", "planning", "architecture"}
 
 def has_module(run: RunRecord) -> bool:
     """A run produced a module the developer can use (a completed build, or a failed one that kept its files)."""
+    if run.kind == "change":
+        return True
     return any(e.type == "build.completed" or (e.type == "build.failed" and not e.data.get("rolled_back")) for e in run.events)
 
 
@@ -51,8 +53,10 @@ def _waiting_reason(run: RunRecord) -> str | None:
     return None
 
 
-def column_of(run: RunRecord | None) -> tuple[str, str]:
+def column_of(run: RunRecord | None, has_files: bool = False) -> tuple[str, str]:
     if run is None:
+        if has_files:
+            return "ready", "Existing module opened. Describe a change in the chat."
         return "planning", "No runs yet. Open it and describe the module."
     waiting = _waiting_reason(run)
     if run.status == RunStatus.AWAITING_USER or (run.status == RunStatus.READY_FOR_REVIEW and waiting):
@@ -82,7 +86,7 @@ def strip(run: RunRecord | None, column: str) -> list[str]:
 def project_state(runs: list[RunRecord], files: int, spent: float | None) -> dict:
     runs = sorted(runs, key=lambda r: r.created_at)
     latest = runs[-1] if runs else None
-    column, reason = column_of(latest)
+    column, reason = column_of(latest, files > 0)
     first = runs[0] if runs else None
     specs = {}
     for run in runs:
@@ -101,7 +105,8 @@ def project_state(runs: list[RunRecord], files: int, spent: float | None) -> dic
         "summary": short_goal(first.goal) if first else "",
         "title": _title(first) if first else None,
         "versions": sum(has_module(r) for r in runs),
-        "has_module": files > 0 and any(has_module(r) for r in runs),
+        # An existing module opened in the platform is usable before any run (its first run is a feature).
+        "has_module": files > 0 and (any(has_module(r) for r in runs) or not runs or runs[0].kind in ("feature", "change")),
         "last_activity": max((r.updated_at for r in runs), default=None),
         "spend_usd": round(spent, 4) if spent is not None else None,
     }

@@ -11,6 +11,7 @@
     <div class="brand"><button id="home-link" class="brand-link" type="button" aria-label="Home"><img class="brand-logo" src="{{ url_for('static', filename='logo.jpg') }}" alt="STEM VISUALIZATIONS"></button><span id="crumb" class="tag">Developer console</span></div>
     <div class="controls">
       <button id="new-project" class="primary" type="button" hidden>New project</button>
+      <a id="download-module" class="ghost button-link" hidden download>Download .zip</a>
       <button id="new-run" class="ghost" type="button" hidden>New run</button>
     </div>
   </header>
@@ -26,10 +27,30 @@
       </div>
     </div>
     <form id="project-form" class="project-form card" hidden>
-      <label for="project-name">Project name</label>
-      <input id="project-name" maxlength="80" autocomplete="off" required>
-      <button class="primary" type="submit">Create</button>
-      <button id="project-cancel" class="ghost" type="button">Cancel</button>
+      <fieldset class="mode-switch">
+        <legend class="visually-hidden">How to start</legend>
+        <label><input type="radio" name="project-mode" value="create" checked> Create new module</label>
+        <label><input type="radio" name="project-mode" value="upload"> Upload existing module</label>
+      </fieldset>
+      <div id="upload-field" class="field wide" hidden>
+        <span class="field-label" id="upload-label">Module files</span>
+        <div class="upload-pick" role="group" aria-labelledby="upload-label">
+          <button id="pick-folder" class="ghost" type="button">Choose folder</button>
+          <button id="pick-zip" class="ghost" type="button">Choose .zip</button>
+          <span id="upload-summary" class="field-note" role="status">Nothing chosen yet.</span>
+        </div>
+        <input id="upload-folder" type="file" webkitdirectory multiple hidden>
+        <input id="upload-zip" type="file" accept=".zip,application/zip" hidden>
+      </div>
+      <div class="field">
+        <label for="project-name">Module name</label>
+        <input id="project-name" maxlength="80" autocomplete="off" aria-describedby="project-name-note">
+        <span id="project-name-note" class="field-note">Also the folder name in the download.</span>
+      </div>
+      <div class="form-actions">
+        <button id="project-submit" class="primary" type="submit">Create</button>
+        <button id="project-cancel" class="ghost" type="button">Cancel</button>
+      </div>
       <span id="project-error" class="form-error" role="alert"></span>
     </form>
     <section id="module-library" class="module-library" aria-label="Learning modules"></section>
@@ -76,7 +97,7 @@
         </div>
         <div class="composer-row">
           <span id="status" class="status">Ready</span>
-          <span class="actions"><button id="approve" class="approve" type="button" hidden>Approve plan &amp; build</button><button id="retry" class="approve" type="button" hidden>Retry build</button><button id="send" type="submit">Send</button></span>
+          <span class="actions"><button id="approve" class="approve" type="button" hidden>Approve plan &amp; build</button><button id="retry" class="approve" type="button" hidden>Retry</button><button id="send" type="submit">Send</button></span>
         </div>
       </form>
     </section>
@@ -100,15 +121,20 @@
         <svg id="graph" viewBox="0 0 680 440" role="img" aria-label="Agent workflow graph"></svg>
       </div>
       <div id="panel-files" class="card panel files-panel" role="tabpanel" aria-labelledby="tab-files" hidden>
-        <ul id="file-list" class="file-list"></ul>
+        <div class="file-side">
+          <p id="git-summary" class="git-summary"></p>
+          <ul id="file-list" class="file-list"></ul>
+        </div>
         <div class="editor">
           <div class="editor-bar">
             <span id="editor-path" class="editor-path">Select a file</span>
             <span id="editor-status" class="editor-status" role="status"></span>
+            <button id="editor-diff" class="ghost" type="button" aria-pressed="false" hidden>Diff</button>
             <button id="editor-revert" class="ghost" type="button" hidden>Revert last edit</button>
             <button id="editor-save" class="primary" type="button" disabled>Save &amp; check</button>
           </div>
           <textarea id="file-editor" class="file-editor" spellcheck="false" aria-label="File content" disabled></textarea>
+          <pre id="diff-view" class="diff-view" aria-label="Changes since the last commit" hidden></pre>
           <pre id="check-output" class="check-output" hidden></pre>
         </div>
       </div>

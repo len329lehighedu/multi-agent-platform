@@ -85,7 +85,7 @@ class JsonProjectStore:
             raise ProjectNotFound(project_id)
         return self.root / f"{project_id}.json"
 
-    def create(self, name: str, created_by: str = "local-user") -> Project:
+    def create(self, name: str, created_by: str = "local-user", module_path: str | None = None) -> Project:
         name = " ".join(name.split())
         if not name:
             raise ValueError("project name is required")
@@ -94,7 +94,9 @@ class JsonProjectStore:
         with self._lock:
             if any(existing.name.lower() == name.lower() for existing in self.list()):
                 raise ValueError(f"a project named '{name}' already exists")
-            project = Project.create(name, created_by.strip() or "local-user")
+            if module_path and any(existing.module_path == module_path for existing in self.list()):
+                raise ValueError("another project already uses this module folder")
+            project = Project.create(name, created_by.strip() or "local-user", module_path)
             self._write(project)
         return project
 
@@ -111,6 +113,13 @@ class JsonProjectStore:
             if not path.exists():
                 raise ProjectNotFound(project_id)
             path.unlink()
+
+    def set_module_path(self, project_id: str, module_path: str) -> Project:
+        with self._lock:
+            project = self.get(project_id)
+            project.module_path = module_path
+            self._write(project)
+        return project
 
     def touch(self, project_id: str) -> None:
         with self._lock:

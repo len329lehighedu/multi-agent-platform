@@ -86,16 +86,16 @@ class WorkflowTests(Helpers):
         events = done["events"]
         requested = [e["data"]["to"] for e in events if e["type"] == "handoff.requested"]
         returned = [e["data"]["from"] for e in events if e["type"] == "handoff.returned"]
-        self.assertEqual(requested, ["researcher", "builder", "tester"])
+        self.assertEqual(requested, ["researcher", "designer", "builder", "tester"])
         self.assertEqual(returned, requested)
         accepted = [e["data"]["name"] for e in events if e["type"] == "artifact.accepted"]
-        self.assertEqual(accepted, ["task_spec", "research_brief", "design_spec", "test_plan", "project_plan"])
+        self.assertEqual(accepted, ["task_spec", "research_brief", "ui_spec", "design_spec", "test_plan", "project_plan"])
         self.assertIn("plan.ready", [e["type"] for e in events])
         self.assertEqual([e["sequence"] for e in events], list(range(1, len(events) + 1)))
         self.assertEqual(events[-1]["type"], "workflow.completed")
         self.assertFalse(events[-1]["data"]["built"])
         agents = [m["agent_id"] for m in done["messages"] if m["role"] == "agent"]
-        self.assertEqual(agents, ["project_manager", "project_manager", "researcher", "builder", "tester", "project_manager"])
+        self.assertEqual(agents, ["project_manager", "project_manager", "researcher", "designer", "builder", "tester", "project_manager"])
 
         plan_message = done["messages"][-1]["content"]
         for heading in ("PROJECT PLAN:", "What the module will do", "Algorithm:", "How success is defined",

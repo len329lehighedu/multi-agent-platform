@@ -13,19 +13,23 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 from threading import Lock, Thread
+from uuid import uuid4
 
 from . import artifacts as checks
+from . import design_kit
+from . import gitinfo
+from . import layout
 from . import reports
+from . import visual
 from .domain import Message, RunRecord, RunStage, RunStatus
-from .environment import environment_note
+from .environment import module_environment_note
 from .providers.base import ModelRequest
-from .workspaces import module_files
+from .workspaces import Baseline, Snapshot, file_index, module_files, source_size
 from .workflow import MANAGER, ArtifactRejected, PlanningWorkflow, _add_usage, condense, parse_agent_reply
 
 MAX_REPAIRS = 2
@@ -51,16 +55,24 @@ Report one result per test_plan case. Mark a case passed only when the test outp
 """
 
 
-APP_LOAD_CHECK = """
-import sys
-from bokeh.application import Application
-from bokeh.application.handlers.directory import DirectoryHandler
-handler = DirectoryHandler(filename=sys.argv[1])
-Application(handler).create_document()
-if handler.failed:
-    print("The module's main.py failed to load as a Bokeh app: " + str(handler.error))
-    print((handler.error_detail or "")[-1500:])
-    sys.exit(1)
+REVIEW_FORMAT = """
+Visual review: you see screenshots of the module just built, as a learner sees it, and the ui_spec it implements. Report only
+problems a learner would notice: the app or a plot missing or empty, text overlapping or cut off, axes without labels or units,
+a plot that does not answer its question, colours that break one meaning per colour, a broken layout, equations shown as raw
+$...$. Plots of a tab whose ui_spec update is "button" are empty until the learner presses it: that is expected, not an issue.
+Use verdict "fix" only for such problems, at most 6 issues, most important first; each `fix` names the file to change.
+Reply with one JSON object and nothing else:
+{"message": "at most 60 words", "question": null, "handoff_summary": "at most 30 words", "artifact": <visual_review described below>}
+"""
+
+
+# Above this much readable source, the Builder first picks the files it needs from a file map.
+READ_ALL_LIMIT = 40_000
+READ_PICK_LIMIT = 90_000
+PICK_FORMAT = """
+File choice: the module is too large to read whole. From the file map, choose only the files you must read to do the task
+(the files you will change and the ones they depend on). Reply with one JSON object and nothing else:
+{"message": "at most 30 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {"paths": ["..."], "reason": "..."}}
 """
 
 
@@ -70,6 +82,8 @@ class ModuleBuilder:
         self.store = workflow.orchestrator.store
         self._guard = Lock()
         self._writing: set[str] = set()
+        # (run, out_dir, tab_titles) -> visual.capture result; set by the API when a browser is available.
+        self.screenshots = None
 
     # -- public entry points ----------------------------------------------
 
@@ -90,6 +104,7 @@ class ModuleBuilder:
             self._claim_project(run)
             claimed = True
             run.append_event("plan.approved", {"by": run.created_by})
+            self._note_uncommitted(run)
             run.status = RunStatus.ACTIVE
             self.store.save(run)
             Thread(target=self._guarded, args=(run_id, self._build, None), daemon=True).start()
@@ -118,39 +133,50 @@ class ModuleBuilder:
             raise ValueError("this run has no module yet")
         self._claim_project(run)  # one writer per project: refuses while an agent is writing
         try:
+            edit = uuid4().hex[:10]
+            snapshot = self._edit_snapshot(run)
+            snapshot.begin({"edit": edit, "path": path, "sha": _sha(content)})
+            snapshot.record(module, [path])
             target = module / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
-            commit = self._commit(module, f"manual edit: {path}")
             result = self._run_checks(module)
             run = self.store.get(run_id)
-            run.append_event("file.edited", {"path": path, "by": author, "commit": commit, "checks_passed": result["passed"]})
+            run.append_event("file.edited", {"path": path, "by": author, "edit": edit, "checks_passed": result["passed"]})
             self.store.save(run)
-            return {"saved": True, "path": path, "commit": commit, "checks": result}
+            return {"saved": True, "path": path, "edit": edit, "checks": result}
         finally:
             self._release_project(run.project_id)
 
-    def revert_edit(self, run_id: str, commit: str) -> dict:
-        """Undo the last manual edit (only when it is still the newest snapshot, so nothing else is lost)."""
+    def revert_edit(self, run_id: str, edit: str) -> dict:
+        """Undo the latest manual edit, only while the file is still exactly as that edit left it (nothing else is lost)."""
         run = self.store.get(run_id)
         module = self.module_dir(run)
         self._claim_project(run)
         try:
-            git = ["git", "-c", "user.name=Module Foundry", "-c", "user.email=foundry@localhost"]
-            head = subprocess.run(["git", "log", "-1", "--format=%h %s"], cwd=module, capture_output=True, text=True, timeout=30).stdout.strip()
-            short, _, subject = head.partition(" ")
-            if not subject.startswith("manual edit:") or not (commit and (short.startswith(commit) or commit.startswith(short))):
+            snapshot = self._edit_snapshot(run)
+            meta = snapshot.meta()
+            if not edit or meta.get("edit") != edit:
                 raise ValueError("only the latest manual edit can be reverted")
-            done = subprocess.run([*git, "revert", "--no-edit", "HEAD"], cwd=module, capture_output=True, text=True, timeout=30)
-            if done.returncode != 0:
-                raise ValueError("could not revert the edit")
+            current = module / meta["path"]
+            if not current.is_file() or _sha(current.read_text(encoding="utf-8")) != meta["sha"]:
+                raise ValueError("the file changed after this edit, so it cannot be reverted safely")
+            snapshot.restore(module)
             result = self._run_checks(module)
             run = self.store.get(run_id)
-            run.append_event("file.edit_reverted", {"commit": commit, "checks_passed": result["passed"]})
+            run.append_event("file.edit_reverted", {"edit": edit, "path": meta["path"], "checks_passed": result["passed"]})
             self.store.save(run)
             return {"reverted": True, "checks": result}
         finally:
             self._release_project(run.project_id)
+
+    @staticmethod
+    def _edit_snapshot(run: RunRecord) -> Snapshot:
+        return Snapshot(Path(run.workspace_path) / "edits")
+
+    @staticmethod
+    def _change_snapshot(run: RunRecord) -> Snapshot:
+        return Snapshot(Path(run.workspace_path) / "snapshot")
 
     def can_retry(self, run: RunRecord) -> bool:
         """A build that stopped while the Builder was writing (a provider error) can be run again from the approved plan."""
@@ -203,7 +229,29 @@ class ModuleBuilder:
             raise
         return run
 
+    def _note_uncommitted(self, run: RunRecord) -> None:
+        """The agents' edits would mix with the developer's unfinished work: say so once, before the build.
+
+        Only for a module in the developer's own folder; a module kept in the platform has no git of its own."""
+        orchestrator = self.w.orchestrator
+        if not run.project_id or not orchestrator.is_external(orchestrator.projects.get(run.project_id)):
+            return
+        module = self.module_dir(run)
+        try:
+            changes = gitinfo.status(module)["changes"] if module.is_dir() else []
+        except Exception:
+            changes = []
+        if not changes:
+            return
+        run.append_event("module.uncommitted", {"count": len(changes), "paths": [c["path"] for c in changes[:12]]})
+        run.append_message(Message.create("agent", f"Note: the module folder has {len(changes)} uncommitted change(s) "
+                                          f"({', '.join(c['path'] for c in changes[:4])}{'…' if len(changes) > 4 else ''}). "
+                                          "The agents' edits will mix with them; commit first if you want to review the build separately. The build continues.",
+                                          agent_id=MANAGER))
+
     def has_build(self, run: RunRecord) -> bool:
+        if run.kind == "change":  # a direct change to an existing module: there is a module, no plan
+            return True
         return any(e.type == "build.completed" or (e.type == "build.failed" and not e.data.get("rolled_back")) for e in run.events)
 
     def module_dir(self, run: RunRecord) -> Path:
@@ -250,15 +298,16 @@ class ModuleBuilder:
         feature = run.kind == "feature"
         label = "feature" if feature else "build"
         module = self.module_dir(run)
-        backup = self._backup(run) if feature else None
+        if feature:
+            self._change_snapshot(run).begin({"why": "feature"})
         try:
-            self._build_files(run_id, run, feature, label, module, backup)
+            self._build_files(run_id, run, feature, label, module)
         except Exception:
-            if backup:
-                self._restore(run, backup, "failed feature")
+            if feature:
+                self._restore(run, "failed feature")
             raise
 
-    def _build_files(self, run_id: str, run: RunRecord, feature: bool, label: str, module: Path, backup: Path | None) -> None:
+    def _build_files(self, run_id: str, run: RunRecord, feature: bool, label: str, module: Path) -> None:
         known = self.w.artifacts(run)
         self._stage(run_id, RunStage.BUILDING, "plan approved")
         self._handoff(run_id, "builder", "Write the files from the approved design, then the orchestrator will run the tests." if not feature
@@ -266,7 +315,8 @@ class ModuleBuilder:
         context = self._design_context(run, known)
         if feature:
             existing = {f["path"] for f in self.list_files(run)}
-            context += "\n\nExisting module files (extend them; every existing test must keep passing):\n" + self._context_files(module, existing, known["design_spec"])
+            context += "\n\nExisting module files (extend them; every existing test must keep passing):\n" + self._read_for(
+                run_id, module, existing, known, "Add this feature: " + run.goal, must={f["path"] for f in known["design_spec"]["files"]})
             context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. Include tests for the new feature. Do not rewrite unrelated files. Reply with the JSON object described in your instructions."
         else:
             context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run. Reply with the JSON object described in your instructions."
@@ -276,21 +326,24 @@ class ModuleBuilder:
         if checks_result.get("question"):
             self._ask_criterion(run_id, checks_result["question"], label)
             return
-        self._finish_build(run_id, module, known, checks_result, feature, backup)
+        self._finish_build(run_id, module, known, checks_result, feature, feature)
 
-    def _finish_build(self, run_id: str, module: Path, known: dict, checks_result: dict, feature: bool, backup: Path | None) -> None:
+    def _finish_build(self, run_id: str, module: Path, known: dict, checks_result: dict, feature: bool, restorable: bool) -> None:
         if not checks_result["passed"]:
-            if backup:
-                self._restore(self.store.get(run_id), backup, "failed feature")
+            if restorable:
+                self._restore(self.store.get(run_id), "failed feature")
             self._finish_failed(run_id, "The feature could not be made to pass the tests after repair attempts, so the module was restored to its previous version. Describe the feature more specifically or start a new feature." if feature
                                 else "The module could not be made to pass its own tests after repair attempts. The files are kept in the workspace; ask the Builder to fix a specific problem, or start a new run.",
                                 rolled_back=feature)
             return
+        checks_result, seen = self._visual_check(run_id, module, known, checks_result)
         files = [f["path"] for f in self.list_files(self.store.get(run_id))]
         qa = self._verify(run_id, known, checks_result, files)
         run = self.store.get(run_id)
         version = self._version(run)
         text = checks.render_build_summary(known["task_spec"], qa, files, checks_result, version)
+        if seen:
+            text += "\n\n" + seen
         amended = self._amendments(run)
         if amended:
             text += "\n\nCriteria you changed during this build:\n" + "\n".join(f"- {a['criterion_id']}: {a['current']} -> {a['proposed']} (measured {a['measured']})" for a in amended)
@@ -298,32 +351,27 @@ class ModuleBuilder:
         if run.stage != RunStage.REVIEW:
             run.transition(RunStage.REVIEW, "build verified")
         run.status = RunStatus.READY_FOR_REVIEW
+        self._change_snapshot(run).clear()
+        if run.project_id:  # changes are shown against the first build (an uploaded module has its baseline already)
+            baseline = Baseline(self.w.orchestrator.workspaces.project_dir(run.project_id) / "baseline")
+            if not baseline.active:
+                baseline.take(module, "first build")
         run.append_event("build.completed", {"version": version, "files": files, "checks_passed": True, "kind": run.kind,
                                               "verdict": qa["verdict"] if qa else None, "module_path": str(module)})
         self.store.save(run)
 
-    def _backup(self, run: RunRecord) -> Path:
-        backup = Path(run.workspace_path) / ".backup"
-        if backup.exists():
-            shutil.rmtree(backup)
-        shutil.copytree(self.module_dir(run), backup, ignore=shutil.ignore_patterns("__pycache__", ".git"))
-        return backup
+    def _restore(self, run: RunRecord, why: str) -> None:
+        """Undo this change: every file it wrote goes back to its earlier content, files it created are removed.
 
-    def _restore(self, run: RunRecord, backup: Path, why: str) -> None:
-        """Put the module back exactly as it was, keeping its git history."""
-        module = self.module_dir(run)
-        for child in module.iterdir():
-            if child.name == ".git":
-                continue
-            shutil.rmtree(child) if child.is_dir() else child.unlink()
-        shutil.copytree(backup, module, dirs_exist_ok=True)
-        self._commit(module, f"restore: {why}")
+        Files the change never touched (the developer's own work, data, git) are left exactly as they are."""
+        restored = self._change_snapshot(run).restore(self.module_dir(run))
+        self._emit(run.id, "module.restored", {"why": why, "files": restored})
 
     def _revise(self, run_id: str, number: int, request: str) -> None:
         run = self.store.get(run_id)
         known = self.w.artifacts(run)
         module = self.module_dir(run)
-        backup = self._backup(run)
+        self._change_snapshot(run).begin({"why": f"revision {number}"})
         if run.stage == RunStage.REPAIR:  # runs saved before failed builds were parked in review
             self._stage(run_id, RunStage.QA, "settling before the change")
         if self.store.get(run_id).stage == RunStage.QA:
@@ -331,7 +379,7 @@ class ModuleBuilder:
         self._stage(run_id, RunStage.BUILDING, f"revision {number}")
         self._handoff(run_id, "builder", f"Revision {number}: {request[:160]}")
         existing = {f["path"] for f in self.list_files(run)}
-        context = (self._design_context(run, known, condensed=True) + "\n\nCurrent module files:\n" + self._files_block(module, existing)
+        context = (self._design_context(run, known, condensed=True) + "\n\nCurrent module files:\n" + self._read_for(run_id, module, existing, known, request)
                    + f"\n\nChange request from the user:\n{request}\n\nYour task: apply exactly this change with the smallest edit. Return only the files you change or add (complete content) and list removed files in `delete`. Do not alter behaviour the user did not mention; keep the existing tests passing and update a test only if the behaviour it checks was requested to change. Reply with the JSON object described in your instructions.")
         try:
             file_set = self._call_builder(run_id, f"revision {number}", context, known, initial=False, existing=existing, kind="revision")
@@ -342,13 +390,15 @@ class ModuleBuilder:
             ok, file_set, result = False, None, {"output": str(error)}
         run = self.store.get(run_id)
         if not ok:
-            self._restore(run, backup, f"revision {number} failed")
+            self._restore(run, f"revision {number} failed")
+            run = self.store.get(run_id)
             run.append_message(Message.create("agent", f"Revision {number} could not be applied safely, so the module was restored to its previous version. Reason: {str(result.get('output', ''))[-400:].strip()}\nTry describing the change more specifically.", agent_id=MANAGER))
             run.append_event("revision.failed", {"number": number, "rolled_back": True})
         else:
             files = [f["path"] for f in file_set["files"]]
             run.append_message(Message.create("agent", f"Revision {number} applied to {len(files)} file(s): {', '.join(files)}. Automated checks: PASSED. Anything else to change?", agent_id=MANAGER))
             run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": True})
+            self._change_snapshot(run).clear()
         if run.stage == RunStage.REPAIR:
             run.transition(RunStage.QA, f"revision {number} checks finished")
         if run.stage != RunStage.REVIEW:
@@ -376,10 +426,13 @@ class ModuleBuilder:
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
             errors = self._validate_file_set(reply["artifact"], design, existing)
+            if not errors and run.kind == "module":
+                errors = checks.check_kit_usage(reply["artifact"])
             if not errors:
                 break
             self._emit(run_id, "artifact.rejected", {"agent_id": "builder", "name": "file_set", "attempt": attempt, "errors": errors[:8]})
             if attempt == 2:
+                self._emit(run_id, "agent.billed", {"agent_id": "builder", "step": label, "usage": usage, "outcome": "rejected"})
                 raise ArtifactRejected(f"file_set rejected after repair: {'; '.join(errors[:3])}")
             msgs += [{"role": "assistant", "content": response.text},
                      {"role": "user", "content": "The file_set failed these checks. Return the full corrected JSON object.\n- " + "\n- ".join(errors[:8])}]
@@ -395,18 +448,25 @@ class ModuleBuilder:
         if not isinstance(artifact, dict):
             return ["artifact: a file_set object is required"]
         errors = self.w.schemas.validate("file_set", artifact)
+        if not errors:
+            # A hidden placeholder (data/.gitkeep) is harmless noise: drop it instead of rejecting the whole file set.
+            artifact["files"] = [f for f in artifact["files"] if not checks.hidden_placeholder(f["path"])]
+            if not artifact["files"]:
+                return ["files: no module files left after dropping hidden placeholder files"]
         return errors or checks.check_file_set(artifact, design, existing)
 
     def _apply(self, run_id: str, module: Path, file_set: dict, label: str) -> None:
+        snapshot = self._change_snapshot(self.store.get(run_id))
+        snapshot.record(module, [item["path"] for item in file_set["files"]] + list(file_set.get("delete", [])) + ["flask_app.py", "command.txt", *design_kit.KIT_FILES])
         for item in file_set["files"]:
             target = module / item["path"]
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(item["content"], encoding="utf-8")
         for path in file_set.get("delete", []):
             (module / path).unlink(missing_ok=True)
-        commit = self._commit(module, label)
+        scaffolded = layout.scaffold(module)
         self._emit(run_id, "build.files_written", {"label": label, "files": [f["path"] for f in file_set["files"]],
-                                                    "deleted": file_set.get("delete", []), "commit": commit, "notes": file_set["notes"]})
+                                                    "deleted": file_set.get("delete", []), "scaffolded": scaffolded, "notes": file_set["notes"]})
 
     def _check_and_repair(self, run_id: str, module: Path, known: dict, file_set: dict, label: str,
                           allow_question: bool = False) -> tuple[dict, dict]:
@@ -438,13 +498,111 @@ class ModuleBuilder:
             file_set = {"files": file_set["files"] + fix["files"], "notes": fix["notes"]}
         return result, file_set
 
+    # -- visual review -------------------------------------------------------
+
+    def _visual_check(self, run_id: str, module: Path, known: dict, checks_result: dict) -> tuple[dict, str]:
+        """Screenshots of the built page and tabs; the Designer reviews them; the Builder fixes what was found, once.
+
+        Returns the checks result to verify against (new when a fix was applied) and a line for the build summary."""
+        run = self.store.get(run_id)
+        if self.screenshots is None or not run.project_id or self.w._provider_id(run) == "replay" or not layout.has_page(module):
+            return checks_result, ""
+        ui = known.get("ui_spec") or {}
+        try:
+            shots = self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [t["title"] for t in ui.get("tabs", [])])
+        except Exception as error:  # the review is an extra; a broken browser never fails a build
+            shots = {"error": str(error)}
+        if shots.get("error"):
+            self._emit(run_id, "visual.skipped", {"reason": str(shots["error"])[:300]})
+            return checks_result, ""
+        found = []  # what code can tell without a model
+        if not shots["app_rendered"]:
+            found.append({"where": "page", "problem": "The Bokeh app does not appear on the page.",
+                          "fix": "templates/index.html: extend base.html so the design kit embeds the app inside <body>."})
+        for title in shots["missing_tabs"]:
+            found.append({"where": f"tab {title}", "problem": f"The ui_spec tab '{title}' is not in the app.",
+                          "fix": "Entry file: add the tab with exactly this title."})
+        self._emit(run_id, "visual.captured", {"shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"],
+                                               "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5]})
+        review = self._designer_review(run_id, shots, ui, found)
+        issues = (found + (review or {}).get("issues", []))[:8]
+        self._emit(run_id, "visual.reviewed", {"verdict": "fix" if issues else "looks_right", "issues": issues})
+        if not issues:
+            return checks_result, "Visual review: the page and every tab look as designed."
+        fixed = self._visual_fix(run_id, module, known, issues)
+        if fixed:
+            return fixed, f"Visual review: {len(issues)} issue(s) found and fixed (" + "; ".join(i["problem"] for i in issues[:3]) + ")."
+        return checks_result, "Visual review: issues found but the fix did not pass the checks, so it was undone: " + "; ".join(i["problem"] for i in issues[:3])
+
+    def _designer_review(self, run_id: str, shots: dict, ui: dict, found: list[dict]) -> dict | None:
+        run = self.store.get(run_id)
+        agent = self.w.orchestrator.agents.get("designer")
+        composed = self.w.skills.compose(agent, ())
+        system = f"{composed.text}\n\n{REVIEW_FORMAT}\nThe `artifact` has these fields (`?` = optional):\n{self.w.schemas.describe('visual_review')}\n"
+        notes = [f"ui_spec (condensed):\n{json.dumps(condense('ui_spec', ui), separators=(',', ':'))}" if ui else "No ui_spec (an uploaded module)."]
+        if found:
+            notes.append("Already found by code (do not repeat):\n" + "\n".join(f"- {i['problem']}" for i in found))
+        if shots["console_errors"]:
+            notes.append("Browser console errors:\n" + "\n".join(f"- {e}" for e in shots["console_errors"][:5]))
+        content = [{"type": "text", "text": "\n\n".join(notes)}] + visual.image_blocks(shots["shots"]) + [
+            {"type": "text", "text": "Reply with the JSON object described in your instructions."}]
+        self._handoff(run_id, "designer", "Review screenshots of the built module against the ui_spec.")
+        self._emit(run_id, "agent.started", {"agent_id": "designer", "step": "visual review", "skills": list(composed.skills),
+                                             "references": [], "prompt_tokens_est": composed.tokens_est})
+        started = time.monotonic()
+        try:
+            response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
+                run_id, "designer", system, ({"role": "user", "content": content},),
+                metadata={"json": True, "tier": agent.tier, "key": "visual_review", "project_id": run.project_id}))
+            reply = parse_agent_reply(response)
+        except Exception as error:
+            self._emit(run_id, "visual.skipped", {"reason": f"review failed: {str(error)[:200]}"})
+            return None
+        artifact = reply.get("artifact")
+        errors = ["artifact: an object is required"] if not isinstance(artifact, dict) else self.w.schemas.validate("visual_review", artifact)
+        self._emit(run_id, "agent.completed", {"agent_id": "designer", "step": "visual review", "usage": response.usage,
+                                               "latency_ms": int((time.monotonic() - started) * 1000), "attempts": 1})
+        self._emit(run_id, "handoff.returned", {"from": "designer", "to": MANAGER, "summary": reply["summary"]})
+        if errors:
+            self._emit(run_id, "artifact.rejected", {"agent_id": "designer", "name": "visual_review", "attempt": 1, "errors": errors[:4]})
+            return None
+        return artifact if artifact["verdict"] == "fix" else {"issues": []}
+
+    def _visual_fix(self, run_id: str, module: Path, known: dict, issues: list[dict]) -> dict | None:
+        run = self.store.get(run_id)
+        snapshot = self._change_snapshot(run)
+        snapshot.begin({"why": "visual fix"})
+        existing = {f["path"] for f in self.list_files(run)}
+        named = {p for p in existing if any(p in f"{i['fix']} {i['where']}" for i in issues)}
+        pages = {p for p in existing if p.startswith(("templates/", "tabs/")) or p == layout.find_entry(module)}
+        listing = "\n".join(f"- [{i['where']}] {i['problem']} Fix: {i['fix']}" for i in issues)
+        context = (self._design_context(run, known, condensed=True) + f"\n\nThe Designer reviewed screenshots of the built module and found:\n{listing}"
+                   + "\n\nRelevant files:\n" + self._files_block(module, named or pages)
+                   + "\n\nYour task: fix exactly these presentation problems with the smallest edit. Return only the files you change (complete content). "
+                     "Do not change the science or the tests. Reply with the JSON object described in your instructions.")
+        try:
+            fix = self._call_builder(run_id, "visual fix", context, known, initial=False, existing=existing, kind="visual")
+            self._apply(run_id, module, fix, "visual fix")
+            result = self._run_checks(module)
+        except Exception as error:
+            result, fix = {"passed": False, "output": str(error)}, {"files": []}
+        if "command" in result:
+            self._emit(run_id, "build.checks", {"label": "visual fix", "round": 0, **result})
+        if not result["passed"]:
+            self._restore(self.store.get(run_id), "visual fix broke the checks")
+            self._emit(run_id, "visual.fixed", {"passed": False, "files": [f["path"] for f in fix["files"]]})
+            return None
+        snapshot.clear()
+        self._emit(run_id, "visual.fixed", {"passed": True, "files": [f["path"] for f in fix["files"]]})
+        return result
+
     # -- criterion questions ------------------------------------------------
 
     @staticmethod
     def criterion_failures(output: str, task_spec: dict) -> list[str]:
         """Criterion IDs behind the failing tests, or [] when any failure is a crash or an unnamed test."""
         failed, errored = reports.failing_tests(output)
-        if errored or not failed or "failed to load as a Bokeh app" in output:
+        if errored or not failed or "failed to load as a Bokeh app" in output or "The Flask page" in output:
             return []
         ids = checks.criterion_ids(task_spec)
         found: set[str] = set()
@@ -549,11 +707,10 @@ class ModuleBuilder:
         known = self.w.artifacts(run)
         module = self.module_dir(run)
         feature = run.kind == "feature"
-        backup = Path(run.workspace_path) / ".backup"
-        backup = backup if feature and backup.exists() else None
+        restorable = feature and self._change_snapshot(run).active
         label = question.get("label") or ("feature" if feature else "build")
         if decision == "stop":
-            self._finish_build(run_id, module, known, {"passed": False}, feature, backup)
+            self._finish_build(run_id, module, known, {"passed": False}, feature, restorable)
             return
         if decision == "accept":
             existing = {f["path"] for f in self.list_files(run)}
@@ -567,7 +724,7 @@ class ModuleBuilder:
         else:
             self._emit(run_id, "criterion.kept", {"criterion_id": question["criterion_id"]})
         result, _ = self._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, label, allow_question=False)
-        self._finish_build(run_id, module, known, result, feature, backup)
+        self._finish_build(run_id, module, known, result, feature, restorable)
 
     @staticmethod
     def _amendments(run: RunRecord) -> list[dict]:
@@ -605,6 +762,7 @@ class ModuleBuilder:
                 break
             self._emit(run_id, "artifact.rejected", {"agent_id": "tester", "name": "qa_report", "attempt": attempt, "errors": errors[:8]})
             if attempt == 2:
+                self._emit(run_id, "agent.billed", {"agent_id": "tester", "step": "verify", "usage": usage, "outcome": "rejected"})
                 raise ArtifactRejected(f"qa_report rejected after repair: {'; '.join(errors[:3])}")
             msgs += [{"role": "assistant", "content": response.text},
                      {"role": "user", "content": "The qa_report failed these checks. Return the full corrected JSON object.\n- " + "\n- ".join(errors[:8])}]
@@ -653,24 +811,55 @@ class ModuleBuilder:
 
     @staticmethod
     def _design_context(run: RunRecord, known: dict, condensed: bool = False) -> str:
-        parts = [environment_note().strip(), f"Goal: {run.goal}", "task_spec (accepted):\n" + json.dumps(known["task_spec"], separators=(",", ":"))]
+        parts = [module_environment_note(run.module_path).strip(), f"Goal: {run.goal}"]
+        if "task_spec" not in known:  # a direct change to an uploaded module: no plan, the files are the spec
+            parts.append("This module was written outside the platform. Keep its structure, style and conventions.")
+            return "\n\n".join(parts)
+        parts.append("task_spec (accepted):\n" + json.dumps(known["task_spec"], separators=(",", ":")))
         if condensed:
+            if "ui_spec" in known:
+                parts.append("ui_spec (condensed):\n" + json.dumps(condense("ui_spec", known["ui_spec"]), separators=(",", ":")))
             parts.append("design_spec (condensed):\n" + json.dumps(condense("design_spec", known["design_spec"]), separators=(",", ":")))
         else:
             parts.append("research_brief (accepted):\n" + json.dumps(known["research_brief"], separators=(",", ":")))
+            if "ui_spec" in known:  # the Designer's contract: tabs, controls, plots and page sections to implement exactly
+                parts.append("ui_spec (accepted):\n" + json.dumps(known["ui_spec"], separators=(",", ":")))
             parts.append("design_spec (accepted):\n" + json.dumps(known["design_spec"], separators=(",", ":")))
         return "\n\n".join(parts)
 
-    @classmethod
-    def _context_files(cls, module: Path, existing: set[str], design: dict, limit: int = 120_000) -> str:
-        """All existing files, or only the ones the design touches plus tests when the module is large."""
-        size = sum((module / p).stat().st_size for p in existing if (module / p).is_file())
-        if size <= limit:
-            return cls._files_block(module, existing)
-        touched = {f["path"] for f in design["files"]}
-        chosen = {p for p in existing if p in touched or p.startswith("tests/") or p.startswith("engine/")}
-        listing = "\n".join(f"- {p}" for p in sorted(existing - chosen))
-        return cls._files_block(module, chosen) + f"\n(Other files not shown, available on request:\n{listing})"
+    def _read_for(self, run_id: str, module: Path, existing: set[str], known: dict, task: str, must: set[str] | None = None) -> str:
+        """The module's files for a task: all of them when the module is small, else the ones the Builder picks from a file map."""
+        if source_size(module) <= READ_ALL_LIMIT:
+            return self._files_block(module, existing)
+        picked = self._pick_files(run_id, module, existing, known, task)
+        chosen = (picked | {p for p in (must or set()) if p in existing})
+        block, total = [], 0
+        for path in sorted(chosen):
+            file = module / path
+            text = file.read_text(encoding="utf-8", errors="replace")
+            if total + len(text) > READ_PICK_LIMIT:
+                break
+            total += len(text)
+            block.append(f"--- {path}\n{text}")
+        return "\n".join(block) + "\n\nFile map of the whole module (files not shown above exist; do not rewrite them):\n" + file_index(module)
+
+    def _pick_files(self, run_id: str, module: Path, existing: set[str], known: dict, task: str) -> set[str]:
+        run = self.store.get(run_id)
+        agent = self.w.orchestrator.agents.get("builder")
+        system = f"You are the Module Builder of an interactive Bokeh + Flask teaching module.\n{PICK_FORMAT}"
+        context = f"Task: {task}\n\nFile map:\n{file_index(module)}\n\nReply with the JSON object described in your instructions."
+        started = time.monotonic()
+        response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
+            run_id, "builder", system, ({"role": "user", "content": context},),
+            metadata={"json": True, "tier": agent.tier, "key": "file_request", "project_id": run.project_id}))
+        reply = parse_agent_reply(response)
+        artifact = reply.get("artifact") if isinstance(reply.get("artifact"), dict) else {}
+        paths = {p for p in artifact.get("paths", []) if isinstance(p, str) and p in existing
+                 and Path(p).suffix in checks.ALLOWED_SUFFIXES}
+        self._emit(run_id, "agent.completed", {"agent_id": "builder", "step": "choose files", "usage": response.usage,
+                                               "latency_ms": int((time.monotonic() - started) * 1000), "attempts": 1})
+        self._emit(run_id, "build.files_read", {"paths": sorted(paths)[:40], "reason": str(artifact.get("reason", ""))[:300]})
+        return paths
 
     @staticmethod
     def _files_block(module: Path, paths: set[str], only_in: str | None = None) -> str:
@@ -684,8 +873,9 @@ class ModuleBuilder:
 
     @staticmethod
     def _run_checks(module: Path) -> dict:
-        command = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "tests"]
-        shown = "python -m unittest discover -s tests"
+        python = layout.python_for(module)
+        command = [python, "-m", "unittest", "discover", "-s", "tests", "-t", "tests"]
+        shown = "python -m unittest discover -s tests" + ("" if python == sys.executable else f" (with {python})")
         started = time.monotonic()
         if not (module / "tests").is_dir():
             return {"passed": False, "command": shown, "output": "tests/ directory is missing", "duration_ms": 0}
@@ -693,25 +883,20 @@ class ModuleBuilder:
         try:
             done = subprocess.run(command, cwd=module, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
             output, passed = (done.stdout + done.stderr), done.returncode == 0
-            if passed and (module / "main.py").is_file():
-                # Unit tests cannot see Bokeh's own checks (callback signatures, bad properties): load the app the way `bokeh serve` does.
-                loaded = subprocess.run([sys.executable, "-c", APP_LOAD_CHECK, str(module)], cwd=module, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
+            entry = layout.find_entry(module)
+            if passed and entry:
+                # Unit tests cannot see Bokeh's own checks (callback signatures, bad properties) or a broken page:
+                # load the app the way `bokeh serve` does, then render every page of the Flask app.
+                loaded = subprocess.run([python, "-c", layout.APP_LOAD_CHECK, str(module), entry], cwd=module, env=env,
+                                        capture_output=True, text=True, timeout=CHECK_TIMEOUT)
+                shown += f" + load {entry} as a Bokeh app" + (" + render the Flask pages" if (module / "flask_app.py").is_file() else "")
                 if loaded.returncode != 0:
                     output, passed = (output + "\n" + loaded.stdout + loaded.stderr), False
-                    shown += " + load main.py as a Bokeh app"
         except subprocess.TimeoutExpired:
             output, passed = f"tests timed out after {CHECK_TIMEOUT}s", False
         return {"passed": passed, "command": shown, "output": output.strip()[-OUTPUT_TAIL:], "duration_ms": int((time.monotonic() - started) * 1000)}
 
-    @staticmethod
-    def _commit(module: Path, label: str) -> str | None:
-        """Snapshot for history; a missing git binary only means no history."""
-        git = ["git", "-c", "user.name=Module Foundry", "-c", "user.email=foundry@localhost"]
-        try:
-            if not (module / ".git").exists():
-                subprocess.run(["git", "init", "-q"], cwd=module, check=True, capture_output=True, timeout=30)
-            subprocess.run(["git", "add", "-A"], cwd=module, check=True, capture_output=True, timeout=30)
-            subprocess.run([*git, "commit", "-q", "-m", label, "--allow-empty"], cwd=module, check=True, capture_output=True, timeout=30)
-            return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=module, check=True, capture_output=True, text=True, timeout=30).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            return None
+
+def _sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

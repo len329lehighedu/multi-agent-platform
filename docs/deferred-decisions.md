@@ -27,7 +27,8 @@ Refined proposal (Nov 2026), phased:
    live preview of the branch. Main only advances through a merge that passes tests and an
    owner's approval. Viewers run released tags only.
 4. Conflicts. The SINDy layout (engine, one file per tab, one fragment per page) keeps most
-   developers in different files. Every revision stores its request text, diff and commit, so
+   developers in different files. Every revision stores its request text and the files it wrote (the
+   developer commits after review), so
    when two branches touch the same file a merge agent receives both intents (not only the
    diffs), resolves, re-runs tests, and a human approves. Rebase on main before each build.
 5. Advisory soft locks ("Alice is editing the Train tab") shown in the console; no hard locks.

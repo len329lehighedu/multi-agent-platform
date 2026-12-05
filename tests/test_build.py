@@ -185,15 +185,72 @@ class FileSetChecks(unittest.TestCase):
                          {"path": ".git/config", "content": "x"}], "notes": "n"}
         self.assertEqual(len(checks.check_file_set(bad)), 4)
 
-    def test_html_and_flask_are_disabled(self):
-        design = {"files": [{"path": "a.py"}]}
-        errors = checks.check_file_set({"files": [{"path": "page.html", "content": "<p>x</p>"}], "notes": "n"})
-        self.assertTrue(any("file type not allowed" in e for e in errors))
+    def test_new_module_needs_an_entry_and_a_page_with_sections(self):
+        self.assertEqual(checks.check_file_set({"files": [{"path": "templates/index.html", "content": "<p>x</p>"}], "notes": "n"}), [])
+        task, brief = {"acceptance_criteria": []}, {"hyperparameters": []}
+
+        def design(*paths):
+            return {"criteria_map": [], "tabs": [], "files": [{"path": p, "role": "entry" if p.endswith("Gas.py") else "engine"} for p in paths]}
+
+        complete = design("Gas.py", "templates/index.html", "templates/fragment/storyline.html", "engine/m.py", "tests/t.py")
+        self.assertEqual(checks.check_design(task, brief, complete), [])
+        bare = checks.check_design(task, brief, design("engine/m.py", "tests/t.py"))
+        self.assertTrue(any("entry file" in e for e in bare))
+        self.assertTrue(any("templates/index.html" in e for e in bare))
+        self.assertTrue(any("templates/fragment" in e for e in bare))
+        platform = checks.check_design(task, brief, design("Gas.py", "flask_app.py", "templates/index.html", "templates/fragment/a.html", "engine/m.py", "tests/t.py"))
+        self.assertEqual(platform, ["files: flask_app.py is written by the platform; leave it out of the design"])
+        # an existing module may change its own Flask app
+        self.assertEqual(checks.check_design(task, brief, design("flask_app.py", "tests/t.py"), {"flask_app.py"}), [])
+
+    def test_names_match_loosely_and_rejections_say_what_to_add(self):
+        # The live PINN run: the brief named "N observations (Compare)", the design's tab files were tabs/<id>.py.
         task = {"acceptance_criteria": []}
-        brief = {"hyperparameters": []}
-        full = {"criteria_map": [], "tabs": [], "files": [{"path": "flask_app.py"}, {"path": "templates/fragment/a.html"}, {"path": "engine/m.py"}, {"path": "tests/t.py"}]}
-        problems = checks.check_design(task, brief, full)
-        self.assertEqual(sum("HTML pages and Flask are disabled" in e for e in problems), 2)
+        brief = {"hyperparameters": [{"name": "N observations (Compare)", "ui_control": "slider"},
+                                     {"name": "noise_sd", "ui_control": "slider"}, {"name": "seed", "ui_control": "none"}]}
+
+        def design(controls, files):
+            return {"criteria_map": [], "files": [{"path": p, "role": "tab"} for p in files] + [{"path": "engine/m.py", "role": "engine"}, {"path": "tests/t.py", "role": "test"}],
+                    "tabs": [{"id": "compare", "controls": controls, "plots": []}]}
+
+        matched = design([{"id": "n_obs", "hyperparameter": "n_observations"}, {"id": "noise_sd", "type": "slider"}], ["tabs/compare.py"])
+        self.assertEqual(checks.check_design(task, brief, matched, existing={"x"}), [])
+        missing = checks.check_design(task, brief, design([{"id": "n_obs", "hyperparameter": "n_obs"}], ["tabs/other.py"]), existing={"x"})
+        self.assertIn('add a control with "hyperparameter": "noise_sd"', missing[1])
+        self.assertIn("controls now name: n_obs", missing[1])
+        self.assertIn('"path": "tabs/compare_tab.py"', missing[2])
+        self.assertIn("files under tabs/ now: tabs/other.py", missing[2])
+
+    def test_live_pinn_rejections_no_longer_block(self):
+        # data/.gitkeep in a design: refused at design time, never required from the file set
+        design = {"files": [{"path": "a.py"}, {"path": "data/.gitkeep"}]}
+        self.assertEqual(checks.check_file_set({"files": [{"path": "a.py", "content": "x = 1"}], "notes": "n"}, design), [])
+        self.assertTrue(checks.hidden_placeholder("data/.gitkeep"))
+        self.assertFalse(checks.hidden_placeholder("../.gitkeep") or checks.hidden_placeholder("data/x.py"))
+        task, brief = {"acceptance_criteria": []}, {"hyperparameters": []}
+        spec = {"criteria_map": [], "tabs": [], "files": [{"path": "data/.gitkeep", "role": "data"}, {"path": "tests/t.py", "role": "test"}]}
+        self.assertTrue(any("no hidden files" in e for e in checks.check_design(task, brief, spec, existing={"x"})))
+        # an optional field sent as null counts as absent
+        from module_platform.artifacts import ArtifactSchemas
+        schemas = ArtifactSchemas.load(Path(__file__).resolve().parents[1] / "config" / "schemas")
+        control = {"files": [], "engine_api": [], "tabs": [{"id": "test", "title": "T", "plots": [], "controls": [{"id": "b", "type": "button", "hyperparameter": None}]}],
+                   "performance": {"strategy": "fast enough", "background_training": False, "notes": ""}, "criteria_map": []}
+        self.assertFalse(any("hyperparameter" in e for e in schemas.validate("design_spec", control)))
+
+    def test_reply_wrapped_in_text_or_with_a_string_artifact_is_read(self):
+        from module_platform.workflow import parse_agent_reply
+        body = {"message": "ok", "question": None, "handoff_summary": "s", "artifact": {"a": 1}}
+        wrapped = ModelResponse(text="Here is the design:\n" + json.dumps(body) + "\nDone.", structured_output=None, usage={})
+        self.assertEqual(parse_agent_reply(wrapped)["artifact"], {"a": 1})
+        stringly = ModelResponse(text="", structured_output={**body, "artifact": json.dumps({"a": 2})}, usage={})
+        self.assertEqual(parse_agent_reply(stringly)["artifact"], {"a": 2})
+
+    def test_hyperparameter_names_are_identifiers(self):
+        task = {"acceptance_criteria": []}
+        brief = {"covers": [], "hyperparameters": [{"name": "n_observations"}, {"name": "inverse settings (true d=0.5, w=4)"}]}
+        errors = checks.check_research(task, brief)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("such as 'inverse_settings'", errors[0])
 
     def test_first_build_must_cover_the_design(self):
         design = {"files": [{"path": "a.py"}, {"path": "b.py"}]}
@@ -242,17 +299,54 @@ class RetryTests(Helpers):
         self.assertEqual(client.post(f"/api/v1/runs/{run_id}/retry").status_code, 400)
 
 
+class FailDesignOnce(Tweaked):
+    """The Builder's design step fails once (like a design rejected after its repair); later calls replay."""
+
+    def __init__(self):
+        super().__init__()
+        self.failed = False
+
+    def generate(self, request):
+        if request.metadata.get("key") == "design_spec" and not self.failed:
+            self.failed = True
+            from module_platform.providers.base import ProviderError
+            raise ProviderError("design_spec rejected after repair")
+        return super().generate(request)
+
+
+class PlanningRetryTests(Helpers):
+    def test_failed_planning_step_is_retried_without_redoing_earlier_steps(self):
+        provider = FailDesignOnce()
+        client, run_id, run = self.run_to_end(provider)
+        self.assertEqual(run["status"], "failed")
+        researcher_calls = sum(r.agent_id == "researcher" for r in provider.requests)
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/retry").status_code, 202)
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-3:])
+        retried = next(e for e in run["events"] if e["type"] == "workflow.retried")
+        self.assertEqual((retried["data"]["agent_id"], retried["data"]["step"]), ("builder", 3))
+        self.assertEqual(sum(r.agent_id == "researcher" for r in provider.requests), researcher_calls)
+        self.assertIn("plan.ready", [e["type"] for e in run["events"]])
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/retry").status_code, 400)
+
+
 class AppLoadCheckTests(unittest.TestCase):
     """Unit tests can pass while Bokeh rejects the app itself; the build must catch that."""
 
-    def run_check(self, main_source):
+    def run_check(self, main_source, entry="main.py", page=None):
         import tempfile
         from module_platform.build import ModuleBuilder
+        from module_platform.layout import scaffold
 
-        module = Path(tempfile.mkdtemp())
-        (module / "tests").mkdir()
+        module = Path(tempfile.mkdtemp()) / "Gas_Laws"
+        (module / "tests").mkdir(parents=True)
         (module / "tests" / "test_ok.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")
-        (module / "main.py").write_text(main_source)
+        (module / entry).write_text(main_source)
+        if page is not None:
+            (module / "templates" / "fragment").mkdir(parents=True)
+            (module / "templates" / "index.html").write_text(page)
+            (module / "templates" / "fragment" / "storyline.html").write_text("<h2>Storyline</h2>")
+            self.assertEqual(scaffold(module), ["flask_app.py", "command.txt"])
         return ModuleBuilder._run_checks(module)
 
     def test_bad_callback_signature_fails_the_build_check(self):
@@ -267,6 +361,30 @@ class AppLoadCheckTests(unittest.TestCase):
                                 "def update(attr, old, new):\n    pass\n"
                                 "s = Slider(start=0, end=1, value=0)\ns.on_change('value', update)\ncurdoc().add_root(s)\n")
         self.assertTrue(result["passed"], result["output"])
+
+    VALID = "from bokeh.io import curdoc\nfrom bokeh.models import Div\ncurdoc().add_root(Div(text='hi'))\n"
+
+    def test_entry_script_and_its_page_are_loaded(self):
+        result = self.run_check(self.VALID, "Gas_Laws.py", "<html><body>{{ script | safe }}</body></html>")
+        self.assertTrue(result["passed"], result["output"])
+        self.assertIn("Gas_Laws.py", result["command"])
+        self.assertIn("render the Flask pages", result["command"])
+
+    def test_page_that_does_not_render_fails_the_build_check(self):
+        result = self.run_check(self.VALID, "Gas_Laws.py", "<html>{% if %}</html>")
+        self.assertFalse(result["passed"])
+        self.assertIn("Flask page", result["output"])
+
+    def test_app_embedded_in_head_fails_the_build_check(self):
+        # The first live PINN build put {{ script | safe }} in <head>: the page rendered, the app never appeared.
+        result = self.run_check(self.VALID, "Gas_Laws.py", "<html><head>{{ script | safe }}</head><body><h1>Gas</h1></body></html>")
+        self.assertFalse(result["passed"])
+        self.assertIn("outside <body>", result["output"])
+
+    def test_page_must_embed_the_bokeh_app(self):
+        result = self.run_check(self.VALID, "Gas_Laws.py", "<html><body>no app here</body></html>")
+        self.assertFalse(result["passed"])
+        self.assertIn("does not embed the Bokeh app", result["output"])
 
 
 class ManualEditTests(Helpers):
@@ -285,7 +403,7 @@ class ManualEditTests(Helpers):
         body = response.get_json()
         self.assertTrue(body["saved"])
         self.assertTrue(body["checks"]["passed"], body["checks"]["output"])
-        self.assertTrue(body["commit"])
+        self.assertTrue(body["edit"])
         self.assertIn("# edited by hand", client.get(f"/api/v1/runs/{run_id}/files/{ENGINE}").data.decode())
         events = [e["type"] for e in client.get(f"/api/v1/runs/{run_id}").get_json()["events"]]
         self.assertIn("file.edited", events)
@@ -295,7 +413,7 @@ class ManualEditTests(Helpers):
         original = client.get(f"/api/v1/runs/{run_id}/files/{ENGINE}").data.decode()
         body = client.put(f"/api/v1/runs/{run_id}/files/{ENGINE}", json={"content": BROKEN}).get_json()
         self.assertFalse(body["checks"]["passed"])
-        undone = client.post(f"/api/v1/runs/{run_id}/revert-edit", json={"commit": body["commit"]})
+        undone = client.post(f"/api/v1/runs/{run_id}/revert-edit", json={"edit": body["edit"]})
         self.assertEqual(undone.status_code, 200, undone.get_json())
         self.assertTrue(undone.get_json()["checks"]["passed"])
         self.assertEqual(client.get(f"/api/v1/runs/{run_id}/files/{ENGINE}").data.decode(), original)
@@ -308,4 +426,21 @@ class ManualEditTests(Helpers):
 
     def test_only_the_latest_manual_edit_can_be_reverted(self):
         client, run_id = self.built()
-        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/revert-edit", json={"commit": "abc123"}).status_code, 400)
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/revert-edit", json={"edit": "abc123"}).status_code, 400)
+        first = client.put(f"/api/v1/runs/{run_id}/files/{ENGINE}", json={"content": BROKEN}).get_json()
+        client.put(f"/api/v1/runs/{run_id}/files/{ENGINE}", json={"content": BROKEN + "# again\n"})
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/revert-edit", json={"edit": first["edit"]}).status_code, 400)
+
+
+class BilledRejectionTests(unittest.TestCase):
+    def test_calls_of_a_rejected_step_count_in_the_usage_report(self):
+        # The live PINN run: the report showed $0.126 while the ledger had $0.197, because rejected steps left no usage.
+        from module_platform import reports
+        from module_platform.domain import RunRecord
+
+        run = RunRecord.create("PINN")
+        run.append_event("agent.completed", {"agent_id": "researcher", "step": 1, "usage": {"cost_usd": 0.09, "output_tokens": 900}})
+        run.append_event("agent.billed", {"agent_id": "builder", "step": "build", "usage": {"cost_usd": 0.05, "output_tokens": 30000}, "outcome": "rejected"})
+        report = reports.run_report(run)
+        self.assertAlmostEqual(report["cost_usd"], 0.14)
+        self.assertIn("builder", [a["agent"] for a in report["agents"]])

@@ -1,17 +1,108 @@
-"""Local per-run and per-project workspace adapter."""
+"""Module folders and the platform's own per-run and per-project records.
 
+A project's module lives in its own folder, usually outside the platform (chosen when the
+project is created). The platform keeps only its records under the data root: run artifacts,
+logs, preview logs and the snapshots used to roll back a failed change. Nothing the platform
+needs for itself is ever written into the module folder.
+"""
+
+import ast
 import shutil
 from pathlib import Path
 
+# Folders that are never module source: environments, caches, build output.
+SKIPPED_DIRS = {"__pycache__", "venv", "env", "node_modules", "dist", "build"}
+TEXT_SUFFIXES = {".py", ".html", ".css", ".js", ".txt", ".md", ".json", ".sh", ".cfg", ".toml"}
+
+
+def _visible(relative: Path) -> bool:
+    return not any(part.startswith(".") or part in SKIPPED_DIRS for part in relative.parts)
+
 
 def module_files(root: Path) -> list[dict]:
-    """Source files of a module, without hidden folders and caches."""
+    """Files of a module, without hidden folders, environments and caches."""
     root = Path(root)
     if not root.is_dir():
         return []
-    return [{"path": p.relative_to(root).as_posix(), "bytes": p.stat().st_size}
-            for p in sorted(root.rglob("*"))
-            if p.is_file() and not any(part.startswith(".") or part == "__pycache__" for part in p.relative_to(root).parts)]
+    found = []
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if path.is_file() and _visible(relative):
+            found.append({"path": relative.as_posix(), "bytes": path.stat().st_size})
+    return found
+
+
+def source_size(root: Path) -> int:
+    """Characters of readable source (what a model would read), not data or images."""
+    return sum(item["bytes"] for item in module_files(root) if Path(item["path"]).suffix in TEXT_SUFFIXES)
+
+
+def file_index(root: Path, limit: int = 120) -> str:
+    """A cheap map of the module for the Builder: each text file with its size and what it defines.
+
+    The Builder chooses from this map which files to read, instead of reading the whole module."""
+    lines = []
+    for item in module_files(root)[:limit * 3]:
+        path = Path(root) / item["path"]
+        suffix = path.suffix
+        if suffix not in TEXT_SUFFIXES:
+            continue
+        summary = ""
+        if suffix == ".py":
+            summary = _python_summary(path)
+        elif suffix == ".html":
+            summary = _html_summary(path)
+        lines.append(f"- {item['path']} ({item['bytes']} B){': ' + summary if summary else ''}")
+        if len(lines) >= limit:
+            lines.append("- … (more files not listed)")
+            break
+    data = [item["path"] for item in module_files(root) if Path(item["path"]).suffix not in TEXT_SUFFIXES]
+    if data:
+        lines.append(f"- data and images (not readable): {len(data)} file(s), e.g. {', '.join(data[:4])}")
+    return "\n".join(lines)
+
+
+def _python_summary(path: Path) -> str:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except (SyntaxError, ValueError):
+        return "does not parse"
+    doc = (ast.get_docstring(tree) or "").strip().splitlines()
+    names = [node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    parts = ([doc[0][:90]] if doc else []) + ([f"defines {', '.join(names[:8])}{'…' if len(names) > 8 else ''}"] if names else [])
+    return "; ".join(parts)
+
+
+def _html_summary(path: Path) -> str:
+    import re
+    text = path.read_text(encoding="utf-8", errors="replace")
+    heading = re.search(r"<(?:title|h1|h2)[^>]*>(.*?)</", text, re.S | re.I)
+    return re.sub(r"<[^>]+>|\s+", " ", heading.group(1)).strip()[:80] if heading else ""
+
+
+def resolve_module_path(raw: str, forbidden: list[Path]) -> tuple[Path, bool]:
+    """Check a module folder chosen by the user. Returns the absolute path and whether it already has files.
+
+    The folder may be new (its parent must exist) or an existing module. It must not be inside the platform
+    or its data root, and it cannot be the home folder or the file system root."""
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("module folder is required")
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        raise ValueError("module folder must be an absolute path, for example /Users/me/modules/Gas_Laws")
+    path = path.resolve()
+    if path == Path(path.anchor) or path == Path.home().resolve():
+        raise ValueError("choose a folder for this one module, not the home folder or the disk root")
+    for root in forbidden:
+        root = Path(root).resolve()
+        if path == root or root in path.parents or path in root.parents:
+            raise ValueError("the module folder must be outside the platform and its data folder")
+    if path.exists() and not path.is_dir():
+        raise ValueError("the module path is a file, not a folder")
+    if not path.exists() and not path.parent.is_dir():
+        raise ValueError(f"the parent folder does not exist: {path.parent}")
+    return path, bool(module_files(path)) if path.exists() else False
 
 
 class WorkspaceManager:
@@ -27,9 +118,15 @@ class WorkspaceManager:
             (workspace / child).mkdir(parents=True, exist_ok=False)
         return workspace.resolve()
 
+    def project_dir(self, project_id: str) -> Path:
+        """The platform's own records for a project (preview logs); never the module itself for external folders."""
+        path = self.root / "projects" / project_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path.resolve()
+
     def project_module(self, project_id: str) -> Path:
-        """The one module directory shared by every run of a project."""
-        path = self.root / "projects" / project_id / "module"
+        """The module folder of a project created without its own folder (the earlier layout)."""
+        path = self.project_dir(project_id) / "module"
         path.mkdir(parents=True, exist_ok=True)
         return path.resolve()
 
@@ -37,4 +134,126 @@ class WorkspaceManager:
         shutil.rmtree(self.root / run_id, ignore_errors=True)
 
     def delete_project(self, project_id: str) -> None:
+        """Remove the platform's records. An external module folder is outside this tree and is never touched."""
         shutil.rmtree(self.root / "projects" / project_id, ignore_errors=True)
+
+
+class Snapshot:
+    """Copies of the files a change is about to touch, kept in the platform's records, so the change can be undone.
+
+    Only touched files are copied (copy on first write), so a large module costs nothing extra, and an
+    undo never touches a file the change did not write. Files the change created are removed on undo."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self._manifest = self.folder / "manifest.json"
+
+    def begin(self, meta: dict | None = None) -> None:
+        import json
+        shutil.rmtree(self.folder, ignore_errors=True)
+        (self.folder / "files").mkdir(parents=True)
+        self._manifest.write_text(json.dumps({"files": {}, "meta": meta or {}}), encoding="utf-8")
+
+    @property
+    def active(self) -> bool:
+        return self._manifest.is_file()
+
+    def _read(self) -> dict:
+        import json
+        return json.loads(self._manifest.read_text(encoding="utf-8"))
+
+    def meta(self) -> dict:
+        return self._read().get("meta", {}) if self.active else {}
+
+    def record(self, module: Path, paths) -> None:
+        """Keep the original of each path before its first change (or note that it did not exist)."""
+        import json
+        if not self.active:
+            return
+        data = self._read()
+        for path in paths:
+            if path in data["files"]:
+                continue
+            source = Path(module) / path
+            if source.is_file():
+                copy = self.folder / "files" / path
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, copy)
+                data["files"][path] = "present"
+            else:
+                data["files"][path] = "absent"
+        self._manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    def restore(self, module: Path) -> list[str]:
+        """Put every recorded file back as it was, then forget the snapshot. Returns the paths restored."""
+        if not self.active:
+            return []
+        files = self._read()["files"]
+        for path, state in files.items():
+            target = Path(module) / path
+            if state == "present":
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(self.folder / "files" / path, target)
+            else:
+                target.unlink(missing_ok=True)
+        self.clear()
+        return sorted(files)
+
+    def clear(self) -> None:
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+class Baseline:
+    """The module as it was uploaded, or as its first build left it: what "changed" is measured against.
+
+    Text files are copied so a diff can be shown; every file is fingerprinted so changed data files are
+    still listed. Lives in the platform's records, like snapshots."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self._manifest = self.folder / "manifest.json"
+
+    @property
+    def active(self) -> bool:
+        return self._manifest.is_file()
+
+    def take(self, module: Path, label: str) -> None:
+        import json
+        shutil.rmtree(self.folder, ignore_errors=True)
+        (self.folder / "files").mkdir(parents=True)
+        hashes = {}
+        for item in module_files(module):
+            source = Path(module) / item["path"]
+            hashes[item["path"]] = _digest(source)
+            if source.suffix in TEXT_SUFFIXES:
+                copy = self.folder / "files" / item["path"]
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, copy)
+        self._manifest.write_text(json.dumps({"label": label, "files": hashes}), encoding="utf-8")
+
+    def label(self) -> str | None:
+        import json
+        return json.loads(self._manifest.read_text(encoding="utf-8"))["label"] if self.active else None
+
+    def changes(self, module: Path) -> list[dict]:
+        import json
+        if not self.active:
+            return []
+        before = json.loads(self._manifest.read_text(encoding="utf-8"))["files"]
+        now = {item["path"]: _digest(Path(module) / item["path"]) for item in module_files(module)}
+        changed = [{"path": p, "status": "added" if p not in before else "modified"} for p in sorted(now) if before.get(p) != now[p]]
+        return changed + [{"path": p, "status": "deleted"} for p in sorted(before) if p not in now]
+
+    def diff(self, module: Path, path: str) -> str:
+        import difflib
+        old_file, new_file = self.folder / "files" / path, Path(module) / path
+        if Path(path).suffix not in TEXT_SUFFIXES:
+            return "Binary or data file: no text diff."
+        old = old_file.read_text(encoding="utf-8", errors="replace").splitlines() if old_file.is_file() else []
+        new = new_file.read_text(encoding="utf-8", errors="replace").splitlines() if new_file.is_file() else []
+        return "\n".join(difflib.unified_diff(old, new, f"a/{path}", f"b/{path}", lineterm=""))[:60_000]
+
+
+def _digest(path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()

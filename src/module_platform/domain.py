@@ -66,17 +66,21 @@ class RunEvent:
 
 @dataclass(slots=True)
 class Project:
-    """A named container for one module. Its runs (the first build, then each feature) share one module workspace."""
+    """A named container for one module. Its runs (the first build, then each feature) share one module folder.
+
+    `module_path` is the module's own folder outside the platform (new or existing). Projects created
+    without one keep their module in the platform's data root (the earlier layout)."""
     id: str
     name: str
     created_by: str
     created_at: str
     updated_at: str
+    module_path: str | None = None
 
     @classmethod
-    def create(cls, name: str, created_by: str = "local-user") -> "Project":
+    def create(cls, name: str, created_by: str = "local-user", module_path: str | None = None) -> "Project":
         now = utc_now()
-        return cls(uuid4().hex, name, created_by, now, now)
+        return cls(uuid4().hex, name, created_by, now, now, module_path)
 
     def to_dict(self) -> dict:
         return asdict(self)

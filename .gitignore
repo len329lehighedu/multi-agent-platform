@@ -10,3 +10,6 @@ coverage.xml
 htmlcov/
 compile.txt
 
+
+# personal handoff log (not product docs)
+DEVLOG.md

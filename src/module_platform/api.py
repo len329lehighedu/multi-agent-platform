@@ -14,7 +14,10 @@ from flask import Flask, Response, jsonify, render_template, request, stream_wit
 from .agents import AgentCatalog
 from .orchestrator import Orchestrator
 from .store import JsonProjectStore, JsonRunStore, ProjectNotFound, RunNotFound
-from .workspaces import WorkspaceManager, module_files as list_module_files
+from .workspaces import Baseline, WorkspaceManager, module_files as list_module_files, resolve_module_path
+from . import transfer
+from . import gitinfo
+from .layout import COMMANDS, COMMANDS_BOKEH_ONLY, COMMANDS_OWN_PAGE, SELF_START_MARK, entry_stem, find_entry, has_page, python_for
 from .domain import RunStatus
 from .providers import AnthropicProvider, OpenAIProvider, ReplayProvider
 from .workflow import PlanningWorkflow
@@ -23,6 +26,7 @@ from . import artifacts as checks
 from .artifacts import ArtifactSchemas
 from .build import ModuleBuilder
 from .preview import PreviewManager
+from . import visual
 from . import reports
 from . import board
 
@@ -54,7 +58,20 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     workflow = PlanningWorkflow(orchestrator, providers, default_provider, skills, schemas)
     builder = ModuleBuilder(workflow)
     previews = previews or PreviewManager()
+
+    def screenshots(run, out_dir, tab_titles):
+        """Start the module's preview and capture the page and each tab (visual review after a build)."""
+        module = orchestrator.module_dir(run.project_id)
+        info = previews.start(run.project_id, module, orchestrator.workspaces.project_dir(run.project_id))
+        if info["state"] != "running":
+            return {"error": f"the preview did not start: {info.get('message')}"}
+        return visual.capture(info["url"], out_dir, tab_titles)
+
+    if visual.available():
+        builder.screenshots = screenshots
     app = Flask(__name__, template_folder=str(root / "apps" / "web" / "templates"), static_folder=str(root / "apps" / "web" / "static"))
+    app.config["MAX_CONTENT_LENGTH"] = transfer.MAX_UPLOAD_BYTES + 10 * 1024 * 1024
+    app.extensions["module_foundry"] = {"builder": builder, "workflow": workflow, "orchestrator": orchestrator}
 
     @app.get("/")
     def home():
@@ -104,7 +121,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         if provider not in providers:
             raise ValueError(f"provider is not available: {provider}")
         run = orchestrator.create_run(str(payload.get("goal", "")), str(payload.get("created_by", "local-user")), provider,
-                                      payload.get("project_id") or None)
+                                      payload.get("project_id") or None, payload.get("mode") or None)
         return jsonify(run.to_dict()), 201
 
     def run_summary(run):
@@ -118,9 +135,13 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
 
     def project_summary(project):
         runs = [r for r in orchestrator.store.list() if r.project_id == project.id]
-        files = len(list_module_files(orchestrator.workspaces.project_module(project.id)))
+        module = orchestrator.module_dir(project.id)
+        files = len(list_module_files(module))
         state = board.project_state(runs, files, project_spend(project.id))
-        return {**project.to_dict(), **state, "runs": [run_summary(r) for r in runs], "run_count": len(runs), "files": files}
+        external = orchestrator.is_external(project)
+        return {**project.to_dict(), **state, "runs": [run_summary(r) for r in runs], "run_count": len(runs), "files": files,
+                "module_dir": str(module), "external": external, "entry": find_entry(module), "has_page": has_page(module),
+                "python": python_for(module) if files else None, "download_name": entry_stem(project.name)}
 
     @app.get("/api/v1/runs/<run_id>/report")
     def run_report(run_id: str):
@@ -146,8 +167,99 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.post("/api/v1/projects")
     def create_project():
         payload = json_object()
-        project = orchestrator.projects.create(str(payload.get("name", "")), str(payload.get("created_by", "local-user")))
+        name, folder = str(payload.get("name", "")).strip(), None
+        if payload.get("module_path"):
+            # API only: a module in the developer's own folder; never inside the platform or its data root.
+            path, _existing = resolve_module_path(str(payload["module_path"]), [root, data])
+            folder = str(path)
+            name = name or path.name
+        project = orchestrator.create_project(name, str(payload.get("created_by", "local-user")), folder)
         return jsonify(project_summary(project)), 201
+
+    @app.post("/api/v1/projects/upload")
+    def upload_project():
+        """An existing module, uploaded as a folder (many files with relative paths) or as one .zip.
+
+        The files are copied into the platform; agents change this copy, never the developer's original."""
+        uploaded = request.files.getlist("files")
+        if not uploaded:
+            raise ValueError("choose a module folder or a .zip file to upload")
+        entries, suggested = transfer.read_upload([(item.filename or "", item.read()) for item in uploaded])
+        name = str(request.form.get("name", "")).strip() or (suggested or "")
+        project = orchestrator.create_project(name, str(request.form.get("created_by", "local-user")))
+        module = orchestrator.module_dir(project.id)
+        transfer.write_module(module, entries)
+        Baseline(orchestrator.workspaces.project_dir(project.id) / "baseline").take(module, "upload")
+        return jsonify(project_summary(project)), 201
+
+    @app.get("/api/v1/projects/<project_id>/download")
+    def download_project(project_id: str):
+        project = orchestrator.projects.get(project_id)
+        module = orchestrator.module_dir(project_id)
+        if not list_module_files(module):
+            raise ValueError("this project has no module files yet")
+        name = entry_stem(project.name)
+        payload = transfer.zip_module(module, name, extra=_commands_for(module))
+        return Response(payload, mimetype="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.zip"'})
+
+    def _commands_for(module: Path) -> dict[str, str]:
+        """command.txt for the download when the module has none (nothing is written into the module)."""
+        if (module / "command.txt").exists():
+            return {}
+        entry = find_entry(module)
+        if not entry:
+            return {}
+        if has_page(module) and entry != "main.py":
+            own = SELF_START_MARK not in (module / "flask_app.py").read_text(encoding="utf-8", errors="replace")
+            return {"command.txt": COMMANDS_OWN_PAGE.replace("{entry}", entry) if own else COMMANDS}
+        return {"command.txt": COMMANDS_BOKEH_ONLY.replace("{entry}", "." if entry == "main.py" else entry)}
+
+    @app.post("/api/v1/module-folder")
+    def check_module_folder():
+        """What creating a project with this folder would do, before it is created."""
+        path, existing = resolve_module_path(str(json_object().get("module_path", "")), [root, data])
+        return jsonify(path=str(path), exists=path.exists(), has_files=existing, entry=find_entry(path) if existing else None,
+                       has_page=has_page(path) if existing else False, git=gitinfo.status(path) if path.exists() else {"repo": False, "changes": []})
+
+    @app.get("/api/v1/projects/<project_id>/changes")
+    def module_changes(project_id: str):
+        """Read-only. In the platform: files changed since the upload or the first build. In the developer's
+        own folder: files that differ from the last commit of its git repository."""
+        project = orchestrator.projects.get(project_id)
+        module = orchestrator.module_dir(project_id)
+        if orchestrator.is_external(project):
+            return jsonify({**gitinfo.status(module), "since": "last commit"})
+        baseline = Baseline(orchestrator.workspaces.project_dir(project_id) / "baseline")
+        return jsonify(repo=False, branch=None, since=baseline.label(), changes=baseline.changes(module))
+
+    @app.get("/api/v1/projects/<project_id>/files")
+    def project_files(project_id: str):
+        """The module's files, readable before any run exists (an existing module just opened)."""
+        orchestrator.projects.get(project_id)
+        return jsonify(items=list_module_files(orchestrator.module_dir(project_id)))
+
+    @app.get("/api/v1/projects/<project_id>/files/<path:file_path>")
+    def project_file(project_id: str, file_path: str):
+        orchestrator.projects.get(project_id)
+        if not checks.safe_relative_path(file_path):
+            raise ValueError("invalid file path")
+        target = orchestrator.module_dir(project_id) / file_path
+        if not target.is_file():
+            return error("file_not_found", "file was not found", 404)
+        return Response(target.read_text(encoding="utf-8", errors="replace"), mimetype="text/plain")
+
+    @app.get("/api/v1/projects/<project_id>/diff")
+    def module_diff(project_id: str):
+        orchestrator.projects.get(project_id)
+        path = str(request.args.get("path", ""))
+        if not checks.safe_relative_path(path):
+            raise ValueError("invalid file path")
+        project = orchestrator.projects.get(project_id)
+        module = orchestrator.module_dir(project_id)
+        if orchestrator.is_external(project):
+            return Response(gitinfo.diff(module, path), mimetype="text/plain")
+        return Response(Baseline(orchestrator.workspaces.project_dir(project_id) / "baseline").diff(module, path), mimetype="text/plain")
 
     @app.get("/api/v1/projects/<project_id>")
     def get_project(project_id: str):
@@ -156,12 +268,12 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.get("/api/v1/projects/<project_id>/preview")
     def preview_status(project_id: str):
         orchestrator.projects.get(project_id)
-        return jsonify(previews.status(project_id, orchestrator.workspaces.project_module(project_id)))
+        return jsonify(previews.status(project_id, orchestrator.module_dir(project_id), orchestrator.workspaces.project_dir(project_id)))
 
     @app.post("/api/v1/projects/<project_id>/preview")
     def preview_start(project_id: str):
         orchestrator.projects.get(project_id)
-        return jsonify(previews.start(project_id, orchestrator.workspaces.project_module(project_id)))
+        return jsonify(previews.start(project_id, orchestrator.module_dir(project_id), orchestrator.workspaces.project_dir(project_id)))
 
     @app.delete("/api/v1/projects/<project_id>/preview")
     def preview_stop(project_id: str):
@@ -209,6 +321,9 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
 
     @app.post("/api/v1/runs/<run_id>/retry")
     def retry(run_id: str):
+        run = orchestrator.store.get(run_id)
+        if workflow.can_retry(run):  # a planning step failed: run it again, keeping the accepted artifacts
+            return jsonify(workflow.retry(run_id).to_dict()), 202
         return jsonify(builder.retry(run_id).to_dict()), 202
 
     @app.get("/api/v1/runs/<run_id>/files")
@@ -232,7 +347,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
 
     @app.post("/api/v1/runs/<run_id>/revert-edit")
     def revert_module_edit(run_id: str):
-        return jsonify(builder.revert_edit(run_id, str(json_object().get("commit", ""))))
+        return jsonify(builder.revert_edit(run_id, str(json_object().get("edit", ""))))
 
     @app.get("/api/v1/runs/<run_id>/events")
     def events(run_id: str):

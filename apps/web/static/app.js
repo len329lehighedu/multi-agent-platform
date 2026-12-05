@@ -5,7 +5,8 @@ const EXAMPLE = 'Build a module where learners fit a SINDy model to noisy pendul
 const HUB = { id: 'project_manager', name: 'Project Manager', role: 'Scopes, routes, owns the plan' };
 const SPECIALISTS = [
   { id: 'researcher', name: 'Researcher', role: 'Model, inputs, algorithm' },
-  { id: 'builder', name: 'Module Builder', role: 'Design, code, fixes' },
+  { id: 'designer', name: 'Designer', role: 'Page sections, plots, layout' },
+  { id: 'builder', name: 'Module Builder', role: 'System, code, fixes' },
   { id: 'tester', name: 'Tester', role: 'Test plan, evidence' },
 ];
 const NAMES = { [HUB.id]: HUB.name, ...Object.fromEntries(SPECIALISTS.map((a) => [a.id, a.name])) };
@@ -54,7 +55,7 @@ function buildGraph() {
   };
   makeNode(HUB, hub);
   SPECIALISTS.forEach((agent, index) => {
-    const box = { x: 436, y: 32 + index * 146, w: 224, h: 84 };
+    const box = { x: 436, y: 12 + index * 108, w: 224, h: 84 };
     const cy = box.y + box.h / 2;
     const d = `M${hub.x + hub.w},${hub.y + hub.h / 2} C 340,${hub.y + hub.h / 2} 340,${cy} ${box.x},${cy}`;
     state.edges[agent.id] = svg('path', { class: 'edge', d }, edgeLayer);
@@ -144,7 +145,9 @@ function setPhase(phase, hint = '') {
   if (phase !== 'failed') state.canRetry = false;
   $('#retry').hidden = !(phase === 'failed' && state.canRetry);
   if (phase === 'built' && $('#mode-row').hidden) document.querySelector('input[name=mode][value=change]').checked = true;
-  $('#mode-row').hidden = phase !== 'built';
+  const directChange = phase === 'idle' && !state.runId && state.project?.has_module;
+  if (directChange && $('#mode-row').hidden) document.querySelector('input[name=mode][value=change]').checked = true;
+  $('#mode-row').hidden = !(phase === 'built' || directChange);
   const text = {
     idle: 'Ready',
     running: 'Agents are working…',
@@ -152,7 +155,7 @@ function setPhase(phase, hint = '') {
     plan: 'Plan ready. Approve it to start the build.',
     built: 'Module built. Describe a change, or start a new run.',
     criterion: 'A threshold needs your decision.',
-    failed: 'Run failed. Start a new run.',
+    failed: state.canRetry ? 'Run failed. Retry the step, or start a new run.' : 'Run failed. Start a new run.',
   };
   $('#status').textContent = text[phase];
   $('#hint').hidden = !hint;
@@ -161,7 +164,8 @@ function setPhase(phase, hint = '') {
   updateRail();
   $('#module-busy').hidden = !(phase === 'running' && state.project?.versions);
   syncEditor();
-  $('#prompt').placeholder = phase === 'waiting' ? 'Type your answer…' : phase === 'built' ? 'Describe a change (layout, labels, colours…) or a new feature' : '';
+  $('#prompt').placeholder = phase === 'waiting' ? 'Type your answer…' : phase === 'built' || directChange ? 'Describe a change (layout, labels, colours…) or a new feature' : '';
+  if (directChange) $('#status').textContent = 'Describe a change, or plan a new feature.';
   if (phase === 'waiting') $('#prompt').focus();
 }
 
@@ -226,14 +230,14 @@ async function doEnsurePreview(restart) {
     }
     if (projectId !== state.projectId) return;
     if (info.state === 'running') {
-      $('#preview-state').textContent = 'running';
+      $('#preview-state').textContent = info.mode === 'page' ? 'running · page + Bokeh' : 'running';
       previewNote('');
       if ($('#module-frame').getAttribute('src') !== info.url || restart) $('#module-frame').src = info.url;
     } else {
       $('#module-frame').removeAttribute('src');
-      $('#preview-state').textContent = info.state === 'no_entry' ? 'no main.py' : 'not running';
+      $('#preview-state').textContent = info.state === 'no_entry' ? 'no entry file' : 'not running';
       previewNote(info.state === 'no_entry'
-        ? 'This module has no main.py, so it cannot be previewed yet. Ask the Builder to add a Bokeh entry file.'
+        ? 'This module has no Bokeh entry file yet (a script that calls curdoc()), so it cannot be previewed.'
         : `The module did not start: ${info.message}\n\n${info.log || ''}`);
     }
   } catch (error) {
@@ -241,7 +245,8 @@ async function doEnsurePreview(restart) {
   }
 }
 
-const editor = { runId: null, path: null, original: '', commit: null };
+const editor = { runId: null, path: null, original: '', edit: null, changes: {} };
+const CHANGE_MARK = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R' };
 
 function setStatus(text, tone = '') {
   const node = $('#editor-status');
@@ -256,25 +261,53 @@ function editorLocked() {
 function syncEditor() {
   const open = !!editor.path;
   const dirty = open && $('#file-editor').value !== editor.original;
-  $('#file-editor').disabled = !open || editorLocked();
-  $('#editor-save').disabled = !dirty || editorLocked();
-  if (editorLocked() && open) setStatus('Agents are working; editing unlocks when they finish.', 'warn');
+  const readOnly = !editor.runId;
+  $('#file-editor').disabled = !open || editorLocked() || readOnly;
+  $('#editor-save').disabled = !dirty || editorLocked() || readOnly;
+  $('#editor-diff').hidden = !open || !editor.changes[editor.path];
+  if (open && readOnly) setStatus('Read only until the first run: describe a change in the chat to start one.', '');
+  else if (editorLocked() && open) setStatus('Agents are working; editing unlocks when they finish.', 'warn');
   else if (dirty) setStatus('Unsaved changes', 'warn');
 }
 
-async function openFile(runId, path, button) {
+function showDiff(on) {
+  $('#editor-diff').setAttribute('aria-pressed', String(on));
+  $('#diff-view').hidden = !on;
+  $('#file-editor').hidden = on;
+}
+
+async function toggleDiff() {
+  const on = $('#editor-diff').getAttribute('aria-pressed') !== 'true';
+  if (on) {
+    const response = await fetch(`/api/v1/projects/${state.projectId}/diff?path=${encodeURIComponent(editor.path)}`);
+    const text = response.ok ? await response.text() : 'Could not read the diff.';
+    const view = $('#diff-view');
+    view.replaceChildren(...(text || 'No changes since the last commit.').split('\n').map((line) => {
+      const row = document.createElement('span');
+      row.textContent = `${line}\n`;
+      if (line.startsWith('+') && !line.startsWith('+++')) row.className = 'add';
+      else if (line.startsWith('-') && !line.startsWith('---')) row.className = 'del';
+      else if (line.startsWith('@@')) row.className = 'hunk';
+      return row;
+    }));
+  }
+  showDiff(on);
+}
+
+async function openFile(path, button) {
   if (editor.path && $('#file-editor').value !== editor.original && !confirm('Discard your unsaved changes?')) return;
   $('#file-list').querySelectorAll('button').forEach((b) => b.removeAttribute('aria-current'));
   button?.setAttribute('aria-current', 'true');
   try {
-    const response = await fetch(`/api/v1/runs/${runId}/files/${path}`);
+    const response = await fetch(`/api/v1/projects/${state.projectId}/files/${path}`);
     if (!response.ok) throw new Error('Could not read this file.');
     const text = await response.text();
-    Object.assign(editor, { runId, path, original: text, commit: null });
+    Object.assign(editor, { path, original: text, edit: null });
     $('#file-editor').value = text;
     $('#editor-path').textContent = path;
     $('#editor-revert').hidden = true;
     $('#check-output').hidden = true;
+    showDiff(false);
     setStatus('');
     syncEditor();
   } catch (error) {
@@ -283,20 +316,21 @@ async function openFile(runId, path, button) {
 }
 
 async function saveFile() {
-  if (!editor.path) return;
+  if (!editor.path || !editor.runId) return;
   const content = $('#file-editor').value;
   $('#editor-save').disabled = true;
   setStatus('Saving and running the checks…');
   try {
     const result = await api(`/api/v1/runs/${editor.runId}/files/${editor.path}`, { method: 'PUT', body: JSON.stringify({ content }) });
-    Object.assign(editor, { original: content, commit: result.commit });
+    Object.assign(editor, { original: content, edit: result.edit });
     const ok = result.checks.passed;
     setStatus(ok ? `Saved · checks passed (${(result.checks.duration_ms / 1000).toFixed(1)}s)` : 'Saved · checks FAILED', ok ? 'ok' : 'warn');
     $('#check-output').hidden = ok;
     $('#check-output').textContent = ok ? '' : result.checks.output;
-    $('#editor-revert').hidden = !result.commit;
+    $('#editor-revert').hidden = !result.edit;
     addTimeline(`You edited ${editor.path}`, ok ? 'green' : 'amber', ok ? 'Checks passed.' : 'Checks failed; the file was kept.');
     ensurePreview(true);
+    refreshChanges();
   } catch (error) {
     setStatus(error.message, 'warn');
   }
@@ -304,51 +338,84 @@ async function saveFile() {
 }
 
 async function revertEdit() {
-  const { runId, path, commit } = editor;
+  const { runId, path, edit } = editor;
   try {
-    await api(`/api/v1/runs/${runId}/revert-edit`, { method: 'POST', body: JSON.stringify({ commit }) });
+    await api(`/api/v1/runs/${runId}/revert-edit`, { method: 'POST', body: JSON.stringify({ edit }) });
     addTimeline(`You reverted your edit of ${path}`, 'blue');
     ensurePreview(true);
     editor.path = null; // reload without the unsaved-changes prompt
-    await openFile(runId, path, [...$('#file-list').querySelectorAll('button')].find((b) => b.textContent === path));
+    await openFile(path, [...$('#file-list').querySelectorAll('button')].find((b) => b.dataset.path === path));
     setStatus('Edit reverted', 'ok');
+    refreshChanges();
   } catch (error) {
     setStatus(error.message, 'warn');
+  }
+}
+
+async function refreshChanges() {
+  if (!state.projectId) return;
+  try {
+    const info = await api(`/api/v1/projects/${state.projectId}/changes`);
+    editor.changes = Object.fromEntries(info.changes.map((c) => [c.path, c.status]));
+    const count = info.changes.length;
+    if (info.repo) {
+      $('#git-summary').textContent = `${info.branch ? `${info.branch} · ` : ''}${count ? plural(count, 'uncommitted change') : 'no uncommitted changes'}`;
+    } else {
+      $('#git-summary').textContent = info.since ? `${count ? plural(count, 'file') : 'No files'} changed since the ${info.since}` : '';
+    }
+    $('#file-list').querySelectorAll('button').forEach((button) => {
+      const status = editor.changes[button.dataset.path];
+      button.querySelector('.mark').textContent = status ? CHANGE_MARK[status] || '•' : '';
+      button.classList.toggle('changed', !!status);
+      button.setAttribute('aria-label', status ? `${button.dataset.path}, ${status} since the ${info.since || 'last commit'}` : button.dataset.path);
+    });
+    syncEditor();
+  } catch (error) {
+    $('#git-summary').textContent = '';
   }
 }
 
 async function loadFiles() {
-  const runId = state.runId || state.project?.runs?.[0]?.id;
+  const runId = state.runId || state.project?.runs?.[0]?.id || null;
   const list = $('#file-list');
   list.replaceChildren();
-  Object.assign(editor, { runId, path: null, original: '', commit: null });
+  Object.assign(editor, { runId, path: null, original: '', edit: null, changes: {} });
   $('#file-editor').value = '';
   $('#editor-path').textContent = 'Select a file';
   $('#editor-revert').hidden = true;
   $('#check-output').hidden = true;
+  $('#git-summary').textContent = '';
+  showDiff(false);
   setStatus('');
   syncEditor();
-  if (!runId || !(state.project?.versions || state.project?.files)) {
+  if (!state.projectId || !state.project?.files) {
     setStatus('No files yet.');
     return;
   }
   try {
-    const { items } = await api(`/api/v1/runs/${runId}/files`);
+    const { items } = await api(`/api/v1/projects/${state.projectId}/files`);
     items.forEach((file) => {
       const row = document.createElement('li');
       const button = document.createElement('button');
       button.type = 'button';
-      button.textContent = file.path;
-      button.addEventListener('click', () => openFile(runId, file.path, button));
+      button.dataset.path = file.path;
+      const name = document.createElement('span');
+      name.textContent = file.path;
+      const mark = document.createElement('span');
+      mark.className = 'mark';
+      mark.setAttribute('aria-hidden', 'true');
+      button.append(name, mark);
+      button.addEventListener('click', () => openFile(file.path, button));
       row.append(button);
       list.append(row);
     });
+    refreshChanges();
   } catch (error) {
     setStatus(error.message, 'warn');
   }
 }
 
-const AGENT_LABEL = { project_manager: 'Project Manager', researcher: 'Researcher', builder: 'Module Builder', tester: 'Tester' };
+const AGENT_LABEL = { project_manager: 'Project Manager', researcher: 'Researcher', designer: 'Designer', builder: 'Module Builder', tester: 'Tester' };
 const money = (value) => `$${(value || 0).toFixed(4)}`;
 const words = (text) => text.split('_').join(' ');
 const modelName = (id) => (/^claude-[a-z]+(-\d+)+$/.test(id) ? id.replace(/^claude-/, '').replace(/^(\w)/, (c) => c.toUpperCase()).replace(/-(\d+)-(\d+)$/, ' $1.$2') : id);
@@ -480,6 +547,11 @@ function handle(event) {
     case 'plan.ready':
       addTimeline('Project plan ready for approval', 'green', 'Nothing has been built or run.');
       break;
+    case 'workflow.retried':
+      state.canRetry = false;
+      setPhase('running');
+      addTimeline(`${NAMES[data.agent_id] || data.agent_id} step retried`, 'blue', 'Artifacts accepted before it are kept.');
+      break;
     case 'build.retried':
       state.canRetry = false;
       setPhase('running');
@@ -491,7 +563,17 @@ function handle(event) {
       addTimeline('You approved the plan', 'blue', 'The Builder starts writing the module.');
       break;
     case 'build.files_written':
-      addTimeline(`${data.label}: ${data.files.length} file(s) written`, 'blue', `${data.files.join(', ')}${data.commit ? ` · snapshot ${data.commit}` : ''}`);
+      addTimeline(`${data.label}: ${data.files.length} file(s) written`, 'blue',
+        `${data.files.join(', ')}${data.scaffolded?.length ? ` · platform added ${data.scaffolded.join(', ')}` : ''}`);
+      break;
+    case 'build.files_read':
+      addTimeline(`Builder read ${data.paths.length} file(s)`, 'blue', `${data.paths.join(', ')}${data.reason ? ` · ${data.reason}` : ''}`);
+      break;
+    case 'module.uncommitted':
+      addTimeline(`${plural(data.count, 'uncommitted change')} in the module folder`, 'amber', data.paths.join(', '));
+      break;
+    case 'module.restored':
+      addTimeline(`Undone: ${plural(data.files.length, 'file')} put back`, 'amber', data.files.join(', '));
       break;
     case 'build.checks':
       addTimeline(data.passed ? 'Automated tests passed' : `Automated tests failed${data.round ? ` (after repair ${data.round})` : ''}`,
@@ -512,6 +594,7 @@ function handle(event) {
       addTimeline('Build failed its tests', 'red', data.reason);
       break;
     case 'revision.requested':
+      state.built = true; // a change run on an uploaded module has a module from the start
       setPhase('running');
       addTimeline(`Change request ${data.number}`, 'blue', data.request);
       break;
@@ -572,10 +655,13 @@ function handle(event) {
       setNode(hub, 'done');
       break;
     case 'agent.failed':
-      state.canRetry = data.agent_id === 'builder' && !!state.approved && !state.built;
+      // The server decides whether a retry is possible; the console offers it for a failed build or planning step.
+      state.canRetry = !state.built;
+      state.retryHint = state.approved ? 'The plan is approved and kept. Retry the build without planning again.'
+        : `Retry runs the ${NAMES[data.agent_id] || 'failed'} step again and keeps the work accepted before it.`;
       // A module already exists: a failed change must not lock the chat, the developer can try again.
       if (state.built) setPhase('built', `The last change could not run: ${data.error}`);
-      else setPhase('failed', state.canRetry ? 'The plan is approved and kept. Retry the build without planning again.' : '');
+      else setPhase('failed', state.retryHint);
       setNode(data.agent_id, 'failed');
       setEdge(data.agent_id, '');
       addTimeline(`${NAMES[data.agent_id] || data.agent_id} failed`, 'red', data.error);
@@ -599,7 +685,10 @@ function openStream(after) {
 /* ---------- actions ---------- */
 function emptyState() {
   const node = $('#empty-template').content.cloneNode(true);
-  if (state.project?.versions > 0) {
+  if (state.project?.has_module && !state.project?.versions) {
+    node.querySelector('h2').textContent = `Change ${state.project.name}`;
+    node.querySelector('p').textContent = 'Change this module: the Builder edits the files directly and the tests run. New feature: the agents research and plan it first. Edits happen in the platform\'s copy; download the .zip to take them home.';
+  } else if (state.project?.versions > 0) {
     node.querySelector('h2').textContent = 'Describe a feature to add';
     node.querySelector('p').textContent = 'The agents research and plan the feature first, exactly like the first build, using the module that already exists in this project.';
   } else if (state.project) {
@@ -757,6 +846,15 @@ function libraryCard(project) {
     facts.append(term, detail);
   }
   body.append(status, heading, description, facts);
+  if (project.files) {
+    const download = document.createElement('a');
+    download.className = 'card-download';
+    download.href = `/api/v1/projects/${project.id}/download`;
+    download.setAttribute('download', `${project.download_name || 'module'}.zip`);
+    download.textContent = 'Download .zip';
+    download.setAttribute('aria-label', `Download ${project.name} as a .zip`);
+    body.append(download);
+  }
   card.append(moduleCover(project), body);
   return card;
 }
@@ -815,6 +913,7 @@ async function showHome() {
   $('#home').hidden = false;
   $('#console').hidden = true;
   $('#new-run').hidden = true;
+  $('#download-module').hidden = true;
   $('#new-project').hidden = false;
   $('#crumb').textContent = 'Lab';
   history.replaceState(null, '', location.pathname);
@@ -829,11 +928,88 @@ function enterConsole(project) {
   $('#home').hidden = true;
   $('#console').hidden = false;
   $('#crumb').textContent = project ? project.name : 'Developer console';
+  syncDownload(project);
   $('#project-name-label').textContent = project ? project.name : 'Conversation';
   $('#new-run').hidden = false;
   $('#new-project').hidden = true;
-  $('#new-run').textContent = project?.versions ? 'New feature' : 'New run';
+  $('#new-run').textContent = project?.versions || project?.has_module ? 'New feature' : 'New run';
   resetConsole();
+}
+
+const SKIP_UPLOAD = new Set(['__pycache__', 'venv', 'env', 'node_modules', 'dist', 'build']);
+const upload = { files: [], zip: null };
+
+function projectMode() {
+  return document.querySelector('input[name="project-mode"]:checked').value;
+}
+
+function syncProjectForm() {
+  const uploading = projectMode() === 'upload';
+  $('#upload-field').hidden = !uploading;
+  $('#project-name').required = !uploading;
+  $('#project-name-note').textContent = uploading ? 'Optional: the folder or .zip name is used when empty.' : 'Also the folder name in the download.';
+  $('#project-submit').textContent = uploading ? 'Upload' : 'Create';
+}
+
+function keepForUpload(file) {
+  // A folder pick includes .git, environments and caches; never send them.
+  const parts = (file.webkitRelativePath || file.name).split('/');
+  return !parts.some((part) => part.startsWith('.') || SKIP_UPLOAD.has(part));
+}
+
+function chooseUpload(files, zip) {
+  Object.assign(upload, { files, zip });
+  const megabytes = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
+  if (zip) {
+    $('#upload-summary').textContent = `${zip.name} · ${megabytes(zip.size)}`;
+  } else if (files.length) {
+    const top = files[0].webkitRelativePath.split('/')[0];
+    $('#upload-summary').textContent = `${top}/ · ${plural(files.length, 'file')} · ${megabytes(files.reduce((n, f) => n + f.size, 0))}`;
+  } else {
+    $('#upload-summary').textContent = 'Nothing chosen yet.';
+  }
+}
+
+async function submitProject(event) {
+  event.preventDefault();
+  $('#project-error').textContent = '';
+  const name = $('#project-name').value.trim();
+  try {
+    let project;
+    if (projectMode() === 'upload') {
+      if (!upload.zip && !upload.files.length) throw new Error('Choose a module folder or a .zip first.');
+      const form = new FormData();
+      form.append('name', name);
+      if (upload.zip) form.append('files', upload.zip, upload.zip.name);
+      else upload.files.forEach((file) => form.append('files', file, file.webkitRelativePath));
+      $('#project-submit').disabled = true;
+      $('#project-submit').textContent = 'Uploading…';
+      const response = await fetch('/api/v1/projects/upload', { method: 'POST', body: form });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error?.message || (response.status === 413 ? 'The upload is larger than 50 MB.' : 'Upload failed.'));
+      project = body;
+    } else {
+      project = await api('/api/v1/projects', { method: 'POST', body: JSON.stringify({ name }) });
+    }
+    $('#project-form').hidden = true;
+    $('#project-name').value = '';
+    chooseUpload([], null);
+    openProject(project.id);
+  } catch (error) {
+    $('#project-error').textContent = error.message;
+  } finally {
+    $('#project-submit').disabled = false;
+    syncProjectForm();
+  }
+}
+
+function syncDownload(project) {
+  const link = $('#download-module');
+  link.hidden = !project?.files;
+  if (project?.files) {
+    link.href = `/api/v1/projects/${project.id}/download`;
+    link.setAttribute('download', `${project.download_name || 'module'}.zip`);
+  }
 }
 
 async function openProject(id, runId) {
@@ -853,7 +1029,7 @@ function populateRuns() {
   const runs = state.project?.runs ?? [];
   select.hidden = runs.length < 2 && !(runs.length === 1 && !state.runId);
   select.replaceChildren(...(state.runId ? [] : [new Option('New run…', '')]),
-    ...runs.map((r) => new Option(`${r.kind === 'feature' ? 'Feature' : 'Module'}: ${r.goal.slice(0, 40)}`, r.id)));
+    ...runs.map((r) => new Option(`${{ feature: 'Feature', change: 'Change' }[r.kind] || 'Module'}: ${r.goal.slice(0, 40)}`, r.id)));
   select.value = state.runId || '';
 }
 
@@ -864,7 +1040,8 @@ function scheduleRefresh(reloadModule = false) {
   refreshTimer = setTimeout(async () => {
     try {
       state.project = await api(`/api/v1/projects/${state.projectId}`);
-      $('#new-run').textContent = state.project.versions ? 'New feature' : 'New run';
+      $('#new-run').textContent = state.project.versions || state.project.has_module ? 'New feature' : 'New run';
+      syncDownload(state.project);
       populateRuns();
       if (reloadModule && (state.project.versions || state.project.files)) {
         $('#module-busy').hidden = true;
@@ -884,7 +1061,8 @@ async function send(event) {
   setPhase('running');
   try {
     if (!state.runId) {
-      const run = await api('/api/v1/runs', { method: 'POST', body: JSON.stringify({ goal: content, project_id: state.projectId }) });
+      const mode = !$('#mode-row').hidden ? document.querySelector('input[name=mode]:checked').value : null;
+      const run = await api('/api/v1/runs', { method: 'POST', body: JSON.stringify({ goal: content, project_id: state.projectId, mode }) });
       state.runId = run.id;
       syncUrl();
       scheduleRefresh();
@@ -939,19 +1117,15 @@ async function init() {
     if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); document.execCommand('insertText', false, '    '); }
   });
   $('#home-link').addEventListener('click', showHome);
-  $('#new-project').addEventListener('click', () => { $('#project-form').hidden = false; $('#project-error').textContent = ''; $('#project-name').focus(); });
+  $('#new-project').addEventListener('click', () => { $('#project-form').hidden = false; $('#project-error').textContent = ''; syncProjectForm(); $('#project-name').focus(); });
+  $('#editor-diff').addEventListener('click', toggleDiff);
   $('#project-cancel').addEventListener('click', () => { $('#project-form').hidden = true; });
-  $('#project-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      const project = await api('/api/v1/projects', { method: 'POST', body: JSON.stringify({ name: $('#project-name').value }) });
-      $('#project-form').hidden = true;
-      $('#project-name').value = '';
-      openProject(project.id);
-    } catch (error) {
-      $('#project-error').textContent = error.message;
-    }
-  });
+  $('#project-form').addEventListener('submit', submitProject);
+  document.querySelectorAll('input[name="project-mode"]').forEach((radio) => radio.addEventListener('change', syncProjectForm));
+  $('#pick-folder').addEventListener('click', () => $('#upload-folder').click());
+  $('#pick-zip').addEventListener('click', () => $('#upload-zip').click());
+  $('#upload-folder').addEventListener('change', (e) => { chooseUpload([...e.target.files].filter(keepForUpload), null); e.target.value = ''; });
+  $('#upload-zip').addEventListener('change', (e) => { if (e.target.files[0]) chooseUpload([], e.target.files[0]); e.target.value = ''; });
   $('#run-select').addEventListener('change', (e) => (e.target.value ? openProject(state.projectId, e.target.value) : resetConsole()));
   [['accept', '#criterion-accept'], ['keep', '#criterion-keep'], ['stop', '#criterion-stop']].forEach(([decision, id]) => {
     $(id).addEventListener('click', async () => {
@@ -974,8 +1148,8 @@ async function init() {
       openStream(state.cursor);
     } catch (error) {
       showError(error.message);
-      state.canRetry = true;
-      setPhase('failed', 'The plan is approved and kept. Retry the build without planning again.');
+      state.canRetry = false;
+      setPhase('failed', '');
     }
   });
   $('#approve').addEventListener('click', async () => {

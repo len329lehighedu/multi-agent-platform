@@ -16,7 +16,7 @@ Module Foundry (UI brand: STEM VISUALIZATION) is an API-first multi-agent platfo
 
 ## Positioning
 
-Every feature goes through a visible plan loop (research, design, tests, plan, human approval) before any code is written. Builds are verified by real test output, failures trigger bounded repair, failed changes roll back, and all decisions, questions and QA evidence are kept as structured run events. Generated modules are Bokeh-only. This is a controlled, auditable build process for teaching modules, not a general-purpose code generator.
+Every feature goes through a visible plan loop (research, design, tests, plan, human approval) before any code is written. Builds are verified by real test output, failures trigger bounded repair, failed changes roll back, and all decisions, questions and QA evidence are kept as structured run events. Generated modules follow the SINDy layout: a Bokeh app embedded in a Flask page whose HTML sections teach around it. This is a controlled, auditable build process for teaching modules, not a general-purpose code generator.
 
 ## Operating Context
 
@@ -28,7 +28,7 @@ Every feature goes through a visible plan loop (research, design, tests, plan, h
 ## Capabilities and Constraints
 
 - Local-only for now; no auth. Backend is Python with JSON stores; the frontend is vanilla HTML/CSS/JS in `apps/web` with no build step.
-- Modules are Bokeh only: no Flask shell, no HTML description pages (descriptions are in-app Bokeh text).
+- Modules follow the SINDy layout: a Bokeh app (`<Module>.py`, `engine/`, `tabs/`) embedded by `flask_app.py` in `templates/index.html`, with HTML section fragments (storyline, method, guides, questions). One folder per module, downloaded as a .zip that runs with `python3 flask_app.py`.
 - Terms: project, module, run (kind "module" or "feature"), plan, build, revision, QA report, stage, agent.
 - Undecided: live module preview embedding, multi-developer branches and merges, cost display, who approves releases.
 

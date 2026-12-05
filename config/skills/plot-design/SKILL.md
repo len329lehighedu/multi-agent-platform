@@ -1,0 +1,16 @@
+---
+name: plot-design
+description: Each tab of the Bokeh app: controls, one main plot, diagnostics, tables and their reading order (after the SINDy module).
+owner: designer
+---
+# Plot design
+
+**Tab layout** (sizes come from the design kit): a 320 px control column on the left (selects and sliders, then the action button, then a status line), the tab's one main plot on the right (stretch width, about 500 px high), then up to three diagnostic plots in one row (about 280 px, no toolbar), then a run-history table when runs can be compared. At most 5 plots per tab. Each tab opens with a two-sentence intro: what to do, what to look for.
+
+**Every plot answers one question** (`question_answered`), has axis labels with units, and says its scale (`log` when values span orders of magnitude, such as a loss). Name the series it draws.
+
+**One meaning, one colour, in every tab:** `train` blue, `validation` orange, `truth` dark (exact or reference), `prediction` red; the design kit defines them. The selected series is drawn thick, the others thin. Legends sit top right and hide a series on click. Meaning never depends on colour alone: use line style or markers for truth against prediction.
+
+**Interaction.** Expensive work (training, fitting) runs on a button, never on a slider move; cheap views (a time cursor, a selection) update live. Later tabs refresh when opened, so lists of trained runs stay current. Hover shows the variable and value with units. A run-history table lets the learner restore any earlier run.
+
+**Controls.** One control per exposed hyperparameter, `hyperparameter` set to its exact name from the research brief; sliders for bounded numbers, selects for categories, text only for exact entry. A setting several tabs share (data, noise, seed) is one control in one tab, read by the others.

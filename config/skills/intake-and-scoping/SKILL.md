@@ -7,7 +7,7 @@ owner: project_manager
 
 Produce a `task_spec` that the Researcher, Builder and Tester can work from without reading the chat.
 
-**Stack is fixed:** Bokeh only (plots, inputs and short in-app descriptions). HTML description pages and Flask are disabled for now. Default capabilities are `train`, `test`, `predict`. Do not reopen the stack.
+**Stack is fixed:** a Bokeh app embedded in a Flask page whose sections (storyline, about, questions) teach around it. Default capabilities are `train`, `test`, `predict`. Do not reopen the stack.
 
 **Objectives** are observable ("explain why a fitted equation does or does not generalize"), not "understand X". One to three objectives.
 

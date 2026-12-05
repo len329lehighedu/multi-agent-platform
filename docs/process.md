@@ -10,7 +10,8 @@ gate that the build phase will require.
 | --- | --- | --- |
 | Project Manager | Scoping, routing, the final plan | `task_spec`, then `project_plan` |
 | Researcher | Model, inputs, hyperparameters, algorithm, packages, scientific oracle | `research_brief` |
-| Builder | File structure, train/test/predict separation, performance, plots, controls | `design_spec` |
+| Designer | What the learner sees: page sections (outline), each tab's controls, plots and reading order | `ui_spec` |
+| Builder | File structure, engine API, train/test/predict separation, performance; then the code | `design_spec` |
 | Tester | Test cases, edge cases, oracle checks (later: the QA report) | `test_plan` (later `qa_report`) |
 
 Specialists never talk to each other. The Project Manager (orchestrator) passes
@@ -22,6 +23,7 @@ each one only the artifacts it needs, never the chat history.
 user request
   → PM: task_spec      (at most one question to the user)
   → Researcher: research_brief
+  → Designer: ui_spec
   → Builder: design_spec
   → Tester: test_plan
   → PM: project_plan   (the consolidated plan for the user)
@@ -33,9 +35,12 @@ Every artifact must pass two deterministic checks before the next step begins:
 1. **Schema** (`config/schemas/*.json`): required fields, types, enums.
 2. **Consistency** (`src/module_platform/artifacts.py`): every acceptance criterion
    is mapped by the design, covered by a test case and listed in the plan's success
-   definition; every UI-exposed hyperparameter has a control; tabs have their own
-   files; at most 5 plots per tab; an edge case and an oracle check exist; the plan
-   names the Researcher's algorithm exactly.
+   definition; every UI-exposed hyperparameter has a control in the ui_spec; every
+   ui_spec tab and section has its file in the design; one main plot and at most 5
+   plots per tab; a new module's sections start with `storyline` and end with
+   `questions`; an edge case and an oracle check exist; the plan names the
+   Researcher's algorithm exactly. Names are compared loosely (case, spacing, a
+   trailing "(note)"); a rejection says what to add and what is there now.
 
 A failure triggers one targeted repair request that lists exactly what failed. A
 second failure fails the run. All of it is recorded as events.
@@ -69,29 +74,75 @@ Nothing is built until the user approves the plan.
    with the same repair budget. If they cannot pass, the module is restored from a backup and
    `revision.failed` is recorded, so a bad edit never leaves a broken module.
 
-Not yet: browser and screenshot checks, running the Flask/Bokeh app, plan feedback before approval,
-undo of an applied revision, and a cheaper triage step that selects files for large modules.
+Not yet: browser and screenshot checks, plan feedback before approval, and undo of an applied revision.
 
-## Bokeh-only modules (HTML disabled for now)
+## Module folders and the page layout
 
-Generated modules are Bokeh apps only. HTML description pages, the Flask shell that served them and
-`templates/` are disabled: the Builder's design cannot use the `flask` or `template` roles, code
-rejects designs that list `flask_app.py`, `templates/` or any `.html` file, and a file set cannot
-write `.html` files. Descriptions live inside each tab as a short Bokeh `Div`. Re-enable by adding the
-roles back to `config/schemas/design_spec.json`, `.html` to `ALLOWED_SUFFIXES` in `artifacts.py`,
-and restoring the removed lines in the Builder skills.
+Each module is one folder that runs alone, in the SINDy layout (`src/module_platform/layout.py`):
+
+```
+<Module>/
+  <Module>.py            Bokeh app: build_app() per session; curdoc().add_root(build_app())
+  flask_app.py           page that embeds the app with server_document(BOKEH_URL)  (platform)
+  templates/index.html   the learner's page; templates/fragment/<name>.html are its sections
+  static/  engine/  tabs/  data/  tests/  requirements.txt  README.md
+  command.txt            how to run it: python3 flask_app.py                        (platform)
+```
+
+- Two ways in: **Create new module** (a name; the agents plan and build it) or **Upload existing
+  module** (a folder or a .zip, copied into the platform). Either way the module lives under the data
+  root in a folder named after the project, and **Download .zip** (console header, library card) gives
+  it back as `<Name>/`. Agents never touch the developer's original files: to take changes home, unzip
+  over the original and review them with `git diff`.
+- An uploaded module takes direct changes: with "Change this module" the Builder edits the files and the
+  tests run, with no plan (a `change` run). "New feature" plans first, like a build.
+- The page sections are the teaching around the app, chosen by the Designer: `storyline` first (the
+  question and the steps), the method with its equations, a guide per tab when needed, and
+  `questions` last (check your understanding). A new design must include `templates/index.html`, a
+  file per section and exactly one entry script.
+- **Design kit** (`src/module_platform/design_kit.py`, distilled from SINDy): `templates/base.html`
+  (header, section navigation, the light-blue section band, the app below, MathJax typeset after each
+  section loads), `static/css/module.css` (the `sv-*` components: hero, numbered steps, cards,
+  equation, figure, callout, table, questions) and `module_theme.py` (Bokeh theme, layout sizes and one
+  colour per meaning: train, validation, truth, prediction). A new module's `index.html` must extend
+  `base.html` and its sections may not carry `<style>` or `<script>`; the platform writes a kit file only
+  when the module refers to it and never replaces one, so an uploaded module keeps its own design.
+- `flask_app.py`, `command.txt` and the design kit are boilerplate: the platform writes them when a module with a page
+  lacks them (no tokens, never wrong) and never overwrites existing ones. Run directly, the platform's
+  `flask_app.py` also starts the Bokeh server on a free port, opens the browser, and stops the server on
+  Ctrl+C, a kill or a closed terminal: one command starts the module.
+- The module runs with its own interpreter: a `.venv` in the folder or its parent, else the platform's,
+  unless only `python3` on PATH can import the module's requirements (as for SINDy with `pysindy`). The
+  agents are told that interpreter's packages.
+- The Files tab marks files changed since the upload or the first build and shows their diff.
+- Rollback: before a feature or change writes a file, the platform copies its original into the run's
+  records (copy on first write). A failed feature or change puts back exactly those files and removes
+  files it created; nothing else is touched.
+- **Visual review after a build** (`src/module_platform/visual.py`): once the checks pass, a headless
+  browser (Playwright with the installed Google Chrome) opens the preview and captures the page and each
+  ui_spec tab. Code records what it can tell alone (the app did not render, a tab is missing, console
+  errors); the Designer reviews the screenshots against the ui_spec; the Builder fixes what was found in
+  one round, the checks run again, and a fix that breaks them is undone. Events: `visual.captured`,
+  `visual.reviewed` (`verdict`, `issues`), `visual.fixed`, or `visual.skipped` with the reason. It costs
+  about a cent (Haiku with images), is skipped for replay runs, and can be turned off with
+  `MODULE_FOUNDRY_VISUAL=off`. Screenshots stay in the run's `artifacts/screens/`.
+- Large modules: above about 40,000 characters of source, the Builder first chooses files from a map
+  (each file with its size, docstring and definitions) and reads only those (`build.files_read`).
+- Through the API a project can instead point at a developer's own folder (see api-contract.md); the
+  platform then reads git status and diffs only and never commits.
 
 ## Projects and features
 
-A project is a named container for one module. Its runs share one module workspace
-(`<data>/workspaces/projects/<project_id>/module`); each run keeps its own artifacts and chat.
+A project is a named container for one module. Its runs share the module folder; each run keeps its
+own artifacts and chat under the data root.
 
-- The first run in a project builds the module (`kind: module`).
+- The first run in a project builds the module (`kind: module`); when the folder already holds a
+  module, the first run is a feature.
 - Every later feature is a new run (`kind: feature`) and goes through the same loop as the first
   build: scope, research, design, tests, plan, user approval, build, verify. Planning agents are told
-  the module already exists, receive its file list and the goals of earlier builds, and design only
+  the module already exists, receive its file map and the goals of earlier builds, and design only
   the addition. Code skips the "engine/ must exist" rule for features but still requires tests.
-- The Builder receives the existing files (all of them, or only the touched, engine and test files
+- The Builder receives the existing files (all of them, or the ones it chooses from the file map
   when the module is large), and the whole test suite runs, so a feature cannot silently break
   earlier work. If it cannot pass after repairs, the module is restored and the run ends with
   `build.failed` (`rolled_back: true`).
@@ -130,11 +181,13 @@ before adding a rule to a skill: skill text is sent with every call, so only rec
 
 ## Generated module contract
 
-- Modules run in the platform interpreter and may import only its installed science packages
-  (`src/module_platform/environment.py`); the list is given to the Researcher and Builder.
-- The entry file is `main.py`, a Bokeh directory app; the platform previews it with `bokeh serve`.
-- Tests use `unittest`. After they pass, the platform loads `main.py` as a Bokeh app; a callback
-  with the wrong signature or a removed Bokeh class fails the build and goes to the repair loop.
+- Modules import only the packages installed in their interpreter (see Module folders); the list is
+  given to the Researcher and Builder (`src/module_platform/environment.py`).
+- The entry is `<Module>.py`, a Bokeh script, embedded in the Flask page; earlier modules with a
+  `main.py` directory app still preview as Bokeh-only.
+- Tests use `unittest`. After they pass, the platform loads the entry as a Bokeh app and renders every
+  page; a callback with the wrong signature, a removed Bokeh class, a template error or a page that
+  does not embed the app fails the build and goes to the repair loop.
 - The Builder must not loosen a test to make it pass. Tests are named after the criterion they check
   (`test_ac1_...`); when only such assertions fail after a repair, the user is asked once whether to
   accept a measured, reachable threshold, keep it, or stop (see api-contract.md, Criterion questions).

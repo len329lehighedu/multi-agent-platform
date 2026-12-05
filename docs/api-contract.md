@@ -46,13 +46,54 @@ A finished or already-working run returns 400. The workflow ends with a project 
 
 ## Projects
 
-`POST /projects` `{"name": "..."}` creates a project (names are unique, case-insensitive, at most 80
-characters). `GET /projects` lists projects with `run_count`, `versions` (completed builds), `files`
-and their `runs`; `GET /projects/{id}` returns one. `POST /runs` accepts `project_id` (and an optional `provider`; the console no longer shows a provider picker, so the server default from `MODULE_FOUNDRY_PROVIDER` applies): the run is a
-`module` run when the project has no module yet, otherwise a `feature` run on the existing module.
-Runs without `project_id` keep their own private workspace. `DELETE /projects/{id}` permanently deletes the project, its module files and all its runs
-(`{"deleted": true, "runs_removed": n}`); it returns 400 while any of its runs is working. Unknown
-projects return 404 `project_not_found`.
+`POST /projects` `{"name": "..."}` creates a project for a new module (names are unique,
+case-insensitive, at most 80 characters). Its module lives under the data root in a folder named after
+the project (`Gas Laws` -> `Gas_Laws/`), which is also the folder name in the download.
+
+`POST /projects/upload` (multipart form) creates a project from an existing module: `files` is either
+many files whose names are relative paths (a browser folder pick, `SINDy/engine/x.py`) or one `.zip`;
+`name` is optional (the top folder or zip name is used). Paths are checked (no absolute paths or `..`);
+hidden folders (`.git`), environments, caches, `logs/` and `__MACOSX` are skipped; at most 50 MB and
+3,000 files. The files are copied in: agents change the platform's copy, never the original.
+
+`GET /projects/{id}/download` returns the module as `<Name>.zip` with one top folder `<Name>/`, without
+hidden folders or caches. When the module has no `command.txt`, one is added to the zip (nothing is
+written into the module): `python3 flask_app.py` for modules whose page the platform wrote, two commands
+for a module with its own `flask_app.py`, `bokeh serve --show` for a Bokeh-only module.
+
+`GET /projects` lists projects with `run_count`, `versions` (completed builds), `files`, `has_module` and
+their `runs`; `GET /projects/{id}` returns one, with `module_dir`, `external`, `entry` (the Bokeh entry
+file), `has_page` (a Flask page with `templates/index.html`), `python` (the interpreter that runs it) and
+`download_name`.
+
+`POST /runs` accepts `project_id`, an optional `provider` (the console sends none, so the server default
+from `MODULE_FOUNDRY_PROVIDER` applies) and an optional `mode`. The run is a `module` run when the project
+has no module yet, otherwise a `feature` run that plans the addition first. With `"mode": "change"` on a
+project that has a module, the run is a `change` run: it starts in `review` and every chat message is a
+direct change request to the Builder (no planning), as after a build. Runs without `project_id` keep their
+own private workspace. `DELETE /projects/{id}` permanently deletes the project, its module copy and all
+its runs (`{"deleted": true, "runs_removed": n}`); it returns 400 while any of its runs is working.
+
+`GET /projects/{id}/files` and `GET /projects/{id}/files/{path}` read the module before any run exists.
+`GET /projects/{id}/changes` returns `{"since", "changes": [{"path", "status"}]}`: files changed
+(`modified`, `added`, `deleted`) since the upload or the first build (`since` is `"upload"` or
+`"first build"`). `GET /projects/{id}/diff?path=...` returns one file's unified diff against that baseline.
+Unknown projects return 404 `project_not_found`.
+
+Through the API only, `POST /projects` also accepts `module_path`, an absolute path to a developer's own
+folder outside the platform and its data root (new, or an existing module, opened in place);
+`POST /module-folder` `{"module_path"}` reports what that would do. For such a project `changes` and `diff`
+compare with the folder's last git commit instead (`repo`, `branch`), the platform never commits, a build
+approved while the folder has uncommitted work adds `module.uncommitted`, and deleting the project leaves
+the folder on disk.
+
+## Planning artifacts
+
+Planning runs Project Manager (`task_spec`), Researcher (`research_brief`), Designer (`ui_spec`: page
+sections with an outline, and per tab the controls, plots with axes, scale and series, and the update
+mode), Builder (`design_spec`: files, engine API, performance, criteria map), Tester (`test_plan`) and the
+Project Manager again (`project_plan`). Each is an `artifact.accepted` event; `GET /runs/{id}/artifacts`
+returns them by name.
 
 ## Approval, build and changes
 
@@ -63,32 +104,47 @@ After `build.completed` or `build.failed`, `POST /runs/{run_id}/chat` is a chang
 Builder (`revision.requested`). Before the plan is approved, chat returns 400.
 
 `GET /runs/{run_id}/files` lists the module files; `GET /runs/{run_id}/files/{path}` returns one as
-plain text. Events: `plan.approved`, `build.files_written`, `build.checks` (`passed`, `command`,
-`output`, `round`), `build.completed`, `build.failed`, `revision.requested`, `revision.completed`,
-`revision.failed`, `build.retried`. `build.checks` runs the module's unit tests and then loads
-`main.py` as a Bokeh app, so API misuse that unit tests cannot see fails the build.
+plain text. Events: `plan.approved`, `build.files_written` (`files`, `deleted`, `scaffolded`: boilerplate the
+platform added), `build.files_read` (the files the Builder chose to read in a large module),
+`build.checks` (`passed`, `command`, `output`, `round`), `build.completed`, `build.failed`,
+`revision.requested`, `revision.completed`, `revision.failed`, `build.retried`, `module.uncommitted`
+(the folder had uncommitted changes when the build was approved; a warning, never a block) and
+`module.restored` (`files` put back after a failed feature or change). `build.checks` runs the module's
+unit tests with the module's interpreter, loads the entry file as a Bokeh app and renders every page of
+`flask_app.py` (`/` and each `/fragment/<name>`), so API misuse or a broken page fails the build.
 
-`POST /runs/{run_id}/retry` (no body, HTTP 202) runs the build again from the approved plan when it
-stopped while the Builder was writing (a provider error such as an output limit). It returns 400 in
-any other state. Event: `build.retried`.
+`POST /runs/{run_id}/retry` (no body, HTTP 202) runs a failed step again. When a planning step failed
+(a provider error, or an artifact rejected after its repair) it restarts at that step and keeps every
+artifact accepted before it (event `workflow.retried` with `step` and `agent_id`). When the build stopped
+while the Builder was writing (such as an output limit) it builds again from the approved plan (event
+`build.retried`). It returns 400 in any other state. A rejected artifact is kept in the run's records at
+`artifacts/rejected/<name>-<attempt>.json`; `artifact.rejected` gives that `path`.
+
+Names are compared loosely across artifacts (case, spacing and a trailing "(note)" do not matter), and
+the Researcher's hyperparameter names must be snake_case identifiers. A design rejection says exactly
+what to add (the control or the tab file) and lists what the design has now.
 
 `PUT /runs/{run_id}/files/{path}` with `{"content": "...", "by": "name"}` saves a developer's edit to a
 module file. It applies the Builder's rules (relative path inside the module, an allowed suffix,
 at most 200,000 characters), takes the project's single-writer claim (400 while an agent is writing),
-makes a git snapshot `manual edit: <path>`, runs the same checks as a build (unit tests and the Bokeh
-app load) and returns `{"saved", "path", "commit", "checks"}`. A file whose checks fail is kept, with
-the failing output returned. Event: `file.edited` (`path`, `by`, `commit`, `checks_passed`).
-`POST /runs/{run_id}/revert-edit` with `{"commit": "<sha>"}` undoes the latest manual edit, only when it
-is still the newest snapshot (else 400); event `file.edit_reverted`. The console's Files tab is the
+keeps a copy of the file's previous content in the platform's records, runs the same checks as a build
+and returns `{"saved", "path", "edit", "checks"}`. A file whose checks fail is kept, with the failing
+output returned. Event: `file.edited` (`path`, `by`, `edit`, `checks_passed`).
+`POST /runs/{run_id}/revert-edit` with `{"edit": "<id>"}` undoes the latest manual edit, only while the
+file is still exactly as that edit left it (else 400); event `file.edit_reverted`. The console's Files tab is the
 editor for these routes, and it restarts the preview after each save.
 
 ## Live preview
 
-The module is a Bokeh directory app whose entry file is `main.py`. The platform serves it with
-`bokeh serve` as a subprocess on `127.0.0.1` (generated code never runs inside the platform process).
+The preview runs the module the way `python3 flask_app.py` does, as subprocesses on `127.0.0.1` with the module's
+interpreter (generated code never runs inside the platform process). A module with a page
+(`flask_app.py` and `templates/index.html`) runs `bokeh serve <Entry>.py` and `flask_app.py` with
+`BOKEH_URL` and `PORT` pointing at it; the preview shows the page (`mode: "page"`). A Bokeh-only module
+(an earlier `main.py` directory app) runs `bokeh serve` alone (`mode: "bokeh"`). Logs go to the
+platform's records, never into the module folder.
 
-- `GET /projects/{id}/preview` returns `{"state", "url", "message", "log"}`; `state` is `running`,
-  `stopped`, `failed` or `no_entry` (no `main.py`). `log` is the tail of the module log on failure.
+- `GET /projects/{id}/preview` returns `{"state", "url", "message", "log", "mode"}`; `state` is `running`,
+  `stopped`, `failed` or `no_entry` (no script that calls `curdoc()`). `log` is the tail of the logs on failure.
 - `POST /projects/{id}/preview` starts, or restarts so changed code is loaded, and waits until the
   module answers. Starts of one project are serialized.
 - `DELETE /projects/{id}/preview` stops it. Deleting a project also stops its preview.
@@ -97,7 +153,7 @@ At most three previews run at once; the oldest is stopped first, and all stop wh
 
 ## Usage reports
 
-Computed from run events, so they need no extra logging. Each Claude call records its model. `GET /runs/{id}/report` returns one run: totals per agent (`agents`, with the models used) and per model (`models`), cost,
+Computed from run events, so they need no extra logging. Each Claude call records its model. Calls of a step that was rejected in the end are recorded as `agent.billed` (`usage`, `outcome: "rejected"`), so reports match the spend ledger. `GET /runs/{id}/report` returns one run: totals per agent (`agents`, with the models used) and per model (`models`), cost,
 calls and output tokens per agent and step, repair rounds, revisions, rejected outputs grouped by kind
 and failed test runs grouped by kind (`assertion`, `bokeh_load`, `missing_package`, `syntax`,
 `import_error`, `timeout`, `exception`). `GET /reports?project_id=` aggregates real (priced,

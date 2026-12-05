@@ -22,11 +22,12 @@ from threading import Lock, Thread
 from . import artifacts as checks
 from .artifacts import ArtifactSchemas
 from .domain import Message, RunRecord, RunStage, RunStatus
-from .environment import environment_note
+from .environment import module_environment_note
 from .orchestrator import Orchestrator
 from .providers.base import ModelProvider, ModelRequest
 from .skills import SkillLibrary
-from .workspaces import module_files
+from .layout import entry_stem
+from .workspaces import file_index, module_files
 
 MANAGER = "project_manager"
 
@@ -55,11 +56,13 @@ STEPS = (
          ask_about="the request is ambiguous about the goal or scope (what the module is for, who uses it); leave scientific and technical choices to the specialists"),
     Step("researcher", RunStage.ARCHITECTURE, "Decide the model, inputs, hyperparameters, algorithm, packages and the independent scientific oracle.", artifact="research_brief", needs=("task_spec",), may_ask=True,
          ask_about="the depth of the science changes the module: how advanced the method should be, which advanced hyperparameters learners should control, or a number in the task spec that the method cannot reach for this data"),
-    Step("builder", RunStage.BUILDING, "Design the Bokeh-only system (no Flask, no HTML pages): files, train/test/predict separation, performance, plots, controls. Design only.", artifact="design_spec", needs=("task_spec", "research_brief"), may_ask=True,
+    Step("designer", RunStage.ARCHITECTURE, "Design what the learner sees: the page sections that teach around the app (an outline for each), and each tab's controls, plots and reading order. Write the ui_spec only, no code.", artifact="ui_spec", needs=("task_spec", "research_brief"), may_ask=True,
+         ask_about="a presentation choice that is the user's: how much theory the page should carry, or which comparison or plot matters most to the lesson"),
+    Step("builder", RunStage.BUILDING, "Design the system that implements the ui_spec: files, engine API, train/test/predict separation, performance. The ui_spec already fixes tabs, controls, plots and page sections; do not repeat them. Design only.", artifact="design_spec", needs=("task_spec", "research_brief", "ui_spec"), may_ask=True,
          ask_about="a code or system design choice the user must make: how tabs share state, what runs on a button versus live on a slider, or a performance trade-off (speed against accuracy)"),
-    Step("tester", RunStage.QA, "Create the test plan: cases per layer, edge cases, and oracle checks. Nothing has been run yet.", artifact="test_plan", needs=("task_spec", "research_brief", "design_spec")),
+    Step("tester", RunStage.QA, "Create the test plan: cases per layer, edge cases, and oracle checks. Nothing has been run yet.", artifact="test_plan", needs=("task_spec", "research_brief", "ui_spec", "design_spec"), digest=True),
     Step(MANAGER, RunStage.REVIEW, "Synthesize the specialists' accepted artifacts into the project_plan the user will approve before any build: what the module does, the algorithm, how success is defined, and what the user can do with the MVP.",
-         artifact="project_plan", needs=("task_spec", "research_brief", "design_spec", "test_plan"), only_skills=("plan-synthesis", "stage-gating-and-handoff"), digest=True),
+         artifact="project_plan", needs=("task_spec", "research_brief", "ui_spec", "design_spec", "test_plan"), only_skills=("plan-synthesis", "stage-gating-and-handoff"), digest=True),
 )
 
 
@@ -69,11 +72,18 @@ class ArtifactRejected(RuntimeError):
 
 def condense(name: str, artifact: dict) -> dict:
     """Compact view of the large artifacts for the final synthesis (fewer input tokens)."""
+    if name == "ui_spec":
+        return {
+            "sections": [f"{s['name']} ({s['label']}): {s['purpose']}" for s in artifact["sections"]],
+            "tabs": [{"id": t["id"], "title": t["title"], "controls": [f"{c['id']}:{c['type']}" + (f"->{c['hyperparameter']}" if c.get("hyperparameter") else "") for c in t["controls"]],
+                      "plots": [f"{p['id']} [{p['role']}]: {p['question_answered']}" for p in t["plots"]]} for t in artifact["tabs"]],
+        }
     if name == "design_spec":
         return {
             "files": [f"{f['path']} ({f['role']})" for f in artifact["files"]],
-            "tabs": [{"id": t["id"], "title": t["title"], "controls": [c["id"] for c in t["controls"]],
-                      "plots": [p["question_answered"] for p in t["plots"]]} for t in artifact["tabs"]],
+            "engine_api": [f"{e['function']} -> {e['outputs']}" for e in artifact.get("engine_api", [])],
+            **({"tabs": [{"id": t["id"], "title": t["title"], "controls": [c["id"] for c in t["controls"]],
+                          "plots": [p["question_answered"] for p in t["plots"]]} for t in artifact["tabs"]]} if artifact.get("tabs") else {}),
             "performance": artifact["performance"]["strategy"],
         }
     if name == "test_plan":
@@ -89,13 +99,23 @@ def parse_agent_reply(response) -> dict:
     data = response.structured_output
     if data is None:
         text = response.text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-        try:
-            parsed = json.loads(text)
-            data = parsed if isinstance(parsed, dict) else None
-        except json.JSONDecodeError:
-            data = None
+        # A reply sometimes wraps the object in a sentence or a code fence: use the outermost {...}.
+        for candidate in (text, text[text.find("{"):text.rfind("}") + 1] if "{" in text else ""):
+            try:
+                parsed = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                data = parsed
+                break
     if not data or not str(data.get("message", "")).strip():
         return {"message": response.text.strip(), "question": None, "summary": response.text.strip()[:300], "artifact": None}
+    artifact = data.get("artifact")
+    if isinstance(artifact, str) and artifact.strip().startswith("{"):  # the object sent as a JSON string
+        try:
+            data = {**data, "artifact": json.loads(artifact)}
+        except json.JSONDecodeError:
+            pass
     question = data.get("question")
     return {
         "message": str(data["message"]).strip(),
@@ -151,6 +171,33 @@ class PlanningWorkflow:
                 run.append_event("question.answered", {"agent_id": STEPS[start].agent_id, "step": start})
             else:
                 run.append_event("workflow.started", {"steps": [s.agent_id for s in STEPS], "provider": provider_id})
+            run.status = RunStatus.ACTIVE
+            self.orchestrator.store.save(run)
+            Thread(target=self._execute, args=(run_id, start), daemon=True).start()
+        except Exception:
+            with self._lock:
+                self._active.discard(run_id)
+            raise
+        return run
+
+    def can_retry(self, run: RunRecord) -> bool:
+        """A planning step that failed (a provider error, or an artifact rejected after its repair) can run again,
+        keeping every artifact accepted before it."""
+        types = {e.type for e in run.events}
+        return run.status == RunStatus.FAILED and "workflow.started" in types and not types & {"plan.ready", "plan.approved"}
+
+    def retry(self, run_id: str) -> RunRecord:
+        with self._lock:
+            if run_id in self._active:
+                raise ValueError("this run is already working")
+            run = self.orchestrator.store.get(run_id)
+            if not self.can_retry(run):
+                raise ValueError("only a run whose planning step failed can be retried")
+            accepted = set(self.artifacts(run))
+            start = next(index for index, step in enumerate(STEPS) if step.artifact not in accepted)
+            self._active.add(run_id)
+        try:
+            run.append_event("workflow.retried", {"step": start, "agent_id": STEPS[start].agent_id})
             run.status = RunStatus.ACTIVE
             self.orchestrator.store.save(run)
             Thread(target=self._execute, args=(run_id, start), daemon=True).start()
@@ -220,7 +267,9 @@ class PlanningWorkflow:
         if step.artifact:
             system_prompt += f"\nThe `artifact` is a {step.artifact} with these fields (`?` = optional):\n{self.schemas.describe(step.artifact)}\n"
         existing = {f["path"] for f in module_files(Path(run.module_path))} if run.kind == "feature" and run.module_path else None
-        prefix = environment_note() if agent.id in ("researcher", "builder") else ""
+        prefix = module_environment_note(run.module_path) if agent.id in ("researcher", "builder") else ""
+        if existing is None and run.module_path and agent.id == "builder":
+            prefix += f"New module in folder '{Path(run.module_path).name}': name the Bokeh entry file {entry_stem(Path(run.module_path).name)}.py.\n\n"
         messages = [{"role": "user", "content": prefix + self._feature_note(run, existing) + self._context(run, step, resumed, known)}]
         usage: dict = {}
         started = time.monotonic()
@@ -237,8 +286,11 @@ class PlanningWorkflow:
             errors = self._validate(step, reply["artifact"], known, existing)
             if not errors:
                 break
-            self._emit(run_id, "artifact.rejected", {"agent_id": agent.id, "name": step.artifact, "attempt": attempts, "errors": errors[:8]})
+            self._emit(run_id, "artifact.rejected", {"agent_id": agent.id, "name": step.artifact, "attempt": attempts, "errors": errors[:8],
+                                                     "path": self._keep_rejected(run_id, step.artifact, attempts, reply["artifact"])})
             if attempts >= 2:
+                # The calls were paid for even though the step failed: record them so usage reports match the spend.
+                self._emit(run_id, "agent.billed", {"agent_id": agent.id, "step": index, "usage": usage, "outcome": "rejected"})
                 raise ArtifactRejected(f"{step.artifact} rejected after repair: {'; '.join(errors[:3])}")
             messages += [
                 {"role": "assistant", "content": response.text},
@@ -272,6 +324,14 @@ class PlanningWorkflow:
 
     # -- helpers -----------------------------------------------------------
 
+    def _keep_rejected(self, run_id: str, name: str, attempt: int, artifact) -> str:
+        """Keep a rejected artifact in the run's records, so a recurring rejection can be read and turned into a skill rule."""
+        relative = f"artifacts/rejected/{name}-{attempt}.json"
+        path = Path(self.orchestrator.store.get(run_id).workspace_path) / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(artifact, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return relative
+
     def _emit(self, run_id: str, event_type: str, data: dict) -> None:
         run = self.orchestrator.store.get(run_id)
         run.append_event(event_type, data)
@@ -279,15 +339,18 @@ class PlanningWorkflow:
 
     def _validate(self, step: Step, artifact, known: dict[str, dict], existing: set[str] | None = None) -> list[str]:
         if not isinstance(artifact, dict):
-            return [f"artifact: a {step.artifact} object is required"]
+            return [f"artifact: a {step.artifact} object is required (your reply was not one JSON object with an `artifact` field; "
+                    "reply with the JSON object only, no text around it)"]
         errors = self.schemas.validate(step.artifact, artifact)
         if errors:
             return errors
         task, brief = known.get("task_spec"), known.get("research_brief")
         if step.artifact == "research_brief":
             return checks.check_research(task, artifact)
+        if step.artifact == "ui_spec":
+            return checks.check_ui(task, brief, artifact, existing)
         if step.artifact == "design_spec":
-            return checks.check_design(task, brief, artifact, existing)
+            return checks.check_design(task, brief, artifact, existing, known.get("ui_spec"))
         if step.artifact == "test_plan":
             return checks.check_test_plan(task, brief, artifact)
         if step.artifact == "project_plan":
@@ -300,8 +363,8 @@ class PlanningWorkflow:
             return ""
         earlier = [r.goal for r in self.orchestrator.store.list()
                    if r.project_id == run.project_id and r.id != run.id and any(e.type == "build.completed" for e in r.events)]
-        listing = "\n".join(f"- {path}" for path in sorted(existing)[:80])
-        history = "\n".join(f"- {goal[:160]}" for goal in reversed(earlier)) or "- (the first build)"
+        listing = file_index(Path(run.module_path), limit=80)
+        history = "\n".join(f"- {goal[:160]}" for goal in reversed(earlier)) or "- (none: an existing module opened in the platform)"
         return ("This run adds a NEW FEATURE to an existing, working module. Scope, research and design only the addition: reuse "
                 "the existing code and its conventions, do not redesign or rebuild what exists, and list in the design only files "
                 f"you add or change.\nExisting module files:\n{listing}\nWhat was built before:\n{history}\n\n")

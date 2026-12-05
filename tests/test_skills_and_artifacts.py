@@ -14,6 +14,7 @@ DEMO = json.loads((CONFIG / "replay" / "demo.json").read_text())
 TASK = DEMO["project_manager"][1]["artifact"]
 BRIEF = DEMO["researcher"][0]["artifact"]
 DESIGN = DEMO["builder"][0]["artifact"]
+UI = DEMO["designer"][0]["artifact"]
 PLAN = DEMO["tester"][0]["artifact"]
 PROJECT = DEMO["project_manager"][2]["artifact"]
 MAX_PROMPT_TOKENS = 2200
@@ -26,7 +27,7 @@ class SkillTests(unittest.TestCase):
 
     def test_manifest_matches_skill_library(self):
         self.library.validate(self.catalog)
-        self.assertEqual(self.catalog.ids(), ("project_manager", "researcher", "builder", "tester"))
+        self.assertEqual(self.catalog.ids(), ("project_manager", "researcher", "designer", "builder", "tester"))
         used = {s for a in self.catalog.ids() for s in self.catalog.get(a).skills}
         self.assertEqual(used, set(self.library.ids()), "every skill belongs to exactly one agent")
 
@@ -77,10 +78,11 @@ class ArtifactTests(unittest.TestCase):
         self.schemas = ArtifactSchemas.load(CONFIG / "schemas")
 
     def test_fixture_artifacts_are_valid_and_consistent(self):
-        for name, art in (("task_spec", TASK), ("research_brief", BRIEF), ("design_spec", DESIGN), ("test_plan", PLAN), ("project_plan", PROJECT)):
+        for name, art in (("task_spec", TASK), ("research_brief", BRIEF), ("ui_spec", UI), ("design_spec", DESIGN), ("test_plan", PLAN), ("project_plan", PROJECT)):
             self.assertEqual(self.schemas.validate(name, art), [], name)
         self.assertEqual(checks.check_research(TASK, BRIEF), [])
-        self.assertEqual(checks.check_design(TASK, BRIEF, DESIGN), [])
+        self.assertEqual(checks.check_ui(TASK, BRIEF, UI), [])
+        self.assertEqual(checks.check_design(TASK, BRIEF, DESIGN, None, UI), [])
         self.assertEqual(checks.check_test_plan(TASK, BRIEF, PLAN), [])
         self.assertEqual(checks.check_plan(TASK, BRIEF, PROJECT), [])
 
@@ -101,22 +103,40 @@ class ArtifactTests(unittest.TestCase):
         self.assertTrue(self.schemas.validate("research_brief", bad))
 
     def test_defaults_may_be_numbers_or_strings_but_not_objects(self):
-        design = copy.deepcopy(DESIGN)
-        design["tabs"][0]["controls"][1]["default"] = 2
-        self.assertEqual(self.schemas.validate("design_spec", design), [])
-        design["tabs"][0]["controls"][1]["default"] = {"a": 1}
-        self.assertTrue(self.schemas.validate("design_spec", design))
+        ui = copy.deepcopy(UI)
+        ui["tabs"][0]["controls"][1]["default"] = 2
+        self.assertEqual(self.schemas.validate("ui_spec", ui), [])
+        ui["tabs"][0]["controls"][1]["default"] = {"a": 1}
+        self.assertTrue(self.schemas.validate("ui_spec", ui))
 
-    def test_design_checks(self):
-        design = copy.deepcopy(DESIGN)
-        design["tabs"][0]["controls"] = [c for c in design["tabs"][0]["controls"] if c.get("hyperparameter") != "threshold"]
-        design["files"] = [f for f in design["files"] if f["path"] != "tabs/predict_tab.py" and not f["path"].startswith("tests/")]
-        design["tabs"][0]["plots"] = design["tabs"][0]["plots"] * 2
-        errors = " | ".join(checks.check_design(TASK, BRIEF, design))
+    def test_ui_checks(self):
+        ui = copy.deepcopy(UI)
+        ui["tabs"][0]["controls"] = [c for c in ui["tabs"][0]["controls"] if c.get("hyperparameter") != "threshold"]
+        ui["tabs"][0]["plots"] = ui["tabs"][0]["plots"] * 3
+        ui["sections"] = [s for s in ui["sections"] if s["name"] != "questions"] + [{"name": "Bad Name", "label": "x", "purpose": "purpose", "outline": ["a", "b"]}]
+        errors = " | ".join(checks.check_ui(TASK, BRIEF, ui))
         self.assertIn("'threshold'", errors)
-        self.assertIn("tabs/predict_tab.py", errors)
-        self.assertIn("tests/ is required", errors)
         self.assertIn("maximum is 5", errors)
+        self.assertIn("exactly one plot has role 'main'", errors)
+        self.assertIn("ends with 'questions'", errors)
+        self.assertIn("'Bad Name' must be a lowercase file name", errors)
+
+    def test_design_checks_against_the_ui_spec(self):
+        design = copy.deepcopy(DESIGN)
+        design["files"] = [f for f in design["files"] if f["path"] not in ("tabs/predict_tab.py", "templates/fragment/questions.html")
+                           and not f["path"].startswith("tests/")]
+        errors = " | ".join(checks.check_design(TASK, BRIEF, design, None, UI))
+        self.assertIn("tabs/predict_tab.py", errors)
+        self.assertIn("section 'questions' has no file", errors)
+        self.assertIn("tests/ is required", errors)
+
+    def test_new_page_must_use_the_design_kit(self):
+        own = {"files": [{"path": "templates/index.html", "content": "<html><body>{{ script | safe }}</body></html>"},
+                         {"path": "templates/fragment/a.html", "content": "<style>h2{}</style><h2>A</h2>"}], "notes": "n"}
+        errors = checks.check_kit_usage(own)
+        self.assertEqual(len(errors), 2)
+        kit = {"files": [{"path": "templates/index.html", "content": '{% extends "base.html" %}\n{% set sections = [] %}'}], "notes": "n"}
+        self.assertEqual(checks.check_kit_usage(kit), [])
 
     def test_research_must_cover_oracle_criteria(self):
         brief = copy.deepcopy(BRIEF)
@@ -156,7 +176,8 @@ class EnvironmentNoteTests(unittest.TestCase):
 
         found = available_packages()
         self.assertIn("numpy", found)
-        self.assertNotIn("flask", {name.lower() for name in found})
+        self.assertIn("flask", found)  # the module's page needs it pinned
+        self.assertNotIn("anthropic", {name.lower() for name in found})
         self.assertIn(f"numpy {found['numpy']}", environment_note())
 
 

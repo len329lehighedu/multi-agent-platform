@@ -63,7 +63,7 @@ def _check(schema: dict, value, path: str, errors: list[str]) -> None:
             if key not in value:
                 errors.append(f"{path}.{key}: missing")
         for key, sub in schema.get("properties", {}).items():
-            if key in value:
+            if key in value and not (value[key] is None and key not in schema.get("required", [])):  # null = absent when optional
                 _check(sub, value[key], f"{path}.{key}", errors)
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0):
@@ -103,36 +103,111 @@ def criterion_ids(task_spec: dict) -> list[str]:
     return [item["id"] for item in task_spec.get("acceptance_criteria", [])]
 
 
+HYPERPARAMETER_NAME = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+
+def name_key(name) -> str:
+    """How names are compared across artifacts: case, spacing and a trailing "(note)" do not matter."""
+    text = re.sub(r"\(.*?\)", " ", str(name or "")).lower()
+    return re.sub(r"[^a-z0-9]+", "_", text).strip("_")
+
+
 def check_research(task_spec: dict, brief: dict) -> list[str]:
     oracle_ids = [c["id"] for c in task_spec["acceptance_criteria"] if c["verification"] == "scientific_oracle"]
     missing = [i for i in oracle_ids if i not in brief.get("covers", [])]
-    return [f"research_brief.covers must include scientific_oracle criteria: {', '.join(missing)}"] if missing else []
+    errors = [f"research_brief.covers must include scientific_oracle criteria: {', '.join(missing)}"] if missing else []
+    for param in brief["hyperparameters"]:
+        if not HYPERPARAMETER_NAME.match(param["name"]):
+            suggested = name_key(param["name"])[:40] or "name"
+            errors.append(f"hyperparameters: name '{param['name'][:60]}' must be a short snake_case identifier such as '{suggested}'; "
+                          "put the tab, units and explanation in `effect`")
+    return errors
 
 
-def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] | None = None) -> list[str]:
-    """`existing` is the set of module files already built; passing it means this design extends a module."""
+IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+
+def _hyperparameter_errors(brief: dict, tabs: list[dict], where: str) -> list[str]:
+    """Every exposed hyperparameter needs a control; a control counts by its `hyperparameter` or, failing that, its id."""
+    controls = {name_key(c.get("hyperparameter")) for tab in tabs for c in tab["controls"] if c.get("hyperparameter")}
+    controls |= {name_key(c.get("id")) for tab in tabs for c in tab["controls"]}
+    named = sorted({c.get("hyperparameter") for tab in tabs for c in tab["controls"] if c.get("hyperparameter")})
+    return [f"hyperparameter '{param['name']}' (ui_control '{param['ui_control']}') has no control: add a control with "
+            f"\"hyperparameter\": \"{param['name']}\" to a tab of the {where} (controls now name: {', '.join(named) or 'none'})"
+            for param in brief["hyperparameters"] if param["ui_control"] != "none" and name_key(param["name"]) not in controls]
+
+
+def check_ui(task_spec: dict, brief: dict, ui: dict, existing: set[str] | None = None) -> list[str]:
+    """The Designer's ui_spec. `existing` (the module's files) means it only describes an addition."""
+    errors: list[str] = []
+    names = [section["name"] for section in ui["sections"]]
+    for name in names:
+        if not IDENTIFIER.match(name):
+            errors.append(f"sections: name '{name}' must be a lowercase file name such as 'storyline' (it becomes templates/fragment/<name>.html)")
+    if len(set(names)) != len(names):
+        errors.append("sections: names must be unique")
+    if existing is None:
+        if len(names) < 2 or names[0] != "storyline":
+            errors.append("sections: a new module starts with 'storyline' and has at least two sections")
+        if "questions" not in names:
+            errors.append("sections: a new module ends with 'questions' (check your understanding)")
+    ids = [tab["id"] for tab in ui["tabs"]]
+    if len(set(ids)) != len(ids):
+        errors.append("tabs: ids must be unique")
+    for tab in ui["tabs"]:
+        if not IDENTIFIER.match(tab["id"]):
+            errors.append(f"tabs: id '{tab['id']}' must be a lowercase identifier such as 'train' (it becomes tabs/<id>_tab.py)")
+        mains = [p["id"] for p in tab["plots"] if p["role"] == "main"]
+        if tab["plots"] and len(mains) != 1:
+            errors.append(f"tab '{tab['id']}': exactly one plot has role 'main' (now: {', '.join(mains) or 'none'}); the others are 'diagnostic'")
+        if len(tab["plots"]) > MAX_PLOTS_PER_TAB:
+            errors.append(f"tab '{tab['id']}' has {len(tab['plots'])} plots; maximum is {MAX_PLOTS_PER_TAB}")
+    return errors + _hyperparameter_errors(brief, ui["tabs"], "ui_spec")
+
+
+def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] | None = None, ui: dict | None = None) -> list[str]:
+    """`existing` is the set of module files already built; passing it means this design extends a module.
+
+    `ui` is the Designer's ui_spec: its tabs and sections need files. Runs from before the Designer
+    carried tabs in the design itself."""
     errors: list[str] = []
     mapped = {item["criterion_id"] for item in design["criteria_map"]}
     for cid in criterion_ids(task_spec):
         if cid not in mapped:
             errors.append(f"criteria_map: no implementation mapped for {cid}")
-    controls = {c.get("hyperparameter") for tab in design["tabs"] for c in tab["controls"]}
-    for param in brief["hyperparameters"]:
-        if param["ui_control"] != "none" and param["name"] not in controls:
-            errors.append(f"hyperparameter '{param['name']}' has ui_control '{param['ui_control']}' but no control in any tab")
+    tabs = (ui or {}).get("tabs") or design.get("tabs") or []
+    if ui is None:
+        errors += _hyperparameter_errors(brief, tabs, "design")
     paths = {f["path"] for f in design["files"]}
-    for tab in design["tabs"]:
-        if f"tabs/{tab['id']}_tab.py" not in paths | (existing or set()):
-            errors.append(f"tab '{tab['id']}' needs file tabs/{tab['id']}_tab.py")
-        if len(tab["plots"]) > MAX_PLOTS_PER_TAB:
-            errors.append(f"tab '{tab['id']}' has {len(tab['plots'])} plots; maximum is {MAX_PLOTS_PER_TAB}")
     for path in sorted(paths):
-        if path.endswith(".html") or path.startswith("templates/") or path == "flask_app.py":
-            errors.append(f"files: {path} is not allowed; HTML pages and Flask are disabled, build a Bokeh-only module")
-    if existing is None and not any(p.startswith("engine/") for p in paths):
-        errors.append("files: science code must live under engine/")
-    if existing is None and "main.py" not in paths:
-        errors.append("files: the Bokeh entry file must be main.py (the preview runs `bokeh serve` on the module folder)")
+        if not safe_relative_path(path):
+            errors.append(f"files: {path} is not allowed: no hidden files (such as .gitkeep), absolute paths or '..'; a folder needs no placeholder file")
+        elif Path(path).suffix not in ALLOWED_SUFFIXES:
+            errors.append(f"files: {path} has a file type the Builder cannot write (allowed: {', '.join(sorted(ALLOWED_SUFFIXES))})")
+    known = paths | (existing or set())
+    tab_files = sorted(p for p in known if p.startswith("tabs/"))
+    for tab in tabs:
+        if f"tabs/{tab['id']}_tab.py" not in known and f"tabs/{tab['id']}.py" not in known:
+            errors.append(f"tab '{tab['id']}' has no file: add {{\"path\": \"tabs/{tab['id']}_tab.py\", \"role\": \"tab\"}} to files "
+                          f"(files under tabs/ now: {', '.join(tab_files) or 'none'})")
+        if ui is None and len(tab["plots"]) > MAX_PLOTS_PER_TAB:
+            errors.append(f"tab '{tab['id']}' has {len(tab['plots'])} plots; maximum is {MAX_PLOTS_PER_TAB}")
+    for section in (ui or {}).get("sections", []):
+        page = f"templates/fragment/{section['name']}.html"
+        if page not in known:
+            errors.append(f"section '{section['name']}' has no file: add {{\"path\": \"{page}\", \"role\": \"page\"}} to files")
+    for path in sorted((paths & PLATFORM_FILES) - (existing or set())):  # a module's own flask_app.py may be changed
+        errors.append(f"files: {path} is written by the platform; leave it out of the design")
+    if existing is None:
+        if not any(p.startswith("engine/") for p in paths):
+            errors.append("files: science code must live under engine/")
+        entries = [f["path"] for f in design["files"] if f["role"] == "entry"]
+        if len(entries) != 1 or "/" in entries[0] or not entries[0].endswith(".py") or entries[0] in PLATFORM_FILES:
+            errors.append("files: exactly one entry file at the module root: the Bokeh app script, named after the module (e.g. Gas_Laws.py)")
+        if "templates/index.html" not in paths:
+            errors.append("files: templates/index.html is required (it extends the design kit's base.html)")
+        if not any(p.startswith("templates/fragment/") and p.endswith(".html") for p in paths):
+            errors.append("files: at least one page section templates/fragment/<name>.html is required (storyline, questions)")
     if not any(p.startswith("tests/") for p in paths):
         errors.append("files: tests/ is required")
     return errors
@@ -184,8 +259,9 @@ def render_plan(task_spec: dict, plan: dict) -> str:
 
 # -- build phase ------------------------------------------------------------
 
-# HTML is intentionally absent: description pages are disabled, generated modules are Bokeh-only.
-ALLOWED_SUFFIXES = {".py", ".css", ".js", ".txt", ".md", ".json", ".sh", ".cfg", ".toml"}
+ALLOWED_SUFFIXES = {".py", ".html", ".css", ".js", ".txt", ".md", ".json", ".sh", ".cfg", ".toml"}
+# Boilerplate the platform writes when a module lacks it (see layout.py); never part of a design.
+PLATFORM_FILES = {"flask_app.py", "command.txt", "templates/base.html", "static/css/module.css", "module_theme.py"}
 MAX_FILE_CHARS = 200_000
 MAX_SET_CHARS = 600_000
 
@@ -194,6 +270,12 @@ def safe_relative_path(path: str) -> bool:
     parts = path.replace("\\", "/").split("/")
     return bool(path) and not path.startswith(("/", "~")) and "\\" not in path and all(p not in ("", ".", "..") for p in parts) \
         and not any(p.startswith(".") for p in parts)
+
+
+def hidden_placeholder(path: str) -> bool:
+    """`data/.gitkeep`, `.DS_Store`: a hidden file name in otherwise ordinary folders."""
+    parts = path.replace("\\", "/").split("/")
+    return parts[-1].startswith(".") and safe_relative_path("/".join(parts[:-1] + [parts[-1].lstrip(".") or "x"]))
 
 
 def check_file_set(file_set: dict, design: dict | None = None, existing: set[str] | None = None) -> list[str]:
@@ -223,8 +305,23 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
             errors.append(f"delete: {path} does not exist")
     if design is not None:
         for entry in design["files"]:
-            if entry["path"] not in seen:
+            # A design entry that could never be written (a hidden placeholder, a data file type) is not required.
+            writable = safe_relative_path(entry["path"]) and Path(entry["path"]).suffix in ALLOWED_SUFFIXES
+            if writable and entry["path"] not in seen:
                 errors.append(f"design file not written: {entry['path']}")
+    return errors
+
+
+def check_kit_usage(file_set: dict) -> list[str]:
+    """A new module's page uses the design kit instead of its own shell and styles."""
+    errors = []
+    for item in file_set["files"]:
+        path, text = item["path"], item["content"]
+        if path == "templates/index.html" and not re.search(r"{%\s*extends\s+[\"']base\.html[\"']\s*%}", text):
+            errors.append('templates/index.html must start with {% extends "base.html" %} and set `sections`, `title` and `heading` '
+                          "(the design kit draws the page and embeds the app)")
+        if path.startswith("templates/fragment/") and re.search(r"<style|<script", text, re.I):
+            errors.append(f"{path}: no <style> or <script> in a section; use the design kit's sv-* classes")
     return errors
 
 
