@@ -7,11 +7,37 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
 <body>
+  <!-- One icon set: 24px grid, 1.75 stroke, round caps. -->
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.2 3 19.5h18z"/><path d="M12 10v4.3M12 16.9v.1"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h13M13 6.5l5.5 5.5-5.5 5.5"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/></symbol>
+    <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9.5 3.5h5M10.5 3.5v6L5.2 18.4a1.4 1.4 0 0 0 1.2 2.1h11.2a1.4 1.4 0 0 0 1.2-2.1L13.5 9.5v-6"/><path d="M7.6 14.5h8.8"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.7 9.6a2.4 2.4 0 1 1 3.3 2.2c-.6.3-1 .8-1 1.5v.5M12 16.6v.1"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6.5 3.5h11v17h-11z"/><path d="M9.5 8h5M9.5 11.5h5M9.5 15h3"/></symbol>
+    <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3.5 12h4l2-5 4 10 2-5h5"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M14 9.5l-2 2.5 2 2.5"/></symbol>
+  </svg>
+
   <header class="topbar">
-    <div class="brand"><button id="home-link" class="brand-link" type="button" aria-label="Home"><img class="brand-logo" src="{{ url_for('static', filename='logo.jpg') }}" alt="STEM VISUALIZATIONS"></button><span id="crumb" class="tag">Developer console</span></div>
+    <div class="brand">
+      <button id="home-link" class="brand-link" type="button" aria-label="Module library"><img class="brand-logo" src="{{ url_for('static', filename='logo.jpg') }}" alt="STEM VISUALIZATIONS"></button>
+      <nav class="crumbs" aria-label="Location">
+        <button id="crumb-home" class="crumb-link" type="button">Module library</button>
+        <span id="crumb-sep" class="crumb-sep" aria-hidden="true" hidden>/</span>
+        <span id="crumb" class="crumb-here" aria-current="page" hidden></span>
+      </nav>
+    </div>
     <div class="controls">
-      <button id="new-project" class="primary" type="button" hidden>New project</button>
-      <a id="download-module" class="ghost button-link" hidden download>Download .zip</a>
+      <button id="new-project" class="primary" type="button" hidden><svg class="icon"><use href="#i-plus"/></svg>New module</button>
+      <a id="download-module" class="ghost button-link" hidden download><svg class="icon"><use href="#i-download"/></svg><span class="btn-label">Download .zip</span></a>
       <button id="new-run" class="ghost" type="button" hidden>New run</button>
     </div>
   </header>
@@ -26,7 +52,8 @@
         <span id="budget-text" class="budget-text"></span>
       </div>
     </div>
-    <form id="project-form" class="project-form card" hidden>
+    <form id="project-form" class="project-form" hidden>
+      <h2 class="form-title">New module</h2>
       <fieldset class="mode-switch">
         <legend class="visually-hidden">How to start</legend>
         <label><input type="radio" name="project-mode" value="create" checked> Create new module</label>
@@ -53,110 +80,161 @@
       </div>
       <span id="project-error" class="form-error" role="alert"></span>
     </form>
-    <section id="module-library" class="module-library" aria-label="Learning modules"></section>
-    <details class="pipeline"><summary>Project pipeline</summary>
+    <div class="home-grid">
+      <section id="module-library" class="module-library" aria-label="Learning modules"></section>
+      <aside class="home-rail" aria-label="Activity">
+        <section class="rail-block" aria-labelledby="needs-title">
+          <h2 id="needs-title" class="rail-title">Needs you <span id="needs-count" class="count"></span></h2>
+          <ul id="needs-list" class="run-list"></ul>
+        </section>
+        <section class="rail-block" aria-labelledby="recent-title">
+          <h2 id="recent-title" class="rail-title">Recent runs</h2>
+          <ul id="recent-list" class="run-list"></ul>
+        </section>
+      </aside>
+    </div>
+    <details class="pipeline"><summary><svg class="icon"><use href="#i-chevron"/></svg>Project pipeline</summary>
       <div id="board" class="board" aria-label="Projects by stage"></div>
     </details>
   </main>
 
-  <main id="console" class="layout" hidden>
-    <section class="card chat" id="chat" aria-label="Conversation">
-      <button id="chat-rail" class="chat-rail" type="button" aria-label="Open conversation" aria-expanded="false" hidden><span class="rail-label">Chat</span><span id="rail-dot" class="rail-dot" hidden></span></button>
-      <div class="chat-head">
-        <span class="head-left"><span id="project-name-label">Conversation</span><select id="run-select" hidden aria-label="Run in this project"></select></span>
-        <label class="toggle"><input type="checkbox" id="show-activity" checked> Show agent activity</label>
-        <button id="chat-collapse" class="ghost icon-btn" type="button" aria-label="Collapse conversation" title="Collapse conversation">&laquo;</button>
+  <main id="console" class="console" hidden>
+    <div class="runbar">
+      <h1 id="project-name-label" class="visually-hidden">Conversation</h1>
+      <div class="run-pick">
+        <span id="run-title" class="run-title"></span>
+        <select id="run-select" hidden aria-label="Run in this project"></select>
       </div>
-      <div id="messages" class="messages" aria-live="polite">
-        <div class="empty">
-          <h2>Describe a module to build</h2>
-          <p>The orchestrator hands the work to specialist agents. You will see every handoff on the right.</p>
-          <button id="example" class="ghost" type="button">Use an example prompt</button>
-        </div>
-      </div>
-      <form id="composer" class="composer">
-        <div id="hint" class="hint" hidden></div>
-        <div id="criterion-box" class="criterion-box" role="group" aria-labelledby="criterion-title" hidden>
-          <p id="criterion-title" class="criterion-title"></p>
-          <dl class="criterion-facts">
-            <dt>Measured</dt><dd id="criterion-measured"></dd>
-            <dt>Now</dt><dd id="criterion-current"></dd>
-            <dt>Proposed</dt><dd id="criterion-proposed"></dd>
-          </dl>
-          <p id="criterion-reason" class="criterion-reason"></p>
-          <div class="criterion-actions">
-            <button id="criterion-accept" class="primary" type="button">Accept new threshold</button>
-            <button id="criterion-keep" class="ghost" type="button">Keep it, fix the code</button>
-            <button id="criterion-stop" class="ghost danger" type="button">Stop the build</button>
-          </div>
-        </div>
-        <textarea id="prompt" rows="3" required></textarea>
-        <div id="mode-row" class="mode-row" hidden>
-          <label><input type="radio" name="mode" value="change" checked> Change this module</label>
-          <label><input type="radio" name="mode" value="feature"> New feature (plans first)</label>
-        </div>
-        <div class="composer-row">
-          <span id="status" class="status">Ready</span>
-          <span class="actions"><button id="approve" class="approve" type="button" hidden>Approve plan &amp; build</button><button id="retry" class="approve" type="button" hidden>Retry</button><button id="send" type="submit">Send</button></span>
-        </div>
-      </form>
-    </section>
-
-    <section class="side">
       <ol id="stages" class="stages" aria-label="Run stage"></ol>
-      <div class="tabs" role="tablist" aria-label="Workspace">
-        <button class="tab" role="tab" id="tab-module" data-tab="module" aria-selected="false">Module</button>
-        <button class="tab" role="tab" id="tab-agents" data-tab="agents" aria-selected="true">Agents</button>
-        <button class="tab" role="tab" id="tab-files" data-tab="files" aria-selected="false">Files</button>
-        <button class="tab" role="tab" id="tab-usage" data-tab="usage" aria-selected="false">Usage</button>
-        <span id="preview-state" class="preview-state"></span>
-        <button id="preview-reload" class="ghost" type="button" hidden>Reload</button>
-      </div>
-      <div id="panel-module" class="card panel module-panel" role="tabpanel" aria-labelledby="tab-module" hidden>
-        <iframe id="module-frame" title="Live module preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"></iframe>
-        <div id="module-note" class="module-note" role="status"></div>
-        <div id="module-busy" class="module-busy" hidden><span>Agents are changing the module&hellip;</span></div>
-      </div>
-      <div id="panel-agents" class="card graph-card panel" role="tabpanel" aria-labelledby="tab-agents">
-        <svg id="graph" viewBox="0 0 680 440" role="img" aria-label="Agent workflow graph"></svg>
-      </div>
-      <div id="panel-files" class="card panel files-panel" role="tabpanel" aria-labelledby="tab-files" hidden>
-        <div class="file-side">
-          <p id="git-summary" class="git-summary"></p>
-          <ul id="file-list" class="file-list"></ul>
+      <span id="status" class="status" role="status">Ready</span>
+    </div>
+
+    <div class="workbench">
+      <section class="chat" id="chat" aria-label="Conversation">
+        <button id="chat-rail" class="chat-rail" type="button" aria-label="Open conversation" aria-expanded="false" hidden><svg class="icon"><use href="#i-panel"/></svg><span class="rail-label">Chat</span><span id="rail-dot" class="rail-dot" hidden></span></button>
+        <div class="chat-head">
+          <h2 class="pane-title">Conversation</h2>
+          <label class="toggle"><input type="checkbox" id="show-activity" checked> Agent activity</label>
+          <button id="chat-collapse" class="ghost icon-btn" type="button" aria-label="Collapse conversation" title="Collapse conversation"><svg class="icon"><use href="#i-panel"/></svg></button>
         </div>
-        <div class="editor">
-          <div class="editor-bar">
-            <span id="editor-path" class="editor-path">Select a file</span>
-            <span id="editor-status" class="editor-status" role="status"></span>
-            <button id="editor-diff" class="ghost" type="button" aria-pressed="false" hidden>Diff</button>
-            <button id="editor-revert" class="ghost" type="button" hidden>Revert last edit</button>
-            <button id="editor-save" class="primary" type="button" disabled>Save &amp; check</button>
+        <div id="messages" class="messages" aria-live="polite">
+          <div class="empty">
+            <h2>Describe a module to build</h2>
+            <p>The orchestrator hands the work to specialist agents. You will see every handoff on the right.</p>
+            <button id="example" class="ghost" type="button">Use an example prompt</button>
           </div>
-          <textarea id="file-editor" class="file-editor" spellcheck="false" aria-label="File content" disabled></textarea>
-          <pre id="diff-view" class="diff-view" aria-label="Changes since the last commit" hidden></pre>
-          <pre id="check-output" class="check-output" hidden></pre>
         </div>
-      </div>
-      <div id="panel-usage" class="card panel usage-panel" role="tabpanel" aria-labelledby="tab-usage" hidden>
-        <section aria-labelledby="usage-run-title">
-          <h3 id="usage-run-title">This run</h3>
-          <p id="usage-run-summary" class="usage-summary"></p>
-          <table class="usage-table"><thead><tr><th scope="col">Agent</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead><tbody id="usage-run-agents"></tbody></table>
-          <table class="usage-table usage-models"><thead><tr><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead><tbody id="usage-run-models"></tbody></table>
-          <ul id="usage-run-issues" class="usage-issues"></ul>
-        </section>
-        <section aria-labelledby="usage-project-title">
-          <h3 id="usage-project-title">This project, real runs</h3>
-          <p id="usage-project-summary" class="usage-summary"></p>
-          <div id="usage-bars" class="usage-bars"></div>
-          <h4>By model</h4>
-          <div id="usage-model-bars" class="usage-bars"></div>
-          <h4>Recurring problems</h4>
-          <ul id="usage-recurring" class="usage-issues"></ul>
-        </section>
-      </div>
-    </section>
+        <form id="composer" class="composer">
+          <div id="hint" class="gate amber" hidden><svg class="icon gate-icon"><use href="#i-help"/></svg><p id="hint-text" class="gate-text"></p></div>
+          <div id="plan-gate" class="gate amber" role="group" aria-labelledby="plan-gate-title" hidden>
+            <svg class="icon gate-icon"><use href="#i-doc"/></svg>
+            <div class="gate-body">
+              <p id="plan-gate-title" class="gate-title">The plan is ready for your approval</p>
+              <p class="gate-text">Nothing has been built or run yet. Read the plan above; approving starts the Builder.</p>
+              <div class="gate-actions"><button id="approve" class="approve" type="button">Approve plan &amp; build</button></div>
+            </div>
+          </div>
+          <div id="failure-card" class="gate red" role="group" aria-labelledby="failure-title" hidden>
+            <svg class="icon gate-icon"><use href="#i-x"/></svg>
+            <div class="gate-body">
+              <p id="failure-title" class="gate-title"></p>
+              <p id="failure-reason" class="gate-text"></p>
+              <details id="failure-more" class="gate-more"><summary>Technical detail</summary><pre id="failure-detail"></pre></details>
+              <div class="gate-actions">
+                <button id="retry" class="primary" type="button" hidden>Retry the step</button>
+                <button id="failure-describe" class="ghost" type="button" hidden>Describe the problem</button>
+                <button id="failure-new" class="ghost" type="button" hidden>Start a new run</button>
+              </div>
+            </div>
+          </div>
+          <div id="criterion-box" class="gate amber criterion-box" role="group" aria-labelledby="criterion-title" hidden>
+            <svg class="icon gate-icon"><use href="#i-flask"/></svg>
+            <div class="gate-body">
+              <p id="criterion-title" class="gate-title"></p>
+              <dl class="criterion-facts">
+                <dt>Measured</dt><dd id="criterion-measured"></dd>
+                <dt>Now</dt><dd id="criterion-current"></dd>
+                <dt>Proposed</dt><dd id="criterion-proposed"></dd>
+              </dl>
+              <p id="criterion-reason" class="gate-text"></p>
+              <div class="gate-actions">
+                <button id="criterion-accept" class="primary" type="button">Accept new threshold</button>
+                <button id="criterion-keep" class="ghost" type="button">Keep it, fix the code</button>
+                <button id="criterion-stop" class="ghost danger" type="button">Stop the build</button>
+              </div>
+            </div>
+          </div>
+          <div class="prompt-box">
+            <label for="prompt" class="visually-hidden">Message to the agents</label>
+            <textarea id="prompt" rows="3" required></textarea>
+            <div class="prompt-bar">
+              <fieldset id="mode-row" class="mode-row" hidden>
+                <legend class="visually-hidden">What this message does</legend>
+                <label><input type="radio" name="mode" value="change" checked> Change this module</label>
+                <label><input type="radio" name="mode" value="feature"> New feature <span class="mode-note">plans first</span></label>
+              </fieldset>
+              <span class="send-hint" aria-hidden="true"><kbd id="mod-key">Ctrl</kbd><kbd>Enter</kbd></span>
+              <button id="send" type="submit">Send</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section class="workspace" aria-label="Workspace">
+        <div class="tabs" role="tablist" aria-label="Workspace">
+          <button class="tab" role="tab" id="tab-module" data-tab="module" aria-controls="panel-module" aria-selected="false" tabindex="-1">Module</button>
+          <button class="tab" role="tab" id="tab-agents" data-tab="agents" aria-controls="panel-agents" aria-selected="true">Agents</button>
+          <button class="tab" role="tab" id="tab-files" data-tab="files" aria-controls="panel-files" aria-selected="false" tabindex="-1">Files</button>
+          <button class="tab" role="tab" id="tab-usage" data-tab="usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Usage</button>
+          <span id="preview-state" class="preview-state"></span>
+          <button id="preview-reload" class="ghost small" type="button" hidden><svg class="icon"><use href="#i-refresh"/></svg>Reload</button>
+        </div>
+        <div id="panel-module" class="panel module-panel" role="tabpanel" aria-labelledby="tab-module" hidden>
+          <iframe id="module-frame" title="Live module preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"></iframe>
+          <div id="module-note" class="module-note" role="status"></div>
+          <div id="module-busy" class="module-busy" hidden><span>Agents are changing the module&hellip;</span></div>
+        </div>
+        <div id="panel-agents" class="panel graph-card" role="tabpanel" aria-labelledby="tab-agents">
+          <svg id="graph" viewBox="0 0 680 440" role="img" aria-label="Agent workflow graph"></svg>
+        </div>
+        <div id="panel-files" class="panel files-panel" role="tabpanel" aria-labelledby="tab-files" hidden>
+          <div class="file-side">
+            <p id="git-summary" class="git-summary"></p>
+            <ul id="file-list" class="file-list"></ul>
+          </div>
+          <div class="editor">
+            <div class="editor-bar">
+              <span id="editor-path" class="editor-path">Select a file</span>
+              <span id="editor-status" class="editor-status" role="status"></span>
+              <button id="editor-diff" class="ghost small" type="button" aria-pressed="false" hidden>Diff</button>
+              <button id="editor-revert" class="ghost small" type="button" hidden>Revert last edit</button>
+              <button id="editor-save" class="primary small" type="button" disabled>Save &amp; check</button>
+            </div>
+            <textarea id="file-editor" class="file-editor" spellcheck="false" aria-label="File content" disabled></textarea>
+            <pre id="diff-view" class="diff-view" aria-label="Changes since the last commit" hidden></pre>
+            <pre id="check-output" class="check-output" hidden></pre>
+          </div>
+        </div>
+        <div id="panel-usage" class="panel usage-panel" role="tabpanel" aria-labelledby="tab-usage" hidden>
+          <section aria-labelledby="usage-run-title">
+            <h3 id="usage-run-title">This run</h3>
+            <p id="usage-run-summary" class="usage-summary"></p>
+            <table class="usage-table"><thead><tr><th scope="col">Agent</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead><tbody id="usage-run-agents"></tbody></table>
+            <table class="usage-table usage-models"><thead><tr><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead><tbody id="usage-run-models"></tbody></table>
+            <ul id="usage-run-issues" class="usage-issues"></ul>
+          </section>
+          <section aria-labelledby="usage-project-title">
+            <h3 id="usage-project-title">This project, real runs</h3>
+            <p id="usage-project-summary" class="usage-summary"></p>
+            <div id="usage-bars" class="usage-bars"></div>
+            <h4>By model</h4>
+            <div id="usage-model-bars" class="usage-bars"></div>
+            <h4>Recurring problems</h4>
+            <ul id="usage-recurring" class="usage-issues"></ul>
+          </section>
+        </div>
+      </section>
+    </div>
   </main>
   <template id="empty-template">
     <div class="empty">
