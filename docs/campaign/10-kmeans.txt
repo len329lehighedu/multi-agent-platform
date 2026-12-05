@@ -1,0 +1,11 @@
+Build a module that teaches k-means clustering: how the algorithm iterates, how initialization matters, and how to choose k.
+
+Data: built-in 2-D datasets: Gaussian blobs (sliders for the number of true clusters, their spread and the number of points), anisotropic blobs, and two moons, with a seed; plus scikit-learn's bundled iris dataset for a 4-D case shown on two chosen features.
+
+Implement k-means yourself with numpy (Lloyd's algorithm with random or k-means++ initialization, several restarts keeping the lowest inertia) and check it against sklearn.cluster.KMeans in the tests.
+Iterate tab: choose k and the initialization; a Step button that performs one assignment and update, a Run to convergence button and a Reset; show points coloured by cluster, the centroids and their paths, the iteration number and the inertia against iterations.
+Choose k tab: for k from 1 to 10, the inertia (elbow) and the mean silhouette score, with the best silhouette marked; the silhouette plot for the chosen k.
+Limits tab: run k-means on the anisotropic blobs and two moons next to a Gaussian mixture (scikit-learn GaussianMixture) so learners see where k-means' assumption of round clusters fails; adjusted Rand index against the true labels for both.
+Assign tab: click a point (or set x and y sliders) to see which centroid it is assigned to and its distance to each centroid.
+
+Acceptance: inertia never increases from one iteration to the next; on well-separated blobs with 4 true clusters the best silhouette is at k = 4; with k-means++ and the same seed the result is identical across runs; on anisotropic blobs the Gaussian mixture has a higher adjusted Rand index than k-means. Do not state any other numeric thresholds.

@@ -1,0 +1,9 @@
+Build a module that teaches Physics-Informed Neural Networks (PINNs) on a damped harmonic oscillator u'' + 2*d*u' + w^2*u = 0 with u(0)=1, u'(0)=0, for t in [0, 2]. Use PyTorch on CPU. No file upload; the exact analytic solution is the reference.
+
+Model: a fully connected network with two hidden layers of 32 tanh units, hard-constrained initial conditions u(t) = 1 + (t/2)^2 * N(t/2), trained with Adam (learning rate 0.01) on 100 evenly spaced collocation points, loss = mean of (residual / w^2)^2. Use torch.set_num_threads(2) and a fixed seed.
+
+Train tab: sliders for damping d (0.1 to 1, default 0.5), frequency w (2 to 6, default 4), training iterations (200 to 5000, default 3000) and seed; a Train button; a plot of the PINN solution against the exact solution and a plot of the loss curve on a log scale.
+Test tab: pointwise absolute error over t, and the relative L2 error against the exact solution.
+Predict tab: a slider for t from 0 to 4 showing the PINN and exact values, so learners see that extrapolating beyond the training interval t <= 2 fails.
+
+Acceptance: with the default settings the relative L2 error after 3000 iterations is below 0.08; the error after 200 iterations is larger than after 3000; the same seed gives identical results. Do not state any other numeric thresholds. Tests must finish in well under 180 seconds.

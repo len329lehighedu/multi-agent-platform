@@ -1,0 +1,8 @@
+Build a module around the oxidative coupling of methane (OCM) catalyst dataset in data/OCM-data.csv (about 12,700 experiments; columns include the catalyst elements M1, M2, M3 with their mol%, the support, Temp, total, Ar, CH4 and O2 flows, contact time CT, the CH4/O2 ratio, CH4 conversion CH4_conv, the yields C2y, C2H6y, C2H4y, COy, CO2y and selectivities). Learners explore the data, then train, test and use machine-learning models. Use pandas and scikit-learn.
+
+Explore tab: filter by minimum CH4 conversion and temperature range, scatter any two numeric columns with marginal histograms, and a correlation heatmap of the numeric columns.
+Regression tab: choose the target (C2y, CH4_conv, COy or CO2y), the input features, and the model (linear, polynomial degree 2 or 3, random forest); a Train button. Train/test split with a seed. Show parity plots (predicted against actual) for train and test with R2 and RMSE, and the coefficients or feature importances.
+Classification tab: label an experiment "high C2 yield" when C2y >= a threshold slider (default 15); train an SVM (kernel select, C slider, features standardized) or logistic regression; show the confusion matrix, accuracy, precision, recall and F1 on the test set.
+Predict tab: enter the operating conditions of a new experiment with sliders (temperature, flows, CH4/O2, contact time) and see the predicted C2 yield from the latest trained regression model with its class from the latest classifier.
+
+Acceptance: a random forest predicting C2y from the operating conditions has a test R2 above 0.5 with the default split and seed; the same seed gives identical metrics; the predict tab refuses (with a message) before any model is trained. Do not state any other numeric thresholds.

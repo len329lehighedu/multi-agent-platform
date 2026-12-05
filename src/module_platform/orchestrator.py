@@ -6,6 +6,7 @@ from .agents import AgentCatalog
 from .domain import Message, RunRecord, RunStage, RunStatus
 from .store import JsonRunStore
 from .store import JsonProjectStore
+from .layout import find_entry
 from .workspaces import WorkspaceManager, module_files
 
 
@@ -56,15 +57,17 @@ class Orchestrator:
                 raise ValueError("projects are not enabled")
             module = self.module_dir(project_id)
             run.project_id, run.module_path = project_id, str(module)
-            run.kind = "feature" if module_files(module) else "module"
+            # A folder with a Bokeh entry is a module to extend; files without one (a dataset) are the input of a new module.
+            run.kind = "feature" if module_files(module) and find_entry(module) else "module"
             if mode == "change" and run.kind == "feature":
                 run.kind, run.stage, run.status = "change", RunStage.REVIEW, RunStatus.READY_FOR_REVIEW
             run.workspace_path = str(self.workspaces.create(run.id, with_module=False))
             self.projects.touch(project_id)
         else:
             run.workspace_path = str(self.workspaces.create(run.id))
+        provided = [f["path"] for f in module_files(run.module_path)] if run.kind == "module" and run.module_path else []
         run.append_event("run.created", {"goal": goal, "created_by": run.created_by, "provider": provider,
-                                         "project_id": project_id, "kind": run.kind})
+                                         "project_id": project_id, "kind": run.kind, **({"provided": provided} if provided else {})})
         return self.store.create(run)
 
     def delete_project(self, project_id: str) -> int:

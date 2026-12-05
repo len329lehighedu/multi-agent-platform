@@ -12,17 +12,20 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
-TIMEOUT = 120
+TIMEOUT = 420
 MAX_TABS = 6
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 CAPTURE = r"""
-import json, re, sys
+import json, re, sys, time
 from pathlib import Path
+FIRST_REPLY, QUIET, MAX_BUTTONS = 45, 1.5, 4
+SKIP = re.compile(r"reset|clear|delete|remove|download|export|upload", re.I)
 from playwright.sync_api import sync_playwright
 
 url, out, titles = sys.argv[1], Path(sys.argv[2]), json.loads(sys.argv[3])
@@ -51,6 +54,17 @@ with sync_playwright() as p:
     except Exception:
         pass
     result["app_rendered"] = app.locator("[class*='bk-']").count() > 0
+    frames = []  # times of Bokeh server messages: an action is finished when the server has answered and gone quiet
+    page.on("websocket", lambda ws: ws.on("framereceived", lambda _f: frames.append(time.monotonic())))
+
+    def settle():
+        clicked = time.monotonic()
+        while time.monotonic() - clicked < FIRST_REPLY and not any(t > clicked for t in frames):
+            page.wait_for_timeout(250)
+        while frames and time.monotonic() - frames[-1] < QUIET and time.monotonic() - clicked < FIRST_REPLY + 15:
+            page.wait_for_timeout(250)
+        page.wait_for_timeout(400)
+
     for index, title in enumerate(titles):
         if index:
             try:
@@ -63,9 +77,24 @@ with sync_playwright() as p:
             except Exception:
                 result["missing_tabs"].append(title)
                 continue
+        # Press the tab's actions (Train, Fit, Simulate...) the way a learner would, so plots show results and
+        # callbacks run; destructive buttons are left alone.
+        pressed = []
+        labels = [b.inner_text().strip() for b in app.locator(".bk-btn:visible").all()][:MAX_BUTTONS]
+        for label in labels:
+            if not label or SKIP.search(label):
+                continue
+            try:
+                app.locator(".bk-btn:visible").filter(has_text=re.compile("^" + re.escape(label) + "$")).first.click(timeout=3000)
+                settle()
+                pressed.append(label)
+            except Exception:
+                pass
         name = f"tab-{index + 1}.jpg"
         app.screenshot(path=str(out / name), type="jpeg", quality=70)
-        result["shots"].append({"name": f"tab {title}", "what": f"the app with the '{title}' tab open", "path": str(out / name)})
+        after = f", after pressing {', '.join(pressed)}" if pressed else ""
+        result["shots"].append({"name": f"tab {title}", "what": f"the app with the '{title}' tab open{after}", "path": str(out / name)})
+        result.setdefault("pressed", {})[title] = pressed
     browser.close()
 print(json.dumps(result))
 """
@@ -83,8 +112,39 @@ def available() -> bool:
     return CHROME.exists() or any(cache.glob("chromium-*"))
 
 
+def server_errors(log_text: str, limit: int = 4) -> list[str]:
+    """Python errors the Bokeh server logged while the browser used the app (a callback that raised).
+
+    Each is the last frame in the module's own code (not Bokeh or the standard library) and the exception,
+    which is what the Builder needs to fix it."""
+    found: list[str] = []
+    lines = log_text.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith("Traceback (most recent call last)"):
+            continue
+        frames, exception = [], ""
+        for follow in lines[index + 1:]:
+            if follow.startswith((" ", "\t")):
+                text = follow.strip()
+                if text.startswith("File ") and "site-packages" not in text and "/lib/python" not in text:
+                    frames.append(text)
+                continue
+            exception = follow.strip()
+            break
+        if not exception:
+            continue
+        text = (frames[-1] + ": " if frames else "") + exception
+        if text not in found:
+            found.append(text[:400])
+        if len(found) >= limit:
+            break
+    return found
+
+
 def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
-    """Screenshots of the page and each tab. Returns {"shots", "console_errors", "app_rendered", "missing_tabs"} or {"error"}."""
+    """Screenshots of the page and each tab, after pressing each tab's action buttons.
+
+    Returns {"shots", "console_errors", "app_rendered", "missing_tabs", "pressed"} or {"error"}."""
     titles = list(tab_titles[:MAX_TABS]) or [""]
     try:
         done = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles)],

@@ -29,7 +29,7 @@ from . import visual
 from .domain import Message, RunRecord, RunStage, RunStatus
 from .environment import module_environment_note
 from .providers.base import ModelRequest
-from .workspaces import Baseline, Snapshot, file_index, module_files, source_size
+from .workspaces import Baseline, Snapshot, file_index, module_files, provided_files, provided_files_note, source_size
 from .workflow import MANAGER, ArtifactRejected, PlanningWorkflow, _add_usage, condense, parse_agent_reply
 
 MAX_REPAIRS = 2
@@ -58,8 +58,10 @@ Report one result per test_plan case. Mark a case passed only when the test outp
 REVIEW_FORMAT = """
 Visual review: you see screenshots of the module just built, as a learner sees it, and the ui_spec it implements. Report only
 problems a learner would notice: the app or a plot missing or empty, text overlapping or cut off, axes without labels or units,
-a plot that does not answer its question, colours that break one meaning per colour, a broken layout, equations shown as raw
-$...$. Plots of a tab whose ui_spec update is "button" are empty until the learner presses it: that is expected, not an issue.
+a plot that does not answer its question, two series you cannot tell apart (same colour and line style), a broken layout,
+equations shown as raw $...$ or plain text, raw long floats in tables. Each tab was captured after pressing its buttons with the
+default settings (the caption says which): a plot that is still empty, or shows only a flat line, means a default or a callback is
+wrong, and that is an issue (name the default to change). A tab whose caption names no button pressed may be empty by design.
 Use verdict "fix" only for such problems, at most 6 issues, most important first; each `fix` names the file to change.
 Reply with one JSON object and nothing else:
 {"message": "at most 60 words", "question": null, "handoff_summary": "at most 30 words", "artifact": <visual_review described below>}
@@ -99,7 +101,8 @@ class ModuleBuilder:
                 raise ValueError("the plan is already approved")
             if run.status != RunStatus.READY_FOR_REVIEW:
                 raise ValueError("the plan can only be approved when the run is waiting for review")
-            if run.kind == "module" and self.list_files(run):
+            # Files the developer provided (a dataset) are the module's input, not a module.
+            if run.kind == "module" and {f["path"] for f in self.list_files(run)} - set(provided_files(run)):
                 raise ValueError("this project already has a module: start a new feature instead")
             self._claim_project(run)
             claimed = True
@@ -425,6 +428,7 @@ class ModuleBuilder:
                 ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, "key": f"file_set:{kind}", "project_id": run.project_id}))
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
+            checks.strip_folder_prefix(reply["artifact"], Path(run.module_path).name if run.module_path else None)
             errors = self._validate_file_set(reply["artifact"], design, existing)
             if not errors and run.kind == "module":
                 errors = checks.check_kit_usage(reply["artifact"])
@@ -447,6 +451,8 @@ class ModuleBuilder:
     def _validate_file_set(self, artifact, design, existing) -> list[str]:
         if not isinstance(artifact, dict):
             return ["artifact: a file_set object is required"]
+        if not isinstance(artifact.get("notes"), str):  # notes are for the human; a missing one is not worth a repair round
+            artifact["notes"] = ""
         errors = self.w.schemas.validate("file_set", artifact)
         if not errors:
             # A hidden placeholder (data/.gitkeep) is harmless noise: drop it instead of rejecting the whole file set.
@@ -522,8 +528,12 @@ class ModuleBuilder:
         for title in shots["missing_tabs"]:
             found.append({"where": f"tab {title}", "problem": f"The ui_spec tab '{title}' is not in the app.",
                           "fix": "Entry file: add the tab with exactly this title."})
+        for error in shots.get("server_errors", []):
+            found.append({"where": "app callback", "problem": f"Using the app raised an error on the server: {error}",
+                          "fix": "Fix the callback or engine function named in the error so the button works with the default settings."})
         self._emit(run_id, "visual.captured", {"shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"],
-                                               "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5]})
+                                               "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5],
+                                               "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", [])})
         review = self._designer_review(run_id, shots, ui, found)
         issues = (found + (review or {}).get("issues", []))[:8]
         self._emit(run_id, "visual.reviewed", {"verdict": "fix" if issues else "looks_right", "issues": issues})
@@ -815,6 +825,8 @@ class ModuleBuilder:
         if "task_spec" not in known:  # a direct change to an uploaded module: no plan, the files are the spec
             parts.append("This module was written outside the platform. Keep its structure, style and conventions.")
             return "\n\n".join(parts)
+        if run.kind == "module" and provided_files(run):
+            parts.append(provided_files_note(Path(run.module_path), provided_files(run)).strip())
         parts.append("task_spec (accepted):\n" + json.dumps(known["task_spec"], separators=(",", ":")))
         if condensed:
             if "ui_spec" in known:

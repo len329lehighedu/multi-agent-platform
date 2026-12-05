@@ -65,7 +65,14 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         info = previews.start(run.project_id, module, orchestrator.workspaces.project_dir(run.project_id))
         if info["state"] != "running":
             return {"error": f"the preview did not start: {info.get('message')}"}
-        return visual.capture(info["url"], out_dir, tab_titles)
+        log = orchestrator.workspaces.project_dir(run.project_id) / "preview-bokeh.log"
+        start = log.stat().st_size if log.is_file() else 0
+        result = visual.capture(info["url"], out_dir, tab_titles)
+        if log.is_file() and "error" not in result:
+            with log.open(encoding="utf-8", errors="replace") as handle:
+                handle.seek(start)
+                result["server_errors"] = visual.server_errors(handle.read())
+        return result
 
     if visual.available():
         builder.screenshots = screenshots

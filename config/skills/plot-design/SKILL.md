@@ -9,7 +9,9 @@ owner: designer
 
 **Every plot answers one question** (`question_answered`), has axis labels with units, and says its scale (`log` when values span orders of magnitude, such as a loss). Name the series it draws.
 
-**One meaning, one colour, in every tab:** `train` blue, `validation` orange, `truth` dark (exact or reference), `prediction` red; the design kit defines them. The selected series is drawn thick, the others thin. Legends sit top right and hide a series on click. Meaning never depends on colour alone: use line style or markers for truth against prediction.
+**One meaning, one colour, in every tab:** `train` blue, `validation` orange, `truth` dark (exact or reference), `prediction` red; the design kit defines them. When a plot shows several variables (x1, x2, species), colour by variable instead and give the meaning by line style: data or truth solid, model or prediction dashed; two series must never share colour and style. The selected series is drawn thick, the others thin. Legends sit top right and hide a series on click.
+
+**Defaults that show something.** Give every control a default, and choose them so that one click on the tab's action fills the main plot with the phenomenon: an initial condition away from equilibria (never all zeros for a dynamical system), a horizon long enough to see the effect, data that trains in seconds. Equations and discovered formulas are shown as math (LaTeX), not plain text.
 
 **Interaction.** Expensive work (training, fitting) runs on a button, never on a slider move; cheap views (a time cursor, a selection) update live. Later tabs refresh when opened, so lists of trained runs stay current. Hover shows the variable and value with units. A run-history table lets the learner restore any earlier run.
 

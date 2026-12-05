@@ -257,7 +257,8 @@ class ExternalFolderTests(Helpers):
 
     def build(self, client, project_id, goal="Build the module"):
         run_id = self.plan(client, project_id, goal)
-        client.post(f"/api/v1/runs/{run_id}/approve")
+        approved = client.post(f"/api/v1/runs/{run_id}/approve")
+        assert approved.status_code == 202, approved.get_json()
         return run_id, self.wait_settled(client, run_id)
 
     def test_new_module_is_built_in_its_own_folder_and_runs_on_its_own(self):

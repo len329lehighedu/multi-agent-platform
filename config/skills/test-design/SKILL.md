@@ -13,6 +13,8 @@ Map every case to criterion IDs. Choose the cheapest layer that can prove the cr
 
 **Model edge cases.** Threshold so high the model is empty (valid, must not crash); simulation divergence (must raise, not return zeros); extreme hyperparameters; the same seed reproduces the result; pooled trajectories are differentiated separately.
 
+**Defaults work.** One `ui_contract` case per tab: with the default settings, pressing the tab's action fills its main plot with data that is not constant (a flat line at an equilibrium is a failure) and leaves no error in the status. The platform also opens the built app in a browser, presses each tab's buttons and fails the review on any server error.
+
 **UI edge cases.** Test or predict with no trained model; double click on train; delete the selected run; switch tabs before any run; two sessions do not share state; upload then clear.
 
 Include at least one edge case per layer used. Write failing-condition assertions, not only happy paths. Determinism: fix every seed.

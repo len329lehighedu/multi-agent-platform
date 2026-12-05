@@ -1,0 +1,130 @@
+# Test campaign, December 2026
+
+Goal: the platform must build complete, polished, robust and scientifically correct modules end to end.
+Ten modules: five rebuilds of modules from `Python_based_Interactive_Scientific_Visualization` (to compare
+with the hand-built originals) and five new ones. Each module is run, diagnosed and fixed one at a time.
+Budget for the campaign: $20–30 (spend at the start: $0.54).
+
+How a run is driven: `scripts/campaign.py` (create project → prompt → answers each specialist question
+with its recommended answer → approves the plan → build → checks → visual review → QA). The prompts are in
+`docs/campaign/`. When an agent fails twice at the same step, the model is not upgraded automatically:
+each failure is diagnosed as either the agent misunderstanding (fix the skill, prompt or platform) or the
+request being unrealistic (fix intake or criteria).
+
+| # | Module | Kind | Compared with | Result | Cost |
+| --- | --- | --- | --- | --- | --- |
+| 1 | SINDy | rebuild | `SINDy/` | | |
+| 2 | Catalysis (OCM data) | rebuild | `catalysis_visualization/` | | |
+| 3 | Digital lab twin (PBR surrogate) | rebuild | `digital_lab_twin/` | | |
+| 4 | Bayesian optimization (PBR lutein) | rebuild | `bayesian_optimization/` | | |
+| 5 | SEIR with parameter fitting | rebuild | `SEIR_Model/` | | |
+| 6 | PINN, damped oscillator | new | | | |
+| 7 | Gaussian process regression | new | | | |
+| 8 | PCA | new | | | |
+| 9 | Decision tree and random forest | new | | | |
+| 10 | k-means clustering | new | | | |
+
+Not chosen: biodegradability classification (needs RDKit, not installed), ZECC and DAC (calculators or
+simulations with no learning step), lab Bayesian optimization (overlaps #4), reaction kinetics (too thin).
+
+---
+
+## 1. SINDy (rebuild)
+
+Prompt: [`docs/campaign/01-sindy.txt`](campaign/01-sindy.txt). Built-in systems (Van der Pol, pendulum,
+Lorenz) plus CSV upload; STLSQ written with numpy (pysindy is not installed in the platform's environment).
+
+### Attempt 1: failed at the Builder's design (cost $0.10)
+
+PM, Researcher (Sonnet, $0.09) and Designer passed first time. The Builder's `design_spec` was rejected twice
+with "tab 'train' has no file … (files under tabs/ now: none)".
+
+**Diagnosis: a platform fault, not the agent.** The design was complete, but every path started with the
+folder name (`SINDy_rebuild/tabs/train_tab.py`). The platform had told the Builder "New module in folder
+'SINDy_rebuild'", which invites that, and the rejection said "none" instead of naming the real problem, so
+the repair repeated the same mistake.
+
+Fixes:
+- `artifacts.strip_folder_prefix`: a leading `<Folder>/` or `./` on design and file-set paths is removed
+  before validation (normalize cosmetic mistakes instead of rejecting).
+- `check_design` now says "drop the 'src/' in front (write 'tabs/x.py', not 'src/tabs/x.py')" for any
+  other nesting.
+- The Builder is told "Every path is relative to the module folder: write `engine/model.py`, never
+  `SINDy_rebuild/engine/model.py`".
+- Regression test from the real rejected artifact: `tests/fixtures/rejected/sindy_folder_prefix.json`,
+  `tests/test_rejected_corpus.py`.
+
+Found while preparing module 2 (no API cost): a project whose folder holds only data (a developer
+uploads a CSV and asks for a module around it) was treated as a "feature" of an existing module, and the
+build refused with "this project already has a module". Now a folder without a Bokeh entry starts a new
+module; the files present at the start are recorded (`run.created.provided`), every agent is shown them
+(CSV columns, row count, first row) and told to build around them and never rewrite them.
+
+### Attempt 2: Retry from the failed step
+
+`POST /runs/{id}/retry` restarted at the Builder's design and kept PM, Researcher and Designer output, so the
+Researcher was not paid twice. Then:
+- Design rejected once for `data/.gitkeep` (fixed in one repair). Now the platform drops folder
+  placeholders from a design instead of rejecting it.
+- Test plan rejected once: a test for AC3 was labelled AC4. A genuine agent mistake that its repair fixed;
+  no rule added (not recurring).
+- Build: 29 files, 23 tests. One test failed (it compared term indices with names), fixed in one repair
+  round. Visual review asked to widen the control column; the fix passed the checks.
+- **Built: $0.15 for the whole module, 12 calls, Researcher (Sonnet) $0.09 of it.**
+
+### Using the module (the part tests do not see)
+
+I opened the module and pressed every button (script: a browser clicks each tab's buttons, then the
+Bokeh server log is read). The science is right: Van der Pol with noise 0 gives
+`dx1/dt = x2`, `dx2/dt = -x1 + 0.9998 x2 - 0.9998 x1^2 x2`, validation RMSE 1e-4. Problems a learner
+would hit:
+
+1. **Test tab default initial condition (0, 0) is the Van der Pol equilibrium**: Simulate draws a flat
+   line and RMSE 0. Unit tests passed because they never check that the default shows anything.
+2. Truth lines of x1 and x2 had the same dark colour (the "truth is dark" colour rule clashes with
+   several variables).
+3. Equations as monospace text; the runs table shows raw floats (`0.00009848089381`); fractional ticks on
+   a count axis.
+
+Two change requests fixed 1, 2 (Test/Predict) and 3 ($0.023 together, checks passed each time). The
+first fix wrote the equations as one LaTeX line with `x1` read as x·1; the second used one block per
+equation with subscripts. Left as is: data lines in the Train legend are still dark, and Val RMSE is
+written `+0.0001`.
+
+Why the platform missed these: the visual review screenshots each tab **before** any button is pressed,
+so button-driven plots were empty and the Designer was told that is expected; and a callback that raises
+on click is only logged by the Bokeh server, which nothing read.
+
+Fixes:
+- **Visual review now uses the app**: in each tab it presses the action buttons (not reset, clear, delete,
+  download or upload), waits until the Bokeh server has answered and gone quiet, then takes the screenshot.
+  The Designer is told which buttons were pressed and that an empty plot or a flat line after that is a
+  defect. (`visual.py`)
+- **Server errors become findings**: the Bokeh server log written during the capture is parsed; each
+  traceback becomes "Using the app raised an error on the server: tabs/x.py line N in f: IndexError …",
+  which goes to the Builder's visual fix. Tested on a real Bokeh log
+  (`tests/fixtures/bokeh_callback_error.log`).
+- Skills: `plot-design` (defaults must show the phenomenon after one click, never an equilibrium; with
+  several variables colour by variable and use line style for truth against model; equations as math),
+  `bokeh-ui-design` (NumberFormatter in tables, integer ticks for counts, one `$$…$$` block per equation
+  with subscripts, no degenerate defaults), `test-design` (one ui_contract case per tab: with defaults, the
+  action fills the main plot with non-constant data).
+- A missing `notes` field in a file set (a revision was rejected for it) is now filled with "" instead of
+  costing a repair round.
+
+### Compared with the hand-built SINDy
+
+| | Hand-built `SINDy/` | Agent rebuild |
+| --- | --- | --- |
+| Size | 5,355 lines | 1,555 lines (23 tests) |
+| Tabs | Train & Validate, Test, Predict, Ensemble | Train & Validate, Test, Predict |
+| Method | pysindy, ensembles | own STLSQ (numpy), derivative choice, Fourier terms |
+| Data | 4 systems as CSV files, multi-trajectory upload | 3 systems generated on the fly, single CSV upload with validation |
+| Diagnostics | residuals in time and frequency, true vs predicted scatter, leaderboard, xlsx log | coefficient bars, active terms, runs table |
+| Page | 6 sections, custom CSS | 6 sections in the design kit (very close look) |
+
+The rebuild is correct, clean and usable, at about a third of the scope. Missing compared with the
+original: the Ensemble tab, residual diagnostics, multi-trajectory upload, and the run history export.
+These would be features ("New feature") rather than part of the first build.
+
+**Total for module 1: $0.17** (build $0.15, two revisions $0.02). Campaign spend so far: $0.72.

@@ -1,0 +1,11 @@
+Build a module that teaches SINDy (Sparse Identification of Nonlinear Dynamics): learners discover the governing equations of a dynamical system from time-series data.
+
+Data: three built-in systems generated with scipy solve_ivp, the Van der Pol oscillator (mu = 1), a damped nonlinear pendulum and the Lorenz system, with adjustable measurement noise and a random seed. Learners can also upload their own CSV with columns t, x1, x2, ... (one trajectory); a malformed file must give a clear message, never a crash.
+
+Method: implement sequentially thresholded least squares (STLSQ) yourself with numpy; do not use pysindy. Candidate library: polynomials up to a chosen degree, optionally with sin/cos terms. Derivatives by central finite differences or by finite differences on Savitzky-Golay smoothed data.
+
+Train & Validate tab: choose the system, noise and seed, the train/validation split by time, the polynomial degree (1 to 5), whether to add Fourier terms, the threshold, the ridge alpha and the derivative method; a Fit button. Show the discovered equations, the validation trajectory of the discovered model against the data, a bar chart of the coefficients, and a table of all fitted runs.
+Test tab: pick a fitted run, simulate it from a new initial condition and compare it with the true system (trajectories and RMSE).
+Predict tab: set an initial condition and a horizon and forecast with the discovered model next to the true system, so learners see where the forecast drifts.
+
+Acceptance: on the Van der Pol data with noise 0, degree 3 and threshold 0.1, the discovered model has exactly the nonzero terms of the true equations, each coefficient within 5% of its true value; fitting with the same seed and settings twice gives identical coefficients; uploading a CSV without a t column shows an error message instead of raising.

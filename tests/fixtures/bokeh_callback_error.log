@@ -1,0 +1,58 @@
+2026-12-05 16:17:54,732 Starting Bokeh server version 3.8.2 (running on Tornado 6.6)
+2026-12-05 16:17:54,734 User authentication hooks NOT provided (default user enabled)
+2026-12-05 16:17:54,735 Bokeh app running at: http://localhost:5099/broken
+2026-12-05 16:17:54,735 Starting Bokeh server with process id: 94588
+2026-12-05 16:17:59,212 WebSocket connection opened
+2026-12-05 16:17:59,213 ServerConnection created
+2026-12-05 16:18:01,769 error handling message
+ message: Message 'PATCH-DOC' content: {'events': [{'kind': 'MessageSent', 'msg_type': 'bokeh_event', 'msg_data': {'type': 'event', 'name': 'button_click', 'values': {'type': 'map', 'entries': [['model', {'id': 'p1009'}]]}}}]} 
+ error: IndexError('list index out of range')
+Traceback (most recent call last):
+  File "/venv/lib/python3.14/site-packages/bokeh/server/protocol_handler.py", line 94, in handle
+    work = await handler(message, connection)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/server/session.py", line 94, in _needs_document_lock_wrapper
+    result = func(self, *args, **kwargs)
+  File "/venv/lib/python3.14/site-packages/bokeh/server/session.py", line 286, in _handle_patch
+    message.apply_to_document(self.document, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/protocol/messages/patch_doc.py", line 104, in apply_to_document
+    invoke_with_curdoc(doc, lambda: doc.apply_json_patch(self.payload, setter=setter))
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/document/callbacks.py", line 453, in invoke_with_curdoc
+    return f()
+  File "/venv/lib/python3.14/site-packages/bokeh/protocol/messages/patch_doc.py", line 104, in <lambda>
+    invoke_with_curdoc(doc, lambda: doc.apply_json_patch(self.payload, setter=setter))
+                                    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/document/document.py", line 401, in apply_json_patch
+    DocumentPatchedEvent.handle_event(self, event, setter)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/document/events.py", line 244, in handle_event
+    event_cls._handle_event(doc, event)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/document/events.py", line 279, in _handle_event
+    cb(event.msg_data)
+    ~~^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/document/callbacks.py", line 400, in trigger_event
+    model._trigger_event(event)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/util/callback_manager.py", line 111, in _trigger_event
+    self.document.callbacks.notify_event(cast(Model, self), event, invoke)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/document/callbacks.py", line 262, in notify_event
+    invoke_with_curdoc(doc, callback_invoker)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/venv/lib/python3.14/site-packages/bokeh/document/callbacks.py", line 453, in invoke_with_curdoc
+    return f()
+  File "/venv/lib/python3.14/site-packages/bokeh/util/callback_manager.py", line 105, in invoke
+    cast(EventCallbackWithoutEvent, callback)()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/work/Module/tabs/broken.py", line 8, in on_fit
+    status.text = str(engine_fit(5))
+                      ~~~~~~~~~~^^^
+  File "/work/Module/tabs/broken.py", line 5, in engine_fit
+    return [1, 2][k]
+           ~~~~~~^^^
+IndexError: list index out of range
+2026-12-05 16:18:47,423 WebSocket connection closed: code=1001, reason=None
+Received signal 15, shutting down

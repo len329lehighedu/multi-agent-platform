@@ -9,6 +9,8 @@ Implement the `ui_spec` exactly: its tabs, controls (ids and `hyperparameter` na
 
 **Design kit.** Import sizes, colours and helpers from `module_theme` (`CONTROL_WIDTH`, `MAIN_HEIGHT`, `DIAGNOSTIC_HEIGHT`, `COLORS`, `PALETTE`, `FOCUS_WIDTH`, `CONTEXT_WIDTH`, `section_label`, `status_div`, `ok`, `error`) and set `curdoc().theme = THEME` in the entry before `add_root`. The platform writes `module_theme.py`; do not write it. Layout: `row(column(controls..., width=CONTROL_WIDTH), main_plot, sizing_mode="stretch_width")`, then `section_label(...)` and a `row` of diagnostics.
 
+**Readable output.** Numbers in tables use `NumberFormatter(format="0.000")` (or `"0.00e+0"` for tiny or huge values), never raw floats. Counts get integer ticks (`p.yaxis.ticker = SingleIntervalTicker(interval=1)`). Equations go in a `Div` as LaTeX, one `$$ ... $$` block per equation (`$$\dot{x}_1 = 1.00\,x_2$$`): subscripts as `x_1`, never `x1`. Use the ui_spec defaults; never default to a degenerate state (an equilibrium initial condition, an empty selection).
+
 **Plots that read correctly.** Colour by a category with `factor_cmap("label", palette, factors)` and string factors; `color="label"` draws nothing. Fit axis ranges to the data with a small margin when differences are small; log axes via `y_axis_type="log"`.
 
 **Bokeh API rules unit tests miss** (after the tests the platform loads the entry as a Bokeh app and renders every page; a violation fails the build):

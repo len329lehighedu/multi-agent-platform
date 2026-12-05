@@ -1,0 +1,11 @@
+Build a module that teaches Gaussian process regression: how the kernel and its hyperparameters shape the prior, the posterior and its uncertainty, and how hyperparameters are learned from data.
+
+Data: a built-in 1-D function (choice of a smooth sine, a function with a sharp step, and a periodic signal with a trend) sampled at N noisy points (sliders for N, noise and seed), plus the option to click on the plot to add points.
+
+Implement the GP yourself with numpy (Cholesky solve; RBF, Matern 3/2 and periodic kernels, plus a white noise term); use scikit-learn's GaussianProcessRegressor only in a test to check your posterior mean.
+Prior tab: choose a kernel and its length scale, signal variance and period; show five samples from the prior and the kernel as a function of distance.
+Fit tab: the posterior mean with a 95% band, the true function and the training points, with sliders for the hyperparameters; a Learn hyperparameters button that maximizes the log marginal likelihood (scipy.optimize with restarts) and shows the learned values; a heat map of the log marginal likelihood over length scale and noise with the optimum marked.
+Test tab: held-out points: RMSE, the share of points inside the 95% band (calibration), and the standardized residuals.
+Predict tab: a slider for x, including outside the data range, showing the predicted mean and standard deviation, so learners see the uncertainty grow away from the data.
+
+Acceptance: the posterior mean matches scikit-learn's with the same fixed kernel to 1e-6; with the default data the learned hyperparameters give a higher log marginal likelihood than the defaults; between 85% and 100% of held-out points fall inside the 95% band with learned hyperparameters on the smooth sine; the same seed gives identical results. Do not state any other numeric thresholds.

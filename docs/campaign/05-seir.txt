@@ -1,0 +1,10 @@
+Build an epidemic module with an SEIR model in which learners first simulate an outbreak, then fit the model to noisy case data and forecast.
+
+Model: S, E, I, R for a population N, with transmission rate beta, incubation rate sigma, recovery rate gamma and an optional social-distancing factor that multiplies beta from a chosen day onward; solve with scipy solve_ivp. Show R0 = beta/gamma.
+
+Simulate tab: sliders for beta, sigma, gamma, N, initial infected, distancing strength and its start day; the four compartments over 0 to 300 days and the daily new infections; updates live.
+Data tab: generate "observed" daily new cases from hidden true parameters with Poisson or negative binomial noise and a seed, with a choice of how many days are observed (e.g. 40 to 120); plot them.
+Fit tab: estimate beta, sigma and gamma from the observed days by least squares (scipy.optimize.least_squares, in log space, with bounds); a Fit button; show the fitted curve on the data, the estimated parameters and R0 next to the hidden true values, and the residuals.
+Forecast tab: forecast the rest of the epidemic from the fitted parameters with an uncertainty band from refitting on bootstrap resamples (number of resamples slider, small default), against the true curve, so learners see how forecasts made early in an outbreak are uncertain.
+
+Acceptance: with 100 observed days and the default noise and seed, the fitted R0 is within 15% of the true R0; the same seed gives identical fits; the forecast band at day 200 is wider when 40 days are observed than when 100 days are observed. Do not state any other numeric thresholds.

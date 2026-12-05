@@ -1,0 +1,12 @@
+Build a module that teaches decision trees and random forests for classification, and why averaging many trees reduces overfitting.
+
+Data: built-in 2-D datasets so decision boundaries can be drawn (two moons, concentric circles, and noisy XOR from scikit-learn generators) with sliders for the number of points, noise and seed, plus scikit-learn's bundled breast cancer dataset as a higher-dimensional case.
+
+Use scikit-learn's DecisionTreeClassifier and RandomForestClassifier.
+Tree tab: max depth, min samples per leaf and the split criterion; a Train button; the decision boundary over the 2-D data with train and test points, train and test accuracy, and a drawing of the top levels of the tree (nodes with their split rule, impurity and class counts).
+Forest tab: number of trees, max depth, max features and bootstrap on/off; the forest's decision boundary next to that of a single tree, and test accuracy against the number of trees (1 to 200) with the single-tree accuracy as a reference line.
+Tune tab: train and validation accuracy (5-fold cross-validation) against max depth for a tree and a forest, so learners see the overfitting gap; the best depth marked.
+Importance tab (breast cancer data): impurity-based and permutation feature importances side by side; the confusion matrix on the test set.
+Predict tab: click a point on the 2-D plane (or use x and y sliders) to see the predicted class and the share of trees voting for it.
+
+Acceptance: on two moons with noise 0.3, the forest with 100 trees has a higher test accuracy than a single unpruned tree with the same seed; on breast cancer the forest's test accuracy is above 0.9; the same seed gives identical results. Do not state any other numeric thresholds.

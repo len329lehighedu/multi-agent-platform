@@ -37,6 +37,41 @@ def source_size(root: Path) -> int:
     return sum(item["bytes"] for item in module_files(root) if Path(item["path"]).suffix in TEXT_SUFFIXES)
 
 
+def provided_files(run) -> list[str]:
+    """Files that were in a new module's folder when its run was created (recorded in `run.created`)."""
+    created = next((e for e in run.events if e.type == "run.created"), None)
+    return list(created.data.get("provided", [])) if created else []
+
+
+def provided_files_note(root: Path, only: list[str], limit: int = 20) -> str:
+    """For a new module whose folder already holds files (a dataset the developer uploaded): what is there.
+
+    CSV files show their columns, row count and first rows, so agents design around the real data instead
+    of guessing its shape. Empty when the folder is empty."""
+    wanted = set(only)
+    files = [item for item in module_files(root) if item["path"] in wanted]
+    if not files:
+        return ""
+    lines = []
+    for item in files[:limit]:
+        path = Path(root) / item["path"]
+        line = f"- {item['path']} ({item['bytes']:,} B)"
+        if path.suffix.lower() in (".csv", ".tsv", ".txt") and item["bytes"] > 0:
+            try:
+                with path.open(encoding="utf-8", errors="replace") as handle:
+                    head = [next(handle, "").rstrip("\n") for _ in range(3)]
+                    rows = sum(1 for _ in handle) + len([h for h in head[1:] if h])
+                line += f": {rows:,} data rows; header: {head[0][:600]}; first row: {head[1][:300]}"
+            except OSError:
+                pass
+        lines.append(line)
+    if len(files) > limit:
+        lines.append(f"- … and {len(files) - limit} more file(s)")
+    return ("The module folder already holds these files, provided by the developer (usually data). Build the module "
+            "around them: read them by their relative path from the module folder, keep them, never list them in the "
+            "design or rewrite them, and test against them.\n" + "\n".join(lines) + "\n\n")
+
+
 def file_index(root: Path, limit: int = 120) -> str:
     """A cheap map of the module for the Builder: each text file with its size and what it defines.
 

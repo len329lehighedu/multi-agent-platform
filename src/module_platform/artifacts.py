@@ -185,6 +185,11 @@ def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] 
         elif Path(path).suffix not in ALLOWED_SUFFIXES:
             errors.append(f"files: {path} has a file type the Builder cannot write (allowed: {', '.join(sorted(ALLOWED_SUFFIXES))})")
     known = paths | (existing or set())
+    nested = sorted(p for p in paths if re.search(r"^[^/]+/(tabs|engine|templates|tests)/", p))
+    if nested:
+        top = nested[0].split("/")[0]
+        errors.append(f"files: paths are relative to the module folder, so drop the '{top}/' in front "
+                      f"(write '{nested[0][len(top) + 1:]}', not '{nested[0]}')")
     tab_files = sorted(p for p in known if p.startswith("tabs/"))
     for tab in tabs:
         if f"tabs/{tab['id']}_tab.py" not in known and f"tabs/{tab['id']}.py" not in known:
@@ -270,6 +275,32 @@ def safe_relative_path(path: str) -> bool:
     parts = path.replace("\\", "/").split("/")
     return bool(path) and not path.startswith(("/", "~")) and "\\" not in path and all(p not in ("", ".", "..") for p in parts) \
         and not any(p.startswith(".") for p in parts)
+
+
+def strip_folder_prefix(artifact, folder: str | None) -> list[str]:
+    """Paths are relative to the module folder. Agents sometimes write `<Folder>/engine/x.py` or `./engine/x.py`:
+    fix that in place (a design_spec's or file_set's `files[].path` and `delete`) instead of rejecting the artifact.
+    Returns the paths that were changed."""
+    if not isinstance(artifact, dict):
+        return []
+    prefixes = ["./"] + ([f"{folder}/"] if folder else [])
+    changed = []
+
+    def fix(path):
+        if not isinstance(path, str):
+            return path
+        for prefix in prefixes:
+            if path.startswith(prefix) and len(path) > len(prefix):
+                changed.append(path)
+                return path[len(prefix):]
+        return path
+
+    for item in artifact.get("files", []) if isinstance(artifact.get("files"), list) else []:
+        if isinstance(item, dict) and "path" in item:
+            item["path"] = fix(item["path"])
+    if isinstance(artifact.get("delete"), list):
+        artifact["delete"] = [fix(p) for p in artifact["delete"]]
+    return changed
 
 
 def hidden_placeholder(path: str) -> bool:

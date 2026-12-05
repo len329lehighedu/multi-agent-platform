@@ -1,0 +1,16 @@
+Build a module that teaches Bayesian optimization by finding the operating conditions that maximize lutein production in a simulated photobioreactor. Running the simulator is the "expensive experiment".
+
+Simulator: this ODE for biomass C_X (g/L), nitrate C_N (g/L) and lutein C_L (mg/L), solved from 0 to 150 h with C_L(0) = 0:
+I = 2*I0*exp(-0.12*10*C_X); mu = 0.152*I/(I + 142.8 + I^2/214.2); k = 0.7*I/(I + 320.6 + I^2/480.9)
+dC_X/dt = mu*C_N*C_X/(C_N + 0.03) - 5.95e-3*C_X
+dC_N/dt = -0.305*mu*C_N*C_X/(C_N + 0.03) + F_in*C_N_in
+dC_L/dt = k*C_N*C_X/(C_N + 0.01) - 2.06e-3*C_L*C_X
+The objective is the final lutein concentration. Decision variables with range sliders for their bounds: light I0 (100 to 200), inlet flow F_in (0.001 to 0.015), inlet nitrate C_N_in (5 to 15), initial nitrate C_N0 (0.2 to 2), initial biomass C_x0 (0.2 to 2).
+
+Use scikit-learn's GaussianProcessRegressor (Matern kernel, inputs scaled to the unit cube) as the surrogate and implement the acquisition functions yourself: expected improvement, probability of improvement and upper confidence bound (with its kappa slider); maximize the acquisition over random candidates.
+Setup tab: bounds, initial design (random or Latin hypercube, number of initial points), seed; a Run initial design button and a table of experiments.
+Optimize tab: a Suggest next experiment button (shows the suggested point with predicted mean and standard deviation), a Run experiment button, and a Run 10 steps button; a convergence plot of the best value against the experiment number, and for a chosen variable a 1-D slice of the surrogate mean with a 95% band, the acquisition function and the sampled points.
+Compare tab: run the same budget of experiments with pure random search and show both convergence curves.
+Result tab: the best conditions found and the simulated trajectories of C_X, C_N and C_L for them.
+
+Acceptance: with the default bounds and seed, 10 initial points plus 20 Bayesian steps reach a best lutein at least as high as 30 random experiments with the same seed; the same seed gives identical suggestions; the simulator never raises for any point inside the bounds. Do not state any other numeric thresholds.

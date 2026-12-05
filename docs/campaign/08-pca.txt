@@ -1,0 +1,11 @@
+Build a module that teaches principal component analysis on real data: learners see what the components are, how much variance they keep, and how well data can be reconstructed from a few of them.
+
+Data: choose between scikit-learn's bundled wine dataset (13 chemical measurements, 3 cultivars) and the handwritten digits dataset (8x8 images), both loaded offline with sklearn.datasets; for wine, a checkbox to standardize the features.
+
+Implement PCA yourself with numpy (SVD of the centered data) and check it against sklearn.decomposition.PCA in the tests.
+Explore tab: the data before PCA: a scatter of any two original features coloured by class and the feature correlation heatmap.
+Components tab: the explained variance ratio per component with the cumulative curve (mark the number of components for 90%), the scatter of the data on PC1 against PC2 (or any two chosen components) coloured by class, and the loadings of a chosen component (a bar chart for wine, an 8x8 image for digits).
+Reconstruct tab: a slider for the number of components k; the reconstruction error against k, and for a chosen sample the original next to its reconstruction (a bar chart for wine, images for digits).
+Project tab: for wine, sliders for the 13 measurements of a new sample (defaults at the dataset means) show where it lands in the PC1-PC2 plane among the known cultivars; for digits, choose a test image and see its position and its reconstruction.
+
+Acceptance: explained variance ratios match scikit-learn's to 1e-8; reconstruction with all components recovers the data to 1e-8; the reconstruction error never increases as k grows; on standardized wine data the first two components explain more than 50% of the variance. Do not state any other numeric thresholds.

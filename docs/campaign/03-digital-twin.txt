@@ -1,0 +1,15 @@
+Build a "digital lab twin" module: a neural network learns to imitate a photobioreactor that produces lutein, so learners see how a data-driven surrogate is trained, evaluated and used for prediction.
+
+The reactor (the ground truth) is this ODE system for biomass C_X (g/L), nitrate C_N (g/L) and lutein C_L (mg/L) over 0 to 150 h:
+I = 2*I0*exp(-0.12*10*C_X); mu = 0.152*I/(I + 142.8 + I^2/214.2); k = 0.7*I/(I + 320.6 + I^2/480.9)
+dC_X/dt = mu*C_N*C_X/(C_N + 0.03) - 5.95e-3*C_X
+dC_N/dt = -0.305*mu*C_N*C_X/(C_N + 0.03) + F_in*C_N_in
+dC_L/dt = k*C_N*C_X/(C_N + 0.01) - 2.06e-3*C_L*C_X
+Inputs: light I0 (100 to 200), inlet flow F_in (0.001 to 0.015), inlet nitrate C_N_in (5 to 15), initial nitrate C_N0 (0.2 to 2), initial biomass C_x0 (0.2 to 2); C_L starts at 0.
+
+Data tab: generate N simulated experiments (default 60) with random inputs from a seed, 100 time steps each, optional measurement noise; plot a few trajectories.
+Train tab: an MLP (PyTorch, CPU) maps the state and inputs at one time step to the state at the next; split by experiment into train/validation/test; sliders for hidden units, epochs, learning rate and batch size, a loss select (MSE or MAE); a Train button; loss curves for train and validation on a log scale; a table of training runs.
+Evaluate tab: for a test experiment, the autoregressive rollout of the network against the ODE for all three species, a parity plot and the test RMSE per species.
+Predict tab: sliders for the five inputs; the network's predicted trajectories next to the true ODE, and the predicted final lutein.
+
+Acceptance: with the default settings the test rollout RMSE of biomass is below 20% of its mean value; the same seed gives identical results; training takes under 60 seconds on CPU. Do not state any other numeric thresholds.

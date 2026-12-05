@@ -27,7 +27,7 @@ from .orchestrator import Orchestrator
 from .providers.base import ModelProvider, ModelRequest
 from .skills import SkillLibrary
 from .layout import entry_stem
-from .workspaces import file_index, module_files
+from .workspaces import file_index, module_files, provided_files, provided_files_note
 
 MANAGER = "project_manager"
 
@@ -269,7 +269,10 @@ class PlanningWorkflow:
         existing = {f["path"] for f in module_files(Path(run.module_path))} if run.kind == "feature" and run.module_path else None
         prefix = module_environment_note(run.module_path) if agent.id in ("researcher", "builder") else ""
         if existing is None and run.module_path and agent.id == "builder":
-            prefix += f"New module in folder '{Path(run.module_path).name}': name the Bokeh entry file {entry_stem(Path(run.module_path).name)}.py.\n\n"
+            prefix += (f"New module. Name the Bokeh entry file {entry_stem(Path(run.module_path).name)}.py. Every path is relative "
+                       f"to the module folder: write `engine/model.py`, never `{Path(run.module_path).name}/engine/model.py`.\n\n")
+        if existing is None and run.module_path:
+            prefix += provided_files_note(Path(run.module_path), provided_files(run))
         messages = [{"role": "user", "content": prefix + self._feature_note(run, existing) + self._context(run, step, resumed, known)}]
         usage: dict = {}
         started = time.monotonic()
@@ -283,6 +286,12 @@ class PlanningWorkflow:
             question = reply["question"] if step.may_ask and not resumed else None
             if question or not step.artifact:
                 break
+            if step.artifact == "design_spec":
+                checks.strip_folder_prefix(reply["artifact"], Path(run.module_path).name if run.module_path else None)
+                if isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list):
+                    # A folder placeholder (data/.gitkeep) is noise: drop it rather than reject the design.
+                    reply["artifact"]["files"] = [f for f in reply["artifact"]["files"]
+                                                  if not (isinstance(f, dict) and checks.hidden_placeholder(str(f.get("path", ""))))]
             errors = self._validate(step, reply["artifact"], known, existing)
             if not errors:
                 break

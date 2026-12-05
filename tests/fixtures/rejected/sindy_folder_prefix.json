@@ -1,0 +1,1005 @@
+{
+ "note": "Live SINDy run 2026-12-05: Haiku prefixed every design path with the module folder name and was rejected twice.",
+ "folder": "SINDy_rebuild",
+ "task_spec": {
+  "title": "Learning SINDy: discovering governing equations from time series",
+  "learner_audience": "Learners new to dynamical systems and system identification; interactive exploration in a browser.",
+  "learning_objectives": [
+   "Explain how sparse regression over a candidate function library recovers governing equations from trajectory data.",
+   "Observe how measurement noise, library degree, threshold and derivative method affect which terms are discovered.",
+   "Judge where a discovered model's forecast drifts from the true system and why."
+  ],
+  "tags": [
+   "equation_discovery",
+   "time_series",
+   "regression",
+   "optimization"
+  ],
+  "data": {
+   "source": "both",
+   "description": "Three built-in systems integrated with scipy solve_ivp: Van der Pol (mu = 1), a damped nonlinear pendulum, and the Lorenz system; adjustable additive measurement noise and random seed. Optional user CSV with columns t, x1, x2, ... representing a single trajectory; malformed files must produce a clear error message."
+  },
+  "capabilities": [
+   "train",
+   "test",
+   "predict"
+  ],
+  "constraints": {
+   "max_train_seconds": 20,
+   "notes": "Method fixed to sequentially thresholded least squares implemented in numpy (no pysindy). Candidate library: polynomials up to degree 5, optional sin/cos terms. Derivatives by central finite differences or finite differences on Savitzky-Golay smoothed data. Train/validation split is by time. Controls: system, noise, seed, polynomial degree (1 to 5), Fourier terms on/off, threshold, ridge alpha, derivative method, Fit button; table of all fitted runs."
+  },
+  "acceptance_criteria": [
+   {
+    "id": "AC1",
+    "statement": "On Van der Pol data with noise 0, degree 3 and threshold 0.1, the discovered model has exactly the nonzero terms of the true equations, and each nonzero coefficient is within 5% of its true value.",
+    "verification": "scientific_oracle"
+   },
+   {
+    "id": "AC2",
+    "statement": "Fitting twice with the same system, noise, seed and settings produces identical coefficients.",
+    "verification": "unit_test"
+   },
+   {
+    "id": "AC3",
+    "statement": "Uploading a CSV without a t column shows a visible error message and does not raise an exception.",
+    "verification": "unit_test"
+   },
+   {
+    "id": "AC4",
+    "statement": "Malformed uploads of any other kind (non-numeric values, empty file, a single column, inconsistent row length) show a visible error and never crash the app.",
+    "verification": "unit_test"
+   },
+   {
+    "id": "AC5",
+    "statement": "The Train & Validate tab shows the discovered equations, a validation trajectory against the data, a coefficient bar chart and a table of all fitted runs after a successful fit.",
+    "verification": "ui_contract_test"
+   },
+   {
+    "id": "AC6",
+    "statement": "The Test tab simulates a selected fitted run from a new initial condition and reports trajectories against the true system together with RMSE.",
+    "verification": "ui_contract_test"
+   },
+   {
+    "id": "AC7",
+    "statement": "The Predict tab forecasts from a user-set initial condition and horizon, showing the discovered model next to the true system.",
+    "verification": "browser_check"
+   },
+   {
+    "id": "AC8",
+    "statement": "Every control callback in all tabs executes without error, and the description pages match the actual controls and behaviour.",
+    "verification": "browser_check"
+   }
+  ],
+  "assumptions": [
+   "The true equations of the three built-in systems are used as reference for the oracle check; the Van der Pol mu = 1 reference is the standard form.",
+   "Uploaded CSVs contain one trajectory with uniformly or near-uniformly spaced t; irregular spacing is handled or rejected with a message, not silently."
+  ],
+  "budget": {
+   "max_repair_cycles": 2
+  }
+ },
+ "research_brief": {
+  "output_type": "governing_equation",
+  "method": {
+   "name": "STLSQ sparse regression (SINDy) in numpy",
+   "family": "Sparse regression over a candidate function library",
+   "rationale": "The required output is an explicit, interpretable equation per state variable, so sparse regression is the right family. Library Theta(X) holds monomials up to degree d (including the constant), plus sin(x_i) and cos(x_i) when Fourier is on. Solve dX/dt = Theta Xi. STLSQ loop: ridge least squares, zero coefficients with |xi| < threshold, refit on the surviving terms, repeat until the support is unchanged (max 10 iterations). Columns are scaled internally for conditioning (needed for Lorenz at degree 5), and the threshold is applied to coefficients in original units so it keeps its meaning. Ridge is (A^T A + alpha I). Derivatives are computed separately on the train and validation segments, with edge samples dropped, so no information crosses the split. Methods: central differences (np.gradient interior) or Savitzky-Golay (fixed window 21, polyorder 3) followed by central differences. Validation: integrate the discovered model with solve_ivp (RK45) from the first observed validation state and compare it with the data (state RMSE). Blow-up or non-finite output is caught, reported as 'diverged' and never crashes. Assumptions: uniform sampling, the true terms are in the library, low to moderate noise (finite-difference derivatives amplify noise), and trajectories rich enough to make the library columns independent. Interpretation: the learner receives equations, not a black-box predictor.",
+   "rejected": [
+    {
+     "name": "Neural ODE / neural network vector field",
+     "reason": "Gives a numerical predictor, not a concise interpretable equation, and needs more data and compute. It does not meet the fixed STLSQ requirement."
+    },
+    {
+     "name": "Symbolic regression (genetic programming)",
+     "reason": "Needs a package that is not installed, is slow and non-deterministic on CPU within 20 s, and its search is harder to teach than a sparsity threshold."
+    },
+    {
+     "name": "LASSO / ElasticNet via scikit-learn",
+     "reason": "Shrinks the surviving coefficients (biased by more than 5%), has no hard-threshold support selection, and hides the algorithm the module teaches."
+    },
+    {
+     "name": "Weak-form SINDy / derivative-free integral fit",
+     "reason": "More noise-robust, but beyond the specified method and the learner level. Mention as an extension only."
+    }
+   ]
+  },
+  "data_contract": {
+   "columns": [
+    {
+     "name": "t",
+     "unit": "s (arbitrary time unit for uploads)",
+     "description": "Time, first column, strictly increasing, near-uniform spacing."
+    },
+    {
+     "name": "x1",
+     "unit": "state units",
+     "description": "First state variable. Van der Pol: x. Pendulum: angle in rad. Lorenz: x."
+    },
+    {
+     "name": "x2",
+     "unit": "state units",
+     "description": "Second state variable. Van der Pol: dx/dt. Pendulum: angular velocity in rad/s. Lorenz: y. Uploads may have x2..xn (n<=6)."
+    },
+    {
+     "name": "x3",
+     "unit": "state units",
+     "description": "Lorenz only: z."
+    }
+   ],
+   "constraints": [
+    "Upload: CSV with header, first column named exactly 't', at least one further numeric column named x1, x2, ... in order; a missing t column gives an error message naming it.",
+    "All values numeric and finite (no NaN/inf, no text); at least 100 rows; file at most 5 MB; consistent row length; non-empty.",
+    "t strictly increasing; max|dt - median dt| / median dt <= 0.01, otherwise reject with a message (no silent resampling).",
+    "At most 6 state columns, and the library size must stay <= 500 terms (otherwise ask the learner to lower the degree).",
+    "Every upload failure (empty, single column, ragged rows, non-numeric, no t, unparsable) returns a human-readable message from a validator that never raises.",
+    "Built-ins (simulated, known truth, solve_ivp RK45 rtol 1e-10 atol 1e-12, t in [0,20], dt=0.01, 2001 points): Van der Pol x1'=x2, x2'=(1-x1^2)x2-x1, IC (-2,1)? Use IC (0.5,0.5), so the transient is included. Pendulum x1'=x2, x2'=-0.2 x2-4 sin x1, IC (2.0,0). Lorenz sigma=10, rho=28, beta=8/3, IC (-8,7,27).",
+    "Noise: additive Gaussian, sd = noise_sd x std of each state column on the full trajectory, drawn from np.random.default_rng(seed); noise is added to observations only, and truth for Test/Predict is noise-free.",
+    "Test/Predict true-system comparison exists only for built-ins; for uploads the Test tab compares against the observed data (no true system), and the UI should state this."
+   ],
+   "split": {
+    "strategy": "Time-based hold-out: first train_fraction of samples train, remaining samples validate. Derivatives and smoothing are computed per segment, and the validation rollout starts at the first validation observation.",
+    "train_fraction": 0.7,
+    "leakage_guard": "Library, scaling and derivatives are computed from the training segment only, and the validation segment is used only to score the rollout."
+   }
+  },
+  "hyperparameters": [
+   {
+    "name": "noise_sd",
+    "default": 0,
+    "range": "0 to 0.1, in fractions of each state's standard deviation",
+    "effect": "Measurement noise level. Up: finite-difference derivatives get noisy, so spurious terms appear, true terms vanish, or the rollout diverges. Savitzky-Golay delays this. Default 0 gives exact recovery.",
+    "ui_control": "slider"
+   },
+   {
+    "name": "train_fraction",
+    "default": 0.7,
+    "range": "0.4 to 0.9",
+    "effect": "Share of the time axis used to fit. Down: too little of the attractor, so coefficients are poor or terms are missed and the validation rollout is long and drifts. Up: a short validation window.",
+    "ui_control": "slider"
+   },
+   {
+    "name": "poly_degree",
+    "default": 3,
+    "range": "integer 1 to 5; degree 5 on 3 states gives 56 terms per equation, still fast",
+    "effect": "Library capacity. Too low: the true term is missing and the model compensates with wrong terms. Too high: more candidates, collinearity, spurious terms with noise.",
+    "ui_control": "slider"
+   },
+   {
+    "name": "use_fourier",
+    "default": false,
+    "range": "on/off",
+    "effect": "Adds sin(x_i) and cos(x_i) for every state. Needed to find the pendulum's sin(x1) term exactly. Adds correlated columns, so with polynomials it can make recovery ambiguous.",
+    "ui_control": "select"
+   },
+   {
+    "name": "threshold",
+    "default": 0.1,
+    "range": "0.01 to 1.0 (coefficient magnitude, original units)",
+    "effect": "Hard-thresholding cut-off. Low: dense, overfit equations. High: true small terms removed, possibly an all-zero model (valid, shown as x'=0).",
+    "ui_control": "slider"
+   },
+   {
+    "name": "ridge_alpha",
+    "default": 1e-06,
+    "range": "1e-8 to 1.0, log scale",
+    "effect": "L2 regularisation in each least-squares solve. Tiny: exact fit when noise-free. Large: biases surviving coefficients toward zero, so they miss the 5% accuracy.",
+    "ui_control": "slider"
+   },
+   {
+    "name": "derivative_method",
+    "default": "central",
+    "range": "central | savgol",
+    "effect": "Central finite differences are exact for clean data but amplify noise. Savitzky-Golay smoothing (fixed window 21, polyorder 3) reduces noise but slightly biases sharp dynamics (Lorenz).",
+    "ui_control": "select"
+   },
+   {
+    "name": "system",
+    "default": "van_der_pol",
+    "range": "van_der_pol | pendulum | lorenz | upload (data input, not a science hyperparameter)",
+    "effect": "Chooses the dataset.",
+    "ui_control": "select"
+   },
+   {
+    "name": "seed",
+    "default": 0,
+    "range": "integer 0 to 9999 (data input; fixes the noise draw, so the same seed and settings give identical coefficients)",
+    "effect": "Noise realisation. No effect when noise is 0.",
+    "ui_control": "text"
+   },
+   {
+    "name": "solver_settings",
+    "default": "RK45 rtol 1e-8 atol 1e-10, divergence cutoff |x|>1e6",
+    "range": "fixed",
+    "effect": "Implementation detail, recorded in the run table.",
+    "ui_control": "none"
+   }
+  ],
+  "packages": [
+   {
+    "name": "numpy",
+    "version": "2.4.1",
+    "purpose": "Library matrix, STLSQ, finite differences, RNG",
+    "license": "BSD-3-Clause",
+    "verified": false
+   },
+   {
+    "name": "scipy",
+    "version": "1.18.1",
+    "purpose": "solve_ivp for data and rollouts, savgol_filter",
+    "license": "BSD-3-Clause",
+    "verified": false
+   },
+   {
+    "name": "pandas",
+    "version": "3.1.0",
+    "purpose": "CSV parsing and the run table",
+    "license": "BSD-3-Clause",
+    "verified": false
+   },
+   {
+    "name": "bokeh",
+    "version": "3.8.2",
+    "purpose": "Plots (UI layer, chosen by Builder)",
+    "license": "BSD-3-Clause",
+    "verified": false
+   },
+   {
+    "name": "flask",
+    "version": "3.1.2",
+    "purpose": "Web serving (UI layer)",
+    "license": "BSD-3-Clause",
+    "verified": false
+   }
+  ],
+  "oracle": {
+   "description": "Independent checks that do not call the module's fitter. (1) Reference Van der Pol data are generated by the oracle's own solve_ivp with the closed-form true RHS (noise 0, dt=0.01, T=20, IC (0.5,0.5), train fraction 0.7). The true coefficients are: x1' = 1.0*x2; x2' = -1.0*x1 + 1.0*x2 - 1.0*x1^2*x2. The oracle compares the module's output with these: the nonzero support must equal these four terms exactly (nothing else nonzero), with degree 3, threshold 0.1, central differences, ridge 1e-6. Metric space: coefficient error. (2) Cross-check: an oracle-side np.linalg.lstsq of analytic derivatives (from the true RHS) onto the four true terms must give coefficients within 1e-6 of the truth, validating the reference data. (3) Determinism: two fits with the same system, noise, seed and settings give bit-identical coefficients, including at noise 0.05. (4) Sanity: threshold 1e9 gives an all-zero model that does not crash and rolls out as constant; coefficient error on the true terms is non-decreasing in noise on average over seeds (noise 0, 0.005, 0.02, 0.05; compare medians over 10 seeds, allowing ties); a divergent rollout is reported, not raised. (5) Secondary, 10% tolerance (unconfirmed): Lorenz noise 0, degree 2, threshold 0.5 recovers support {x,y}, {x,y,xz}, {z,xy} with coefficients -10/10, 28/-1/-1, -8/3/1; pendulum noise 0, degree 1, Fourier on, threshold 0.1 gives x2' with -0.2*x2 and -4*sin(x1) and the constant, cos terms absent. (6) Malformed upload suite, including no t column, empty file, single column, ragged rows, non-numeric, NaN, non-monotone t, non-uniform t: each returns an error message.",
+   "tolerance": "Primary (AC1): the support of both equations is exactly the true set; every nonzero coefficient is within 5% relative error of its true value (|xi-xi_true|/|xi_true| <= 0.05), and all other coefficients are exactly 0. The reference lstsq check is within 1e-6. Secondary Lorenz/pendulum: 10% relative. Determinism: exactly equal (np.array_equal).",
+   "systems": [
+    "Van der Pol mu=1: x1'=x2, x2'=-x1+x2-x1^2 x2, IC (0.5,0.5), dt 0.01, T 20, 2001 points, noise 0, seed 0",
+    "Damped pendulum: x1'=x2, x2'=-0.2 x2-4 sin(x1), IC (2.0,0), dt 0.01, T 20, seed 0",
+    "Lorenz: x'=10(y-x), y'=x(28-z)-y, z'=xy-(8/3)z, IC (-8,7,27), dt 0.01, T 20, seed 0"
+   ]
+  },
+  "compute_budget": {
+   "train_seconds_max": 20,
+   "notes": "A fit is a few small lstsq solves (at most about 2000x56 matrices) in under 1 s. Rollouts use solve_ivp over at most 20 time units; Lorenz at degree 5 with a poor model may stiffen, so cap the solver at a wall-time of 5 s and a max step count, and report divergence. Data generation is under 1 s and the whole test suite is far below the 180 s limit."
+  },
+  "risks": [
+   "Package versions (Python 3.14, numpy 2.4.1, scipy 1.18.1, pandas 3.1.0, bokeh 3.8.2, flask 3.1.2) are as stated in the environment and I did not check them against official indices, so all are verified:false; the APIs I rely on (np.gradient, solve_ivp, savgol_filter, pd.read_csv) are long-standing.",
+   "AC1 (exact support, 5%) is argued, not measured: central-difference error ~dt^2/6 x''' is about 1e-5 relative and the smallest true coefficient is 1, far above the 0.1 threshold. It could fail if the library columns of this trajectory are near-collinear or the ridge is too large; the initial condition off the limit cycle is intended to avoid collinearity, and the oracle's lstsq check helps diagnose it. The Builder must not normalise away the threshold meaning.",
+   "The Lorenz and pendulum targets are my own secondary checks at 10% tolerance and are unconfirmed; Lorenz derivative error is larger, and a degree-2 fit may keep spurious small terms. Relax or drop them rather than the primary criterion if they fail.",
+   "With a degree-5 library and a pendulum without Fourier terms, sin(x1) is approximated by a polynomial, so the equation is correct only approximately; the UI should say so (this is a teaching point).",
+   "The 7-control guideline: nine inputs are needed (system and seed are data inputs); the exposed science controls total seven. system and seed are not counted as hyperparameters.",
+   "Noise with central differences will break recovery at modest noise; this is intended to teach, but the learner should be told that the true support is only recoverable in low-noise regimes.",
+   "Uploads have no true system: Test/Predict comparison is against observed data only, and forecasts beyond the data length cannot be compared; the UI must say this.",
+   "Chaotic Lorenz rollouts diverge from truth after a few Lyapunov times even with exact coefficients, so RMSE on long horizons is expected to be large and is not a failure."
+  ],
+  "covers": [
+   "AC1"
+  ]
+ },
+ "ui_spec": {
+  "sections": [
+   {
+    "name": "storyline",
+    "label": "About",
+    "purpose": "Frame the question: can we recover the governing equations from a trajectory alone?",
+    "outline": [
+     "One-sentence question: given only measurements of a system over time, can we write down its equations?",
+     "The problem in plain words: data show what happens, not the rule that makes it happen.",
+     "Method in 4 numbered steps: build a library of candidate terms, compute derivatives, fit sparsely, check by simulating.",
+     "Why it matters: interpretable models, forecasts you can explain, and a check on noise.",
+     "Link down to the Train & Validate tab."
+    ]
+   },
+   {
+    "name": "method",
+    "label": "SINDy",
+    "purpose": "Explain the sparse regression and STLSQ loop behind the app.",
+    "outline": [
+     "Idea: write dX/dt as a sparse combination of candidate functions.",
+     "Equation: dX/dt = Theta(X) Xi, with Theta the library and Xi the unknown coefficients.",
+     "Library: monomials up to the chosen degree, plus sin and cos of each state when Fourier terms are on.",
+     "STLSQ loop: ridge least squares, zero coefficients below the threshold, refit on the survivors, repeat until stable.",
+     "What each hyperparameter changes: noise, train fraction, degree, Fourier, threshold, ridge alpha, derivative method.",
+     "Limits: finite differences amplify noise; a polynomial only approximates sin."
+    ]
+   },
+   {
+    "name": "train_guide",
+    "label": "Train guide",
+    "purpose": "Explain the Train & Validate controls and plots in reading order.",
+    "outline": [
+     "Choose a system and set the noise and seed; the same seed gives the same result.",
+     "Set the train fraction; the split is by time.",
+     "Set the degree, Fourier terms, threshold, ridge alpha and derivative method.",
+     "Press Fit; read the discovered equations first.",
+     "Read the validation trajectory: does the model follow the data after the split?",
+     "Read the coefficient bars: which terms survived and how large they are.",
+     "Use the run table to compare fits and restore earlier runs."
+    ]
+   },
+   {
+    "name": "test_guide",
+    "label": "Test guide",
+    "purpose": "Explain how to check a fitted run from a new starting point.",
+    "outline": [
+     "Pick a fitted run from the run table.",
+     "Set a new initial condition.",
+     "Read the trajectory comparison against the true system (built-ins) or the data (uploads).",
+     "Read the RMSE and what a large value means."
+    ]
+   },
+   {
+    "name": "predict_guide",
+    "label": "Predict guide",
+    "purpose": "Explain forecasting and where it drifts.",
+    "outline": [
+     "Set the initial condition and the horizon.",
+     "Read the discovered forecast beside the true system.",
+     "Find where the two curves separate; this is the drift point.",
+     "Note that chaotic systems drift quickly even with correct equations."
+    ]
+   },
+   {
+    "name": "questions",
+    "label": "Questions",
+    "purpose": "Check understanding of what the plots show.",
+    "outline": [
+     "Why does a noisy fit gain spurious terms?",
+     "What does raising the threshold do to the equations?",
+     "Why does a degree-5 library not guarantee a better model?",
+     "Why does a pendulum fit without Fourier terms come out only approximate?",
+     "Why does the Lorenz forecast drift even when the coefficients are exact?",
+     "Why are uploads compared with data and not with a true system?"
+    ]
+   }
+  ],
+  "tabs": [
+   {
+    "id": "train",
+    "title": "Train & Validate",
+    "intro": "Choose a system and settings, then press Fit. Read the equations, then check whether the model follows the validation data.",
+    "controls": [
+     {
+      "id": "system",
+      "type": "select",
+      "label": "System",
+      "hyperparameter": "system",
+      "default": "van_der_pol"
+     },
+     {
+      "id": "upload",
+      "type": "file_input",
+      "label": "Upload CSV (t, x1, x2, ...)"
+     },
+     {
+      "id": "noise",
+      "type": "slider",
+      "label": "Noise (fraction of state std)",
+      "hyperparameter": "noise_sd",
+      "default": 0
+     },
+     {
+      "id": "seed",
+      "type": "text",
+      "label": "Seed",
+      "hyperparameter": "seed",
+      "default": 0
+     },
+     {
+      "id": "train_fraction",
+      "type": "slider",
+      "label": "Train fraction",
+      "hyperparameter": "train_fraction",
+      "default": 0.7
+     },
+     {
+      "id": "degree",
+      "type": "slider",
+      "label": "Polynomial degree",
+      "hyperparameter": "poly_degree",
+      "default": 3
+     },
+     {
+      "id": "fourier",
+      "type": "select",
+      "label": "Fourier terms",
+      "hyperparameter": "use_fourier",
+      "default": false
+     },
+     {
+      "id": "threshold",
+      "type": "slider",
+      "label": "Threshold",
+      "hyperparameter": "threshold",
+      "default": 0.1
+     },
+     {
+      "id": "ridge",
+      "type": "slider",
+      "label": "Ridge alpha",
+      "hyperparameter": "ridge_alpha",
+      "default": 1e-06
+     },
+     {
+      "id": "deriv",
+      "type": "select",
+      "label": "Derivative method",
+      "hyperparameter": "derivative_method",
+      "default": "central"
+     },
+     {
+      "id": "fit",
+      "type": "button",
+      "label": "Fit"
+     },
+     {
+      "id": "status",
+      "type": "text",
+      "label": "Status"
+     },
+     {
+      "id": "runs",
+      "type": "table",
+      "label": "Fitted runs"
+     }
+    ],
+    "plots": [
+     {
+      "id": "validation",
+      "role": "main",
+      "question_answered": "Does the discovered model reproduce the validation data?",
+      "kind": "line",
+      "x": "t",
+      "y": "state value",
+      "scale": "linear",
+      "series": [
+       "validation data",
+       "discovered model"
+      ]
+     },
+     {
+      "id": "coefficients",
+      "role": "diagnostic",
+      "question_answered": "Which terms survived and how large are they?",
+      "kind": "bar",
+      "x": "term",
+      "y": "coefficient",
+      "scale": "linear",
+      "series": [
+       "coefficient"
+      ]
+     },
+     {
+      "id": "loss_hist",
+      "role": "diagnostic",
+      "question_answered": "How many terms remained in each equation?",
+      "kind": "bar",
+      "x": "equation",
+      "y": "active terms",
+      "scale": "linear",
+      "series": [
+       "active terms"
+      ]
+     }
+    ],
+    "update": "button"
+   },
+   {
+    "id": "test",
+    "title": "Test",
+    "intro": "Pick a fitted run and a new starting point. Compare its trajectories with the true system and read the RMSE.",
+    "controls": [
+     {
+      "id": "run",
+      "type": "select",
+      "label": "Fitted run"
+     },
+     {
+      "id": "ic1",
+      "type": "slider",
+      "label": "Initial x1"
+     },
+     {
+      "id": "ic2",
+      "type": "slider",
+      "label": "Initial x2"
+     },
+     {
+      "id": "simulate",
+      "type": "button",
+      "label": "Simulate"
+     },
+     {
+      "id": "rmse",
+      "type": "text",
+      "label": "RMSE"
+     }
+    ],
+    "plots": [
+     {
+      "id": "trajectories",
+      "role": "main",
+      "question_answered": "How closely does the run follow the true system from a new start?",
+      "kind": "line",
+      "x": "t",
+      "y": "state value",
+      "scale": "linear",
+      "series": [
+       "truth",
+       "prediction"
+      ]
+     },
+     {
+      "id": "phase",
+      "role": "diagnostic",
+      "question_answered": "Does the run trace the same orbit in phase space?",
+      "kind": "line",
+      "x": "x1",
+      "y": "x2",
+      "scale": "linear",
+      "series": [
+       "truth",
+       "prediction"
+      ]
+     }
+    ],
+    "update": "button"
+   },
+   {
+    "id": "predict",
+    "title": "Predict",
+    "intro": "Set a starting point and a horizon. Watch the discovered forecast and the true system, and note where they separate.",
+    "controls": [
+     {
+      "id": "ic_predict",
+      "type": "text",
+      "label": "Initial condition"
+     },
+     {
+      "id": "horizon",
+      "type": "slider",
+      "label": "Horizon"
+     },
+     {
+      "id": "forecast",
+      "type": "button",
+      "label": "Forecast"
+     }
+    ],
+    "plots": [
+     {
+      "id": "forecast_plot",
+      "role": "main",
+      "question_answered": "Where does the discovered forecast drift from the true system?",
+      "kind": "line",
+      "x": "t",
+      "y": "state value",
+      "scale": "linear",
+      "series": [
+       "truth",
+       "prediction"
+      ]
+     },
+     {
+      "id": "error",
+      "role": "diagnostic",
+      "question_answered": "How fast does the error grow with time?",
+      "kind": "line",
+      "x": "t",
+      "y": "absolute error",
+      "scale": "log",
+      "series": [
+       "error"
+      ]
+     }
+    ],
+    "update": "button"
+   }
+  ],
+  "notes": "Uploads have no true system: Test and Predict compare against observed data only, and forecasts beyond the data length cannot be compared. The page must state this. Shared controls (system, noise, seed) live in Train & Validate only and are read by the other tabs."
+ },
+ "design_spec": {
+  "files": [
+   {
+    "path": "SINDy_rebuild/SINDy_rebuild.py",
+    "role": "entry",
+    "responsibility": "build_app() creates a per-session storage dict and returns Tabs with the three TabPanels; sets curdoc().theme = THEME and add_root(build_app()). No module-level mutable state."
+   },
+   {
+    "path": "SINDy_rebuild/engine/__init__.py",
+    "role": "engine",
+    "responsibility": "One-line docstring; re-exports the public engine functions."
+   },
+   {
+    "path": "SINDy_rebuild/engine/systems.py",
+    "role": "engine",
+    "responsibility": "Built-in system RHS functions (Van der Pol, pendulum, Lorenz), true coefficient dictionaries, default ICs, and generate_trajectory(system, noise_sd, seed) using solve_ivp RK45 rtol 1e-10 atol 1e-12 on t in [0,20], dt 0.01, plus Gaussian noise from default_rng(seed) scaled by each column's std."
+   },
+   {
+    "path": "SINDy_rebuild/engine/library.py",
+    "role": "engine",
+    "responsibility": "build_library(X, degree, use_fourier) returning Theta and term names (monomials including constant, sin/cos per state when Fourier on); raises if library size exceeds 500 terms."
+   },
+   {
+    "path": "SINDy_rebuild/engine/derivatives.py",
+    "role": "engine",
+    "responsibility": "estimate_derivatives(X, t, method) computing central differences (np.gradient) or Savitzky-Golay (window 21, polyorder 3) then central differences; edge samples dropped; applied per segment."
+   },
+   {
+    "path": "SINDy_rebuild/engine/stlsq.py",
+    "role": "engine",
+    "responsibility": "stlsq(Theta, dX, threshold, ridge_alpha, max_iter=10): column-scaled ridge solve, hard threshold in original units, refit on survivors until support stable; returns coefficient matrix Xi."
+   },
+   {
+    "path": "SINDy_rebuild/engine/fit.py",
+    "role": "engine",
+    "responsibility": "fit_model(data, config) splits by train_fraction, computes derivatives and library on the training segment only, scales from training, runs stlsq, returns a RunResult (coefficients, term names, active counts, settings, seed, solver settings) without touching Bokeh."
+   },
+   {
+    "path": "SINDy_rebuild/engine/rollout.py",
+    "role": "engine",
+    "responsibility": "simulate_model(Xi, term_names, x0, t_eval, wall_time=5 s, divergence |x|>1e6); returns trajectory or a 'diverged' status; state_rmse(pred, truth). Never raises for divergence."
+   },
+   {
+    "path": "SINDy_rebuild/engine/check_datafile.py",
+    "role": "engine",
+    "responsibility": "parse_upload(text) and validate_dataframe(df); returns (data, None) or (None, message); never raises. Checks t present, numeric finite values, at least 100 rows, at most 5 MB, at most 6 states, consistent rows, strictly increasing t, spacing tolerance 0.01."
+   },
+   {
+    "path": "SINDy_rebuild/engine/storage.py",
+    "role": "engine",
+    "responsibility": "new_session_storage() returns dict with runs (run_id to RunResult and cached segment arrays), active dataset, and a capped history of 50; helper to build run ids and run-table rows."
+   },
+   {
+    "path": "SINDy_rebuild/tabs/__init__.py",
+    "role": "tab",
+    "responsibility": "One-line docstring marking the tabs package."
+   },
+   {
+    "path": "SINDy_rebuild/tabs/train_tab.py",
+    "role": "tab",
+    "responsibility": "train_tab_layout(engine, storage) builds controls, the upload handler (validate then store dataset), the Fit handler calling fit_model, validation plot, coefficient bars, active-terms bars, status and run table; sets the active dataset that other tabs read."
+   },
+   {
+    "path": "SINDy_rebuild/tabs/test_tab.py",
+    "role": "tab",
+    "responsibility": "test_tab_layout(engine, storage) returns (layout, update_fn); update_fn refreshes the run select from storage; the Simulate handler runs rollout from the new IC and fills trajectories, phase plot and RMSE (vs truth for built-ins, vs data for uploads, with a stated note)."
+   },
+   {
+    "path": "SINDy_rebuild/tabs/predict_tab.py",
+    "role": "tab",
+    "responsibility": "predict_tab_layout(engine, storage) returns (layout, update_fn); the Forecast handler parses the IC text, runs rollout over the horizon, plots the forecast against truth and a log-scale absolute error; compares only where truth exists."
+   },
+   {
+    "path": "SINDy_rebuild/templates/index.html",
+    "role": "page",
+    "responsibility": "Extends base.html; sets sections list in ui_spec order (storyline, method, train_guide, test_guide, predict_guide, questions); title and heading blocks."
+   },
+   {
+    "path": "SINDy_rebuild/templates/fragment/storyline.html",
+    "role": "page",
+    "responsibility": "About section: question, problem, four numbered steps, why it matters, jump link to the Train tab."
+   },
+   {
+    "path": "SINDy_rebuild/templates/fragment/method.html",
+    "role": "page",
+    "responsibility": "SINDy section: idea, dX/dt = Theta Xi equation, library, STLSQ loop, hyperparameter effects, limits (noise amplification, polynomial approximates sin)."
+   },
+   {
+    "path": "SINDy_rebuild/templates/fragment/train_guide.html",
+    "role": "page",
+    "responsibility": "Train guide in reading order matching the Train tab controls and plots, plus the upload note."
+   },
+   {
+    "path": "SINDy_rebuild/templates/fragment/test_guide.html",
+    "role": "page",
+    "responsibility": "Test guide: pick a run, set the IC, read the comparison, RMSE meaning; states that uploads compare with data only."
+   },
+   {
+    "path": "SINDy_rebuild/templates/fragment/predict_guide.html",
+    "role": "page",
+    "responsibility": "Predict guide: IC, horizon, drift points, chaos note; states that uploads have no true system and forecasts beyond data length cannot be compared."
+   },
+   {
+    "path": "SINDy_rebuild/templates/fragment/questions.html",
+    "role": "page",
+    "responsibility": "Six questions in sv-qa details blocks matching the ui_spec outline."
+   },
+   {
+    "path": "SINDy_rebuild/app_paths.py",
+    "role": "config",
+    "responsibility": "Paths derived from __file__ for data/ and templates."
+   },
+   {
+    "path": "SINDy_rebuild/requirements.txt",
+    "role": "config",
+    "responsibility": "Exact pins: numpy==2.4.1, scipy==1.18.1, pandas==3.1.0, bokeh==3.8.2, flask==3.1.2."
+   },
+   {
+    "path": "SINDy_rebuild/tests/test_engine.py",
+    "role": "test",
+    "responsibility": "Oracle checks: Van der Pol support and 5% coefficient error (AC1), reference lstsq cross-check, determinism (AC2), threshold 1e9 gives zero model, divergence reported not raised; Lorenz and pendulum secondary checks at 10%."
+   },
+   {
+    "path": "SINDy_rebuild/tests/test_upload.py",
+    "role": "test",
+    "responsibility": "Malformed upload suite: no t column names t in the message, empty, single column, ragged rows, non-numeric, NaN, non-monotone t, non-uniform t, too few rows (AC3, AC4)."
+   },
+   {
+    "path": "SINDy_rebuild/tests/test_ui_contract.py",
+    "role": "test",
+    "responsibility": "Calls each tab layout and update function with storage; checks that fit fills the runs table and plots (AC5) and that simulate fills RMSE (AC6); calls build_app() as a smoke test; calls handlers directly, not through a browser."
+   }
+  ],
+  "engine_api": [
+   {
+    "function": "generate_trajectory(system, noise_sd, seed)",
+    "inputs": "system name in {van_der_pol, pendulum, lorenz}; noise_sd float 0 to 0.1; seed int",
+    "outputs": "dict with t (2001,), X noisy (2001, n), X_clean (2001, n), IC, true_coefficients"
+   },
+   {
+    "function": "build_library(X, degree, use_fourier)",
+    "inputs": "X (m, n) array; degree int 1 to 5; use_fourier bool",
+    "outputs": "Theta (m, p) array and list of p term names; raises ValueError if p > 500"
+   },
+   {
+    "function": "estimate_derivatives(X, t, method)",
+    "inputs": "X (m, n); t (m,); method 'central' or 'savgol'",
+    "outputs": "dX (m-2, n) interior derivatives with edge samples dropped and aligned index"
+   },
+   {
+    "function": "stlsq(Theta, dX, threshold, ridge_alpha, max_iter=10)",
+    "inputs": "Theta (m, p), dX (m, n), threshold float, ridge_alpha float",
+    "outputs": "Xi (p, n) with exact zeros for removed terms and the number of iterations used"
+   },
+   {
+    "function": "fit_model(data, config)",
+    "inputs": "data dict with t and X; config dict with system name, train_fraction, poly_degree, use_fourier, threshold, ridge_alpha, derivative_method, noise_sd, seed",
+    "outputs": "RunResult dataclass: Xi, term_names, active_counts per equation, train_end index, validation arrays, settings, seed, elapsed seconds"
+   },
+   {
+    "function": "simulate_model(Xi, term_names, x0, t_eval)",
+    "inputs": "Xi (p, n); term_names list; x0 (n,); t_eval array",
+    "outputs": "dict with status ('ok' or 'diverged'), trajectory (len(t_eval), n) padded with NaN after divergence, message"
+   },
+   {
+    "function": "state_rmse(pred, truth)",
+    "inputs": "two arrays (m, n) with NaN rows ignored",
+    "outputs": "float RMSE over states and time"
+   },
+   {
+    "function": "parse_upload(text)",
+    "inputs": "decoded CSV text from the file input",
+    "outputs": "(DataFrame, None) or (None, message string); never raises"
+   },
+   {
+    "function": "validate_dataframe(df)",
+    "inputs": "pandas DataFrame",
+    "outputs": "(data dict with t and X, None) or (None, message string); never raises"
+   },
+   {
+    "function": "new_session_storage()",
+    "inputs": "none",
+    "outputs": "dict with keys runs (ordered run_id to RunResult), active_dataset, history cap 50"
+   }
+  ],
+  "tabs": [
+   {
+    "id": "train",
+    "title": "Train & Validate",
+    "controls": [
+     {
+      "id": "system",
+      "type": "select",
+      "hyperparameter": "system",
+      "default": "van_der_pol"
+     },
+     {
+      "id": "upload",
+      "type": "file_input"
+     },
+     {
+      "id": "noise",
+      "type": "slider",
+      "hyperparameter": "noise_sd",
+      "default": 0
+     },
+     {
+      "id": "seed",
+      "type": "text",
+      "hyperparameter": "seed",
+      "default": 0
+     },
+     {
+      "id": "train_fraction",
+      "type": "slider",
+      "hyperparameter": "train_fraction",
+      "default": 0.7
+     },
+     {
+      "id": "degree",
+      "type": "slider",
+      "hyperparameter": "poly_degree",
+      "default": 3
+     },
+     {
+      "id": "fourier",
+      "type": "select",
+      "hyperparameter": "use_fourier",
+      "default": false
+     },
+     {
+      "id": "threshold",
+      "type": "slider",
+      "hyperparameter": "threshold",
+      "default": 0.1
+     },
+     {
+      "id": "ridge",
+      "type": "slider",
+      "hyperparameter": "ridge_alpha",
+      "default": 1e-06
+     },
+     {
+      "id": "deriv",
+      "type": "select",
+      "hyperparameter": "derivative_method",
+      "default": "central"
+     },
+     {
+      "id": "fit",
+      "type": "button"
+     },
+     {
+      "id": "status",
+      "type": "text"
+     },
+     {
+      "id": "runs",
+      "type": "table"
+     }
+    ],
+    "plots": [
+     {
+      "id": "validation",
+      "role": "main",
+      "question_answered": "Does the discovered model reproduce the validation data?",
+      "kind": "line",
+      "data_source": "validation segment of the active dataset and rollout from the RunResult"
+     },
+     {
+      "id": "coefficients",
+      "role": "diagnostic",
+      "question_answered": "Which terms survived and how large are they?",
+      "kind": "bar",
+      "data_source": "nonzero Xi entries of the selected run, factor-mapped term names"
+     },
+     {
+      "id": "loss_hist",
+      "role": "diagnostic",
+      "question_answered": "How many terms remained in each equation?",
+      "kind": "bar",
+      "data_source": "active_counts from RunResult"
+     }
+    ]
+   },
+   {
+    "id": "test",
+    "title": "Test",
+    "controls": [
+     {
+      "id": "run",
+      "type": "select"
+     },
+     {
+      "id": "ic1",
+      "type": "slider"
+     },
+     {
+      "id": "ic2",
+      "type": "slider"
+     },
+     {
+      "id": "simulate",
+      "type": "button"
+     },
+     {
+      "id": "rmse",
+      "type": "text"
+     }
+    ],
+    "plots": [
+     {
+      "id": "trajectories",
+      "role": "main",
+      "question_answered": "How closely does the run follow the true system from a new start?",
+      "kind": "line",
+      "data_source": "simulate_model output against clean truth (built-in) or observed data (upload)"
+     },
+     {
+      "id": "phase",
+      "role": "diagnostic",
+      "question_answered": "Does the run trace the same orbit in phase space?",
+      "kind": "line",
+      "data_source": "same arrays, x1 vs x2"
+     }
+    ]
+   },
+   {
+    "id": "predict",
+    "title": "Predict",
+    "controls": [
+     {
+      "id": "ic_predict",
+      "type": "text"
+     },
+     {
+      "id": "horizon",
+      "type": "slider"
+     },
+     {
+      "id": "forecast",
+      "type": "button"
+     }
+    ],
+    "plots": [
+     {
+      "id": "forecast_plot",
+      "role": "main",
+      "question_answered": "Where does the discovered forecast drift from the true system?",
+      "kind": "line",
+      "data_source": "rollout from parsed IC against clean truth for built-ins"
+     },
+     {
+      "id": "error",
+      "role": "diagnostic",
+      "question_answered": "How fast does the error grow with time?",
+      "kind": "line",
+      "data_source": "absolute difference, log axis, only where truth exists"
+     }
+    ]
+   }
+  ],
+  "performance": {
+   "strategy": "Inline fit on button press: derivatives and library computed once per fit on the training segment and kept in the run's storage entry; each STLSQ iteration is a small ridge solve on at most about 1400 x 56 columns. Rollouts use solve_ivp RK45 with a 5 s wall-time cap and a step cap. Data generation is cached per (system, noise, seed) in session storage. Plot updates assign ColumnDataSource.data once; the run switch toggles visibility. The built-in trajectories have 2001 points, so no downsampling is needed; traces above 5000 points are downsampled for display only.",
+   "background_training": false,
+   "notes": "Measured fit time is not yet known; the estimate is far below the 20 s limit. Long-running handlers (rollouts) are guarded by the wall-time cap. Storage history is capped at 50 runs to keep sessions small."
+  },
+  "criteria_map": [
+   {
+    "criterion_id": "AC1",
+    "implemented_by": "engine/fit.py + engine/stlsq.py + engine/library.py + engine/derivatives.py, verified by tests/test_engine.py oracle checks (exact support, 5% coefficients, lstsq cross-check)"
+   },
+   {
+    "criterion_id": "AC2",
+    "implemented_by": "engine/fit.py with fixed seed in engine/systems.py noise draw; tests/test_engine.py bit-identical comparison via np.array_equal"
+   },
+   {
+    "criterion_id": "AC3",
+    "implemented_by": "engine/check_datafile.py parse_upload and validate_dataframe returning a message naming column t; tests/test_upload.py; tabs/train_tab.py upload handler shows status text"
+   },
+   {
+    "criterion_id": "AC4",
+    "implemented_by": "engine/check_datafile.py handles empty, single column, ragged rows, non-numeric, NaN, non-monotone and non-uniform t; tests/test_upload.py"
+   },
+   {
+    "criterion_id": "AC5",
+    "implemented_by": "tabs/train_tab.py Fit handler populating validation, coefficients, loss_hist, status and runs table; tests/test_ui_contract.py"
+   },
+   {
+    "criterion_id": "AC6",
+    "implemented_by": "tabs/test_tab.py Simulate handler with simulate_model and state_rmse; rmse text control; tests/test_ui_contract.py"
+   },
+   {
+    "criterion_id": "AC7",
+    "implemented_by": "tabs/predict_tab.py Forecast handler; forecast_plot and error plot; browser_check of the rendered page"
+   },
+   {
+    "criterion_id": "AC8",
+    "implemented_by": "every tab handler is a no-argument refresh or a (attr, old, new) property callback registered in the per-session code; templates/fragment/*.html match the controls; browser_check"
+   }
+  ]
+ }
+}
