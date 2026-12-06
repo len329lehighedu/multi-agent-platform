@@ -8,7 +8,7 @@
 @font-face { font-family: "Hanken Grotesk"; font-style: italic; font-weight: 100 900; font-display: swap; src: url("fonts/hanken-grotesk-italic-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: "Hanken Grotesk"; font-style: italic; font-weight: 100 900; font-display: swap; src: url("fonts/hanken-grotesk-italic-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 :root {
-  --bg: #f5f7fa; --ground: #eeecec; --split: #d6d4d4; --panel: #ffffff; --panel-2: #f7f9fc; --raise: #eef2f7; --wash: rgba(15, 23, 34, .055);
+  --bg: #f5f7fa; --panel: #ffffff; --panel-2: #f7f9fc; --raise: #eef2f7; --wash: rgba(15, 23, 34, .055);
   --line: #dfe5ee; --line-2: #c5cedb;
   --ink: #0f1722; --muted: #566377; --faint: #586477;
   --blue: #1d6fd1; --blue-ink: #1a5fb4; --blue-soft: #e8f1fb; --blue-ring: rgba(29, 111, 209, .16);
@@ -101,7 +101,7 @@ option { background: var(--panel); }
 .mode-switch input, .mode-row input, .toggle input { accent-color: var(--blue); margin: 0; }
 .upload-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 
-.home-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 28px; align-items: start; }
+.home-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 28px; align-items: start; }
 
 /* library: a shelf of teaching modules, the figure first */
 .module-library { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); gap: 18px; color: var(--muted); }
@@ -188,8 +188,15 @@ option { background: var(--panel); }
 /* ---------- project console ---------- */
 /* The conversation sits on the console's matte ground, like a transcript; the workspace is the one
    raised white panel, the instrument beside it. */
-.console { display: flex; flex-direction: column; height: calc(100vh - var(--top)); background: var(--ground); }
+.console { display: flex; flex-direction: column; height: calc(100vh - var(--top)); background: var(--panel); }
 .runbar { display: flex; align-items: center; gap: 20px; padding: 10px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.runbar-tools { display: flex; align-items: center; gap: 2px; flex: none; margin: -4px 0 -4px -10px; padding-right: 14px; border-right: 1px solid var(--line); }
+.tool-btn { position: relative; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--muted); transition: background .15s var(--ease), color .15s var(--ease), border-color .15s var(--ease); }
+.tool-btn .icon { width: 19px; height: 19px; vertical-align: 0; }
+.tool-btn:hover { background: var(--wash); color: var(--ink); }
+.tool-btn[aria-expanded="true"] { border-color: var(--blue); color: var(--blue-ink); }
+.tool-btn[aria-expanded="true"]:hover { background: var(--blue-soft); }
+.tool-dot { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 2px var(--panel); }
 .run-pick { display: flex; align-items: center; gap: 10px; flex: 0 1 300px; min-width: 0; }
 .run-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
 .run-title b { font-weight: 650; }
@@ -224,9 +231,9 @@ option { background: var(--panel); }
 /* Two flat columns, like a sidebar beside a page: the conversation on a flat light grey, the
    workspace white to the edges, one hairline between them. Tone alone separates them. */
 .workbench { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(360px, 5fr) minmax(0, 7fr); }
-.chat { container-type: inline-size; padding: 12px 16px 16px 20px; background: var(--ground); }
+.chat { container-type: inline-size; padding: 12px 16px 16px 20px; background: var(--panel); }
 .chat, .workspace { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.workspace { background: var(--panel); border-left: 1px solid var(--split); }
+.workspace { background: var(--panel); border-left: 1px solid var(--line); }
 .chat-head { display: flex; align-items: center; gap: 12px; padding: 4px 4px 6px 10px; }
 .pane-title { flex: 1; margin: 0; font-size: 14px; font-weight: 650; }
 .toggle { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; white-space: nowrap; }
@@ -472,16 +479,10 @@ option { background: var(--panel); }
 .usage-bar .fill { display: block; height: 100%; border-radius: 99px; background: var(--blue); }
 .usage-bar .value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-/* collapsible chat */
-.chat-rail { display: none; }
-.console.chat-closed .workbench { grid-template-columns: 52px minmax(0, 1fr); }
-.console.chat-closed .chat > :not(.chat-rail) { display: none; }
-.console.chat-closed .chat-rail { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; height: 100%; padding: 14px 0; border: 0; border-radius: 12px; background: none; color: var(--muted); }
-.console.chat-closed .chat-rail:hover { color: var(--blue-ink); background: var(--blue-soft); }
-/* chat closed: the workspace runs edge to edge, the rail is a thin strip on the ground */
-.console.chat-closed .workbench { grid-template-columns: 44px minmax(0, 1fr); }
-.console.chat-closed .chat { padding: 0; }
-.console.chat-closed .chat-rail { border-radius: 0; }
+/* chat closed: gone entirely, the workspace takes the whole width (the run bar button brings it back) */
+.console.chat-closed .workbench { grid-template-columns: minmax(0, 1fr); }
+.console.chat-closed .chat { display: none; }
+.console.chat-closed .workspace { border-left: 0; }
 
 /* full view: only the module and one slim bar to leave it */
 .full-bar { display: none; }
@@ -494,19 +495,18 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 .full-bar kbd { margin-left: 2px; }
 @media (max-width: 600px) { .full-bar kbd, #full-open { display: none; } }
 
-.rail-label { writing-mode: vertical-rl; font-size: 13px; font-weight: 600; letter-spacing: .04em; }
-.rail-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 4px rgba(168, 101, 0, .18); }
 
 /* ---------- responsive ---------- */
 @media (max-width: 1200px) {
   .board { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .home-grid { grid-template-columns: minmax(0, 1fr) 300px; }
+  .home-grid { grid-template-columns: 300px minmax(0, 1fr); }
   .stages li { font-size: 0; gap: 0; }
   .stages li.current { font-size: 13px; gap: 7px; }
 }
 @media (max-width: 960px) {
   .home-grid { grid-template-columns: minmax(0, 1fr); }
   .home-rail { position: static; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .home-rail { order: 1; }
   .home-rail.has-needs { order: -1; }
 }
 @media (max-width: 900px) {
@@ -517,18 +517,15 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
   .crumb-sep { display: none; }
   .console { height: auto; }
   .runbar { flex-wrap: wrap; gap: 10px 16px; padding: 10px 12px; }
-  .run-pick { flex: 1 1 100%; }
+  .run-pick { flex: 1 1 200px; }
   .stages { order: 3; flex: 1 1 100%; }
   .status { margin-left: 0; }
   .workbench { grid-template-columns: minmax(0, 1fr); }
   .chat { padding: 12px; }
-  .workspace { border-left: 0; border-top: 1px solid var(--split); }
+  .workspace { border-left: 0; border-top: 1px solid var(--line); }
   .chat { min-height: 520px; max-height: 80vh; }
   .panel { min-height: 420px; }
   .files-panel { grid-template-columns: 1fr; }
-  .console.chat-closed .workbench { grid-template-columns: 1fr; }
-  .console.chat-closed .chat-rail { flex-direction: row; height: 48px; padding: 0 16px; }
-  .rail-label { writing-mode: initial; }
   .tabs { flex-wrap: wrap; }
   .home { padding: 20px 14px 32px; }
   .lab-bar h1 { font-size: 24px; }

@@ -26,6 +26,8 @@
     <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14.5 4.5h5v5M19.5 4.5l-6 6M9.5 19.5h-5v-5M4.5 19.5l6-6"/></symbol>
     <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M19.5 9.5h-5v-5M14.5 9.5l5.5-5.5M4.5 14.5h5v5M9.5 14.5 4 20"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M13.5 4.5h6v6M19.5 4.5l-8 8"/><path d="M17.5 13.5v6h-13v-13h6"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M9.5 5v14"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M4.5 11.2 12 4.8l7.5 6.4"/><path d="M6.8 9.6v9.6h3.9v-5.4h2.6v5.4h3.9V9.6"/></symbol>
     <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M14 9.5l-2 2.5 2 2.5"/></symbol>
   </svg>
 
@@ -84,7 +86,6 @@
       <span id="project-error" class="form-error" role="alert"></span>
     </form>
     <div class="home-grid">
-      <section id="module-library" class="module-library" aria-label="Learning modules"></section>
       <aside class="home-rail" aria-label="Activity">
         <section class="rail-block" aria-labelledby="needs-title">
           <h2 id="needs-title" class="rail-title">Needs you <span id="needs-count" class="count"></span></h2>
@@ -95,6 +96,7 @@
           <ul id="recent-list" class="run-list"></ul>
         </section>
       </aside>
+      <section id="module-library" class="module-library" aria-label="Learning modules"></section>
     </div>
     <details class="pipeline"><summary><svg class="icon"><use href="#i-chevron"/></svg>Project pipeline</summary>
       <div id="board" class="board" aria-label="Projects by stage"></div>
@@ -104,21 +106,23 @@
   <main id="console" class="console" hidden>
     <div class="runbar">
       <h1 id="project-name-label" class="visually-hidden">Conversation</h1>
+      <div class="runbar-tools">
+        <button id="chat-toggle" class="tool-btn" type="button" aria-controls="chat" aria-expanded="true" aria-label="Conversation" title="Hide the conversation"><svg class="icon"><use href="#i-sidebar"/></svg><span id="rail-dot" class="tool-dot" hidden></span></button>
+        <button id="home-btn" class="tool-btn" type="button" aria-label="Module library" title="Back to the module library"><svg class="icon"><use href="#i-home"/></svg></button>
+      </div>
       <div class="run-pick">
         <span id="run-title" class="run-title"></span>
         <select id="run-select" hidden aria-label="Run in this project"></select>
       </div>
       <ol id="stages" class="stages" aria-label="Run stage"></ol>
-      <span id="status" class="status" role="status">Ready</span>
+      <span id="status" class="status" role="status"><span id="status-short" aria-hidden="true">Ready</span><span id="status-long" class="visually-hidden">Ready</span></span>
     </div>
 
     <div class="workbench">
       <section class="chat" id="chat" aria-label="Conversation">
-        <button id="chat-rail" class="chat-rail" type="button" aria-label="Open conversation" aria-expanded="false" hidden><svg class="icon"><use href="#i-panel"/></svg><span class="rail-label">Chat</span><span id="rail-dot" class="rail-dot" hidden></span></button>
         <div class="chat-head">
           <h2 class="pane-title">Conversation</h2>
           <label class="toggle"><input type="checkbox" id="show-activity" checked> Agent activity</label>
-          <button id="chat-collapse" class="ghost icon-btn" type="button" aria-label="Collapse conversation" title="Collapse conversation"><svg class="icon"><use href="#i-panel"/></svg></button>
         </div>
         <div id="messages" class="messages" aria-live="polite">
           <div class="empty">

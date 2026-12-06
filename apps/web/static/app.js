@@ -421,7 +421,7 @@ async function loadRecovery() {
   state.canRetry = Boolean(run.can_retry);
   if (run.recovery) state.failure = run.recovery;
   renderFailure();
-  if (state.phase === 'failed') $('#status').textContent = state.canRetry ? 'Run failed. Retry the step, or start a new run.' : 'Run failed. Start a new run.';
+  if (state.phase === 'failed') setRunStatus(state.canRetry ? 'Run failed. Retry the step, or start a new run.' : 'Run failed. Start a new run.');
 }
 
 function setPhase(phase, hint = '') {
@@ -456,7 +456,7 @@ function setPhase(phase, hint = '') {
     criterion: 'A threshold needs your decision.',
     failed: state.canRetry ? 'Run failed. Retry the step, or start a new run.' : 'Run failed. Start a new run.',
   };
-  $('#status').textContent = text[phase];
+  setRunStatus(text[phase]);
   $('#hint').hidden = !hint;
   $('#hint-text').textContent = hint;
   if (phase === 'waiting' || phase === 'plan' || phase === 'criterion') setChat(true);
@@ -473,7 +473,7 @@ function setPhase(phase, hint = '') {
     built: 'Describe a change (layout, labels, colours…) or a new feature',
   }[phase] || '';
   if (directChange) $('#prompt').placeholder = 'Describe a change (layout, labels, colours…) or a new feature';
-  if (directChange) $('#status').textContent = 'Describe a change, or plan a new feature.';
+  if (directChange) setRunStatus('Describe a change, or plan a new feature.', 'Ready');
   if (phase === 'waiting') $('#prompt').focus();
 }
 
@@ -521,9 +521,18 @@ async function openFromChat(path) {
 function setChat(open) {
   state.chatOpen = open;
   $('#console').classList.toggle('chat-closed', !open);
-  $('#chat-rail').hidden = open;
-  $('#chat-rail').setAttribute('aria-expanded', String(open));
+  $('#chat-toggle').setAttribute('aria-expanded', String(open));
+  $('#chat-toggle').title = open ? 'Hide the conversation' : 'Show the conversation';
   updateRail();
+}
+
+// The run bar shows a short state; screen readers hear the full sentence.
+const STATUS_SHORT = { idle: 'Ready', running: 'Working', waiting: 'Needs your answer', plan: 'Plan to approve',
+  built: 'Built', criterion: 'Decision needed', failed: 'Failed' };
+function setRunStatus(long, short = STATUS_SHORT[state.phase] || long) {
+  $('#status-short').textContent = short;
+  $('#status-long').textContent = long;
+  $('#status').title = long;
 }
 
 // Full view: the module alone, edge to edge, with one slim bar to leave it. It also asks the browser
@@ -1805,7 +1814,7 @@ function populateRuns() {
   const title = $('#run-title');
   title.replaceChildren();
   if (select.hidden) {
-    if (run) title.append(el('b', '', `${RUN_KIND[run.kind] || 'Module'} run`), ` · ${shortGoal(run.goal)}`);
+    if (run) title.append(el('b', '', RUN_KIND[run.kind] || 'Module'), ` · ${shortGoal(run.goal)}`);
     else title.append(el('b', '', 'New run'), state.project ? ` · ${state.project.name}` : '');
     title.title = run ? run.goal.slice(0, 400) : '';
   }
@@ -1887,8 +1896,8 @@ async function init() {
   $('#show-activity').addEventListener('change', (e) => $('#messages').classList.toggle('hide-activity', !e.target.checked));
   $('#new-run').addEventListener('click', resetConsole);
   TABS.forEach((tab) => $(`#tab-${tab}`).addEventListener('click', () => showTab(tab)));
-  $('#chat-collapse').addEventListener('click', () => setChat(false));
-  $('#chat-rail').addEventListener('click', () => setChat(true));
+  $('#chat-toggle').addEventListener('click', () => setChat(!state.chatOpen));
+  $('#home-btn').addEventListener('click', showHome);
   $('#preview-reload').addEventListener('click', () => ensurePreview(true));
   $('#full-view').addEventListener('click', () => setFullView(true));
   $('#full-exit').addEventListener('click', () => setFullView(false));
