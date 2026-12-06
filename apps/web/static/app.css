@@ -64,8 +64,7 @@ option { background: var(--panel); }
 .topbar { position: relative; height: var(--top); padding: 0 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 18px; min-width: 0; }
 .brand-link { display: flex; padding: 0; border: 0; background: none; border-radius: 6px; }
-/* logo.jpg carries a blue rule under the wordmark; show only the wordmark band */
-.brand-logo { height: 42px; width: auto; aspect-ratio: 945 / 128; object-fit: cover; object-position: top; display: block; border-radius: 6px; border: 1px solid var(--line-2); }
+.brand-logo { height: 42px; width: auto; display: block; border-radius: 6px; border: 1px solid var(--line-2); }
 .crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; }
 .crumb-link { padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-weight: 550; }
 .crumb-link:hover { color: var(--blue-ink); background: var(--blue-soft); }
