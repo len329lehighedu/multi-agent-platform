@@ -69,9 +69,10 @@ function buildGraph() {
   const edgeLayer = svg('g', {}, graph);
   const nodeLayer = svg('g', {}, graph);
   const makeNode = (agent, box, badge) => {
-    const group = svg('g', { class: 'node idle' }, nodeLayer);
-    svg('rect', { x: box.x, y: box.y, width: box.w, height: box.h, rx: 14 }, group);
-    svg('text', { class: 'name', x: box.x + 16, y: box.y + 26 }, group).textContent = agent.name;
+    const group = svg('g', { class: 'node idle', 'data-agent': agent.id }, nodeLayer);
+    svg('rect', { x: box.x, y: box.y, width: box.w, height: box.h, rx: 12 }, group);
+    svg('circle', { class: 'agent-dot', cx: box.x + 21, cy: box.y + 21, r: 5 }, group);
+    svg('text', { class: 'name', x: box.x + 33, y: box.y + 26 }, group).textContent = agent.name;
     svg('text', { class: 'role', x: box.x + 16, y: box.y + 43 }, group).textContent = agent.role;
     const model = svg('text', { class: 'model', x: box.x + 16, y: box.y + 59 }, group);
     model.textContent = state.models[agent.id] || '';
@@ -265,10 +266,6 @@ function renderMarkdown(text) {
   return root;
 }
 
-function initials(name) {
-  return name.split(/\s+/).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
-}
-
 function addMessage(message) {
   if (state.shown.has(message.id)) return;
   state.shown.add(message.id);
@@ -277,7 +274,7 @@ function addMessage(message) {
   item.className = `msg ${message.role === 'user' ? 'user' : 'agent'}${message.content.includes('PROJECT PLAN:') ? ' plan' : ''}`;
   const who = document.createElement('small');
   who.textContent = message.role === 'user' ? 'You' : NAMES[message.agent_id] || 'Agent';
-  who.dataset.initials = initials(who.textContent);
+  if (message.role !== 'user') item.dataset.agent = message.agent_id || '';
   // Your own words stay verbatim; agent text gets its structure back.
   const body = message.role === 'user' ? el('div', '', message.content) : renderMarkdown(message.content);
   item.append(who, body);
