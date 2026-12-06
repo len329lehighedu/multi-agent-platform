@@ -41,7 +41,6 @@
       </nav>
     </div>
     <div class="controls">
-      <button id="new-project" class="primary" type="button" hidden><svg class="icon"><use href="#i-plus"/></svg>New module</button>
       <a id="download-module" class="ghost button-link" hidden download><svg class="icon"><use href="#i-download"/></svg><span class="btn-label">Download .zip</span></a>
       <button id="new-run" class="ghost" type="button" hidden>New run</button>
     </div>
@@ -51,10 +50,13 @@
     <div class="lab-bar">
       <h1>Module library</h1>
       <p id="lab-stats" class="lab-stats"></p>
-      <div id="lab-budget" class="lab-budget" hidden>
-        <span>API spend</span>
-        <span class="budget-meter" role="img" id="budget-meter"><i id="budget-fill"></i></span>
-        <span id="budget-text" class="budget-text"></span>
+      <div class="lab-actions">
+        <div id="lab-budget" class="lab-budget" hidden>
+          <span>API spend</span>
+          <span class="budget-meter" role="img" id="budget-meter"><i id="budget-fill"></i></span>
+          <span id="budget-text" class="budget-text"></span>
+        </div>
+        <button id="new-project" class="primary" type="button" hidden><svg class="icon"><use href="#i-plus"/></svg>New module</button>
       </div>
     </div>
     <form id="project-form" class="project-form" hidden>

@@ -62,10 +62,10 @@ option { background: var(--panel); }
 
 /* top bar */
 .topbar { position: relative; height: var(--top); padding: 0 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.topbar::after { content: ""; position: absolute; left: 0; bottom: -1px; width: 152px; height: 2px; background: var(--blue); }
 .brand { display: flex; align-items: center; gap: 18px; min-width: 0; }
 .brand-link { display: flex; padding: 0; border: 0; background: none; border-radius: 6px; }
-.brand-logo { height: 42px; width: auto; display: block; border-radius: 6px; border: 1px solid var(--line-2); }
+/* logo.jpg carries a blue rule under the wordmark; show only the wordmark band */
+.brand-logo { height: 42px; width: auto; aspect-ratio: 945 / 128; object-fit: cover; object-position: top; display: block; border-radius: 6px; border: 1px solid var(--line-2); }
 .crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; }
 .crumb-link { padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-weight: 550; }
 .crumb-link:hover { color: var(--blue-ink); background: var(--blue-soft); }
@@ -80,7 +80,8 @@ option { background: var(--panel); }
 .lab-stats { margin: 0; color: var(--muted); font: 13px var(--sans); font-variant-numeric: tabular-nums; }
 .lab-stats b { color: var(--ink); font-weight: 650; }
 .lab-stats .alert b, .lab-stats .alert { color: var(--amber-ink); }
-.lab-budget { margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--muted); font: 13px var(--sans); }
+.lab-actions { display: flex; align-items: center; gap: 12px 20px; margin-left: auto; align-self: center; }
+.lab-budget { display: flex; align-items: center; gap: 10px; color: var(--muted); font: 13px var(--sans); }
 .budget-meter { display: block; width: 200px; height: 8px; border-radius: 99px; background: var(--raise); overflow: hidden; }
 .budget-meter i { display: block; height: 100%; background: var(--blue); border-radius: 99px; }
 .budget-text { color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -545,7 +546,8 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
   .lane { min-height: 0; }
   .lane.needs_you { order: -1; }
   .lane-empty { display: none; }
-  .lab-budget { margin-left: 0; width: 100%; }
+  .lab-actions { flex-wrap: wrap; justify-content: flex-end; margin-left: 0; width: 100%; }
+  .lab-budget { flex: 1 1 220px; }
   .budget-meter { flex: 1; width: auto; }
   #new-project { padding: 7px 12px; }
   .brand-logo { height: 30px; }
