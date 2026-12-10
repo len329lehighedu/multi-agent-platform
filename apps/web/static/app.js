@@ -1409,16 +1409,7 @@ function projectCard(project) {
   remove.setAttribute('aria-label', `Delete ${project.name}`);
   remove.title = 'Delete project';
   remove.textContent = 'Delete';
-  remove.addEventListener('click', async () => {
-    const runs = plural(project.run_count, 'run');
-    if (!confirm(`Delete "${project.name}"?\n\nThis permanently deletes its module files and ${runs}. This cannot be undone.`)) return;
-    try {
-      await api(`/api/v1/projects/${project.id}`, { method: 'DELETE' });
-      showHome();
-    } catch (error) {
-      alert(error.message);
-    }
-  });
+  remove.addEventListener('click', () => askDelete(project.id));
   wrap.append(card, remove);
   return wrap;
 }
@@ -1568,7 +1559,13 @@ function libraryCard(project) {
   }
   foot.append(stageTrack(project.strip), row);
   body.append(heading, description, facts, foot);
-  card.append(moduleCover(project), body);
+  const remove = el('button', 'card-delete');
+  remove.type = 'button';
+  remove.setAttribute('aria-label', `Delete ${project.title || project.name}`);
+  remove.title = 'Delete project';
+  remove.append(icon('trash'));
+  remove.addEventListener('click', () => askDelete(project.id));
+  card.append(moduleCover(project), body, remove);
   return card;
 }
 
@@ -1679,6 +1676,69 @@ function setCrumb(name) {
   $('#crumb-home').hidden = !name;
 }
 
+/* ---------- delete a project ---------- */
+// One confirmation for the library card, the open project and the board. It reads the project fresh,
+// so the run count, the folder and "still working" are current; the server refuses while a run works.
+let deleting = null;
+
+async function askDelete(id) {
+  let project;
+  try {
+    project = await api(`/api/v1/projects/${id}`);
+  } catch (error) {
+    notice(error.message, 'x');
+    return;
+  }
+  deleting = project;
+  const name = project.title || project.name;
+  const runs = project.run_count || 0;
+  const working = (project.runs || []).some((run) => run.status === 'active');
+  $('#delete-title').textContent = `Delete “${name}”?`;
+  let text;
+  if (project.external) {
+    text = runs
+      ? `This removes the platform's records only: ${plural(runs, 'run')} and their history. Your folder stays where it is:`
+      : 'This removes the project from the platform. Your folder stays where it is:';
+  } else {
+    const what = [project.files ? 'its module files' : '', runs ? plural(runs, 'run') : ''].filter(Boolean).join(' and ');
+    text = `This permanently deletes ${what || 'the project'}. It cannot be undone.`;
+  }
+  $('#delete-text').textContent = text;
+  $('#delete-path').hidden = !project.external;
+  $('#delete-path').textContent = project.external ? project.module_dir : '';
+  $('#delete-error').textContent = working ? 'A run in this project is still working. Wait for it to finish, then delete.' : '';
+  $('#delete-confirm').disabled = working;
+  $('#delete-confirm').textContent = 'Delete';
+  $('#delete-dialog').showModal();
+}
+
+async function confirmDelete() {
+  const project = deleting;
+  if (!project) return;
+  const button = $('#delete-confirm');
+  button.disabled = true;
+  button.textContent = 'Deleting…';
+  try {
+    await api(`/api/v1/projects/${project.id}`, { method: 'DELETE' });
+    $('#delete-dialog').close();
+    await showHome();
+    notice(`Deleted ${project.title || project.name}`);
+  } catch (error) {
+    $('#delete-error').textContent = error.message;
+    button.disabled = false;
+    button.textContent = 'Delete';
+  }
+}
+
+let noticeTimer = null;
+function notice(text, iconName = 'check') {
+  const box = $('#notice');
+  box.replaceChildren(icon(iconName), el('span', '', text));
+  box.classList.add('show');
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => box.classList.remove('show'), 4000);
+}
+
 async function showHome() {
   setFullView(false);
   state.source?.close();
@@ -1687,6 +1747,7 @@ async function showHome() {
   $('#console').hidden = true;
   $('#new-run').hidden = true;
   $('#download-module').hidden = true;
+  $('#delete-project').hidden = true;
   $('#new-project').hidden = false;
   setCrumb('');
   document.title = 'Module library · STEM VISUALIZATION';
@@ -1706,6 +1767,7 @@ function enterConsole(project) {
   syncDownload(project);
   $('#project-name-label').textContent = project ? project.name : 'Conversation';
   $('#new-run').hidden = false;
+  $('#delete-project').hidden = !project;
   $('#new-project').hidden = true;
   $('#new-run').textContent = project?.versions || project?.has_module ? 'New feature' : 'New run';
   resetConsole();
@@ -1895,6 +1957,11 @@ async function init() {
   TABS.forEach((tab) => $(`#tab-${tab}`).addEventListener('click', () => showTab(tab)));
   $('#chat-toggle').addEventListener('click', () => setChat(!state.chatOpen));
   $('#home-btn').addEventListener('click', showHome);
+  $('#delete-project').addEventListener('click', () => state.projectId && askDelete(state.projectId));
+  $('#delete-confirm').addEventListener('click', confirmDelete);
+  $('#delete-cancel').addEventListener('click', () => $('#delete-dialog').close());
+  $('#delete-dialog').addEventListener('close', () => { deleting = null; });
+  $('#delete-dialog').addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); });
   $('#preview-reload').addEventListener('click', () => ensurePreview(true));
   $('#full-view').addEventListener('click', () => setFullView(true));
   $('#full-exit').addEventListener('click', () => setFullView(false));

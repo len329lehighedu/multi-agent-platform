@@ -28,6 +28,7 @@
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M13.5 4.5h6v6M19.5 4.5l-8 8"/><path d="M17.5 13.5v6h-13v-13h6"/></symbol>
     <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M9.5 5v14"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M4.5 11.2 12 4.8l7.5 6.4"/><path d="M6.8 9.6v9.6h3.9v-5.4h2.6v5.4h3.9V9.6"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-13M10.2 10.5v6M13.8 10.5v6"/></symbol>
     <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M14 9.5l-2 2.5 2 2.5"/></symbol>
   </svg>
 
@@ -41,6 +42,7 @@
       </nav>
     </div>
     <div class="controls">
+      <button id="delete-project" class="ghost danger icon-only" type="button" hidden aria-label="Delete project" title="Delete project"><svg class="icon"><use href="#i-trash"/></svg></button>
       <a id="download-module" class="ghost button-link" hidden download><svg class="icon"><use href="#i-download"/></svg><span class="btn-label">Download .zip</span></a>
       <button id="new-run" class="ghost" type="button" hidden>New run</button>
     </div>
@@ -272,6 +274,20 @@
       <button id="example" class="ghost" type="button">Use an example prompt</button>
     </div>
   </template>
+  <dialog id="delete-dialog" class="confirm-dialog" aria-labelledby="delete-title" aria-describedby="delete-text">
+    <div class="confirm-body">
+      <div class="confirm-icon"><svg class="icon"><use href="#i-trash"/></svg></div>
+      <h2 id="delete-title">Delete project?</h2>
+      <p id="delete-text"></p>
+      <p id="delete-path" class="confirm-path" hidden></p>
+      <p id="delete-error" class="confirm-error" role="alert"></p>
+      <div class="confirm-actions">
+        <button id="delete-cancel" class="ghost" type="button" autofocus>Cancel</button>
+        <button id="delete-confirm" class="danger-solid" type="button">Delete</button>
+      </div>
+    </div>
+  </dialog>
+  <div id="notice" class="notice" role="status" aria-live="polite"></div>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>
