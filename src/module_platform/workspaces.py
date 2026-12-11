@@ -97,6 +97,57 @@ def file_index(root: Path, limit: int = 120) -> str:
     return "\n".join(lines)
 
 
+def local_imports(root: Path, path: str) -> set[str]:
+    """The module's own .py files that `path` imports (`from tabs.train_tab import x`, `import engine.model`).
+
+    Third-party and standard-library imports are ignored: only files that exist in the module count."""
+    root = Path(root)
+    try:
+        tree = ast.parse((root / path).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError, ValueError):
+        return set()
+    dotted = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            dotted += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            dotted.append(node.module)
+            dotted += [f"{node.module}.{alias.name}" for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level:  # relative: from .helpers import x
+            base = Path(path).parent
+            for _ in range(node.level - 1):
+                base = base.parent
+            prefix = ".".join(base.parts)
+            module = ".".join(p for p in (prefix, node.module or "") if p)
+            dotted += [module] + [f"{module}.{alias.name}".lstrip(".") for alias in node.names]
+    found = set()
+    for name in dotted:
+        relative = name.replace(".", "/")
+        for candidate in (f"{relative}.py", f"{relative}/__init__.py"):
+            if (root / candidate).is_file() and candidate != path:
+                found.add(candidate)
+    return found
+
+
+def related_files(root: Path, paths, depth: int = 2) -> set[str]:
+    """`paths` plus the module files they import, following imports `depth` levels deep.
+
+    A failing test names only itself in an assertion failure; the code it exercises is found through its imports."""
+    seen = {p for p in paths if (Path(root) / p).is_file()}
+    frontier = set(seen)
+    for _ in range(depth):
+        frontier = {i for p in frontier if p.endswith(".py") for i in local_imports(root, p)} - seen
+        seen |= frontier
+    return seen
+
+
+def importers(root: Path, targets) -> set[str]:
+    """Module .py files that import any of `targets` (the callers a change to them can break)."""
+    targets = set(targets)
+    return {item["path"] for item in module_files(root)
+            if item["path"].endswith(".py") and item["path"] not in targets and local_imports(root, item["path"]) & targets}
+
+
 def _python_summary(path: Path) -> str:
     try:
         tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
@@ -218,6 +269,22 @@ class Snapshot:
             else:
                 data["files"][path] = "absent"
         self._manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    def keep_attempt(self, module: Path, dest: Path) -> list[str]:
+        """Copy what the change wrote (the current content of every recorded file) to `dest`, before an undo.
+
+        A rolled-back change is otherwise lost, and with it the evidence of why it failed."""
+        if not self.active:
+            return []
+        kept = []
+        for path in self._read()["files"]:
+            source = Path(module) / path
+            if source.is_file():
+                target = Path(dest) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+                kept.append(path)
+        return sorted(kept)
 
     def restore(self, module: Path) -> list[str]:
         """Put every recorded file back as it was, then forget the snapshot. Returns the paths restored."""

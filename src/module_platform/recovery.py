@@ -37,7 +37,7 @@ def explain(run: RunRecord, can_retry: bool = False) -> dict | None:
     if failure is None:
         return None
     later = [e.type for e in run.events if e.sequence > failure.sequence]
-    if any(t in later for t in ("workflow.retried", "build.retried", "build.completed", "revision.completed", "plan.ready")):
+    if any(t in later for t in ("workflow.retried", "build.retried", "build.continued", "build.completed", "revision.completed", "plan.ready")):
         return None  # already recovered
     data = failure.data or {}
 
@@ -84,28 +84,57 @@ def explain(run: RunRecord, can_retry: bool = False) -> dict | None:
                             _action("retry", "Retry with a note", "Tell the agent what to do differently.", note=True)]
                            if can_retry else [_action("new_run", "Start a new run", "Start again from the goal.", prefill=run.goal)]}
 
-    if failure.type == "build.failed":
-        reason = str(data.get("reason", ""))
-        if data.get("rolled_back"):
-            return {"kind": "feature_rolled_back", "title": "The new feature could not pass the tests, so the module was put back",
-                    "reason": "Your module is exactly as it was before this feature. Describe the feature more specifically or in smaller parts.",
-                    "detail": reason,
-                    "actions": [_action("new_run", "Try the feature again", "Start a new feature with a narrower description.",
-                                        prefill=run.goal)]}
-        failing = _failing_tests(run)
-        return {"kind": "tests_fail", "title": "The module was built, but some tests still fail",
-                "reason": ("All the files were written and kept. After two repair rounds these tests still fail"
-                           + (f": {', '.join(failing[:4])}" if failing else "") + ". Ask for a fix as a change, or open Files to look."),
-                "detail": reason,
-                "actions": [_action("change", "Ask the Builder to fix it", "Sends a change request with the failing tests named.",
-                                    prefill="Make the failing tests pass without loosening them: " + (", ".join(failing[:4]) or "see the last test output") + ".")]}
-
-    if failure.type == "revision.failed":
-        return {"kind": "change_undone", "title": "The change could not be applied safely, so it was undone",
-                "reason": "The module is back to its previous working version. Smaller, more specific changes succeed more often.",
-                "detail": "",
-                "actions": [_action("change", "Try a smaller change", "Describe one change at a time, naming the tab and the control or plot.")]}
+    if failure.type in ("build.failed", "revision.failed"):
+        return _after_tests(run, failure, data, can_retry)
     return None
+
+
+FAULT = {"code": "The module's code does not yet do what the plan says.",
+         "test": "A test checks the wrong thing; the code may be fine.",
+         "design": "The plan itself cannot work as written.",
+         "request": "What was asked cannot be done this way with this data or method."}
+
+
+def _after_tests(run: RunRecord, failure, data: dict, can_retry: bool) -> dict:
+    """Tests still failed after the repair rounds: say why (the Builder's diagnosis) and offer to continue from there."""
+    rolled_back = bool(data.get("rolled_back"))
+    revision = failure.type == "revision.failed"
+    diagnosis = next((e.data for e in reversed(run.events)
+                      if e.type == "build.diagnosed" and e.sequence < failure.sequence and e.data.get("available")), None)
+    failing = _failing_tests(run)
+    if revision:
+        kind, title = "change_undone", "The change could not pass the tests, so it was undone"
+        state = "The module is back to its previous working version; the attempt is kept, so nothing is lost."
+    elif rolled_back:
+        kind, title = "feature_rolled_back", "The new feature could not pass the tests, so the module was put back"
+        state = "Your module is exactly as it was before this feature; the attempt is kept, so nothing is lost."
+    else:
+        kind, title = "tests_fail", "The module was built, but some tests still fail"
+        state = "All the files were written and kept."
+    if diagnosis:
+        reason = f"{state} The Builder looked into it: {diagnosis['cause']} {FAULT.get(diagnosis.get('at_fault'), '')}".strip()
+    else:
+        reason = state + (f" These tests still fail: {', '.join(failing[:4])}." if failing else "")
+    fix = diagnosis.get("fix", "") if diagnosis else ""
+    actions = []
+    if can_retry:
+        actions.append(_action("retry", "Continue and fix it" if fix else "Continue fixing",
+                               ("The Builder picks up the attempt and applies: " + fix) if fix
+                               else "The Builder picks up the attempt and runs two more repair rounds."))
+        actions.append(_action("retry", "Continue with a note to the Builder", "Your note is added to the diagnosis for this try.",
+                               note=True, prefill=f"Fix: {fix}" if fix else ""))
+    if diagnosis and diagnosis.get("at_fault") == "request":
+        actions.insert(0, _action("change" if revision else "new_run", "Change the request",
+                                  "Start again with what can be done.", prefill=fix or run.goal))
+    if revision:
+        actions.append(_action("change", "Try a smaller change", "Describe one change at a time, naming the tab and the control or plot."))
+    elif rolled_back:
+        actions.append(_action("new_run", "Describe the feature differently", "Start a new feature with a narrower description.", prefill=run.goal))
+    else:
+        actions.append(_action("change", "Ask the Builder to fix it", "Sends a change request with the failing tests named.",
+                               prefill="Make the failing tests pass without loosening them: " + (", ".join(failing[:4]) or "see the last test output") + "."))
+    return {"kind": kind, "title": title, "reason": reason, "detail": str(data.get("reason", "")) or fix,
+            "diagnosis": diagnosis, "actions": actions}
 
 
 def _failing_tests(run: RunRecord) -> list[str]:

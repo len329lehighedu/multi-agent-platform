@@ -301,7 +301,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.get("/api/v1/runs/<run_id>")
     def get_run(run_id: str):
         run = orchestrator.store.get(run_id)
-        can_retry = workflow.can_retry(run) or builder.can_retry(run)
+        can_retry = workflow.can_retry(run) or builder.can_retry(run) or builder.can_continue(run)
         return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry)})
 
     @app.post("/api/v1/runs/<run_id>/messages")
@@ -336,6 +336,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         note = str(payload.get("note", ""))[:1000] if isinstance(payload, dict) else ""
         if workflow.can_retry(run):  # a planning step failed: run it again, keeping the accepted artifacts
             return jsonify(workflow.retry(run_id, note).to_dict()), 202
+        if builder.can_continue(run):  # tests failed after repairs: continue from the attempt, with the diagnosis and the note
+            return jsonify(builder.continue_fix(run_id, note).to_dict()), 202
         return jsonify(builder.retry(run_id).to_dict()), 202
 
     @app.get("/api/v1/runs/<run_id>/files")

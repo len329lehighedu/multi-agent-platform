@@ -324,6 +324,64 @@ class ExternalFolderTests(Helpers):
         self.assertIn(ENGINE, restored["data"]["files"])
         self.assertNotIn("NOTES.md", restored["data"]["files"])
 
+    def test_a_failed_feature_is_diagnosed_and_continued_from_its_attempt(self):
+        """Live failure (SINDy bootstrap, 2026-12-10): a rolled-back feature left the developer with only "try again".
+        Now the Builder diagnoses it, the card offers to continue, and the attempt is picked up instead of redone."""
+        from module_platform.providers.base import ModelResponse
+        import json
+
+        class Diagnosed(Scripted):
+            fixed = None
+
+            def generate(inner, request):
+                key = request.metadata.get("key", "")
+                if key == "diagnosis":
+                    data = {"message": "found it", "question": None, "handoff_summary": "found it", "artifact": {
+                        "cause": "fit_line returns zeros instead of the least-squares line.", "at_fault": "code",
+                        "fix": "In engine/model.py, compute slope and intercept with least squares.", "files": [ENGINE]}}
+                    return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+                if key == "file_set:repair":
+                    inner.requests.append(request)
+                    return reply({ENGINE: inner.fixed or BROKEN}, "repair")
+                if key == "file_set:build":
+                    response = super().generate(request)
+                    for item in response.structured_output["artifact"]["files"]:
+                        if item["path"] == ENGINE:
+                            item["content"] = BROKEN
+                    return response
+                return super().generate(request)
+
+        maker = self.make_client({"replay": Tweaked()})
+        source = self.outside / "Made"
+        self.build(maker, self.project(maker, source)["id"])
+        folder = self.outside / "Existing"
+        shutil.copytree(source, folder)
+        good = (folder / ENGINE).read_text()
+
+        provider = Diagnosed()
+        client = self.make_client({"replay": provider})
+        run_id, run = self.build(client, self.project(client, folder)["id"], "Add a bootstrap tab")
+        self.assertEqual(run["status"], "needs_review")
+        self.assertEqual((folder / ENGINE).read_text(), good)  # rolled back
+        restored = next(e for e in run["events"] if e["type"] == "module.restored")
+        self.assertEqual((Path(restored["data"]["attempt"]) / ENGINE).read_text(), BROKEN)  # the attempt is kept
+        detail = client.get(f"/api/v1/runs/{run_id}").get_json()
+        self.assertTrue(detail["can_retry"])
+        self.assertEqual(detail["recovery"]["kind"], "feature_rolled_back")
+        self.assertIn("fit_line returns zeros", detail["recovery"]["reason"])
+        self.assertEqual(detail["recovery"]["actions"][0]["label"], "Continue and fix it")
+
+        provider.fixed = good + "\n# fixed after the diagnosis\n"
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/retry", json={"note": "Use numpy.polyfit."}).status_code, 202)
+        done = self.wait_settled(client, run_id)
+        self.assertEqual(done["status"], "ready_for_review", [e["type"] for e in done["events"]][-8:])
+        self.assertIn("build.completed", [e["type"] for e in done["events"]])
+        self.assertTrue((folder / ENGINE).read_text().endswith("# fixed after the diagnosis\n"))
+        repair_prompt = next(r for r in reversed(provider.requests) if r.metadata.get("key") == "file_set:repair").messages[0]["content"]
+        self.assertIn("least squares", repair_prompt)       # the diagnosis reaches the repair
+        self.assertIn("Use numpy.polyfit.", repair_prompt)  # and so does the developer's note
+        self.assertIsNone(client.get(f"/api/v1/runs/{run_id}").get_json()["recovery"])
+
     def test_git_is_read_only_and_uncommitted_work_is_reported(self):
         client = self.make_client({"replay": Tweaked()})
         folder = self.outside / "repo" / "Gas_Laws"

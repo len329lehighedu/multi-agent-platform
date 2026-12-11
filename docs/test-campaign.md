@@ -218,3 +218,59 @@ the parity plots lack the y = x line and axis labels.
 
 **Total for module 2: $0.20** (plan and build $0.15, three revisions $0.04, two of which were undone).
 Campaign spend so far: $0.91 (from $0.54 at the start: $0.37 for two modules).
+
+## Feature on an existing module: SINDy + bootstrap Ensemble SINDy (2026-12-10)
+
+The user asked, in the console: "I want to add the bootstrap feature using Ensemble SINDy method. please do research and
+implement it." Planning went well (the Researcher chose Fasel et al. 2022 style bagging of STLSQ fits). The build failed:
+three test rounds, then the feature was rolled back and the card only said "Try the feature again". The user reported
+that features "lately" end like this.
+
+### Diagnosis: three platform faults, not the model
+
+1. **The Builder never saw the file it broke.** SINDy has 81k characters of source, above the 40k "read everything"
+   limit, so the Builder picked 6 files to read. It changed `train_tab_layout` to return `(layout, actions)` (the new
+   convention in the skills), but the entry `SINDy_rebuild.py`, which passes the result to `TabPanel`, was not among
+   them: `TabPanel.child: expected UIElement, got tuple`. Repair 1 fixed it, wasting a round.
+2. **Repairs could only see the test.** A repair showed the Builder the files whose names appear in the failure output.
+   An assertion failure (`'between 1' not found in ''`) names only the test file, never the tab or engine code it
+   exercises. So both repairs edited the test ("Toggle label check", "status-Div lookup"), and the same test failed
+   three times. The code under test, the likely culprit, was never in front of the Builder.
+3. **The evidence was thrown away, and the user got no reason.** The rollback restored the module and deleted the
+   attempt, so nobody could look at the failing code afterwards; the card offered only "try again" from scratch.
+
+### Fixes (platform, skills, regression tests)
+
+- **Read the whole module when it fits.** `READ_ALL_LIMIT` 40k → 100k characters, and the platform's own kit files
+  (`base.html`, `module.css`, `flask_app.py`, `command.txt`) are no longer counted or shown. SINDy's own source is 69k,
+  so it is now read whole. Above the limit, a feature also reads the **callers** of the files it changes and the entry
+  (`importers()`, from the module's import graph).
+- **Repairs see the code under test.** `_repair_files` = files named in the output + the module files they import, two
+  levels deep (test → tab → helper) + the files this change wrote, within 90k characters. The criterion check uses the
+  same. When the last repair changed only tests and the same test fails again, the next repair is told that the code
+  under test is now the likelier cause.
+- **Skill rule (module-architecture):** extending an existing module follows *its* conventions; changing a function's
+  signature means updating every caller in the same file set.
+- **Diagnose, keep and continue.** Before a failed build, feature or change is given up, the Builder writes a
+  diagnosis (`build.diagnosed`: cause in plain words, at fault = code / test / design / request, fix, files). A
+  rolled-back attempt is kept under the run's records (`module.restored.attempt`). The failure card shows the cause and
+  offers **Continue and fix it** (and continue with a note): `POST /runs/{id}/retry` puts the attempt back and runs two
+  more repair rounds with the diagnosis and the note. At most two continues per run; if the diagnosis says the request
+  itself cannot work, the first action is to change the request. No model upgrade.
+- Tests: `tests/test_feature_context.py` (import graph, repair context for an assertion failure, the "only tests
+  changed" note, attempts kept), and an end-to-end continue in `test_module_folders.py`.
+- A feature's design lists existing files it builds on; the first file set was rejected for not rewriting them
+  (`design file not written: engine/stlsq.py`), costing one extra Builder call. Existing files are no longer required.
+
+### Re-run with the fixes ($0.12)
+
+Same prompt, same module. The whole module (69k characters of its own source) was read; the first file set passed all
+50+ tests in round 0, with no repair round. Visual review pressed Fit, Simulate and Forecast with no server errors; the
+Designer found the inclusion-probability plot missing from the Train tab, and the one fix passed the checks.
+
+Science check: Van der Pol (mu = 1), 5 % noise, B = 30, cutoff 0.6. The ensemble keeps exactly the true terms, each with
+inclusion probability 1.0: dx1 = 1.004 x2; dx2 = -0.999 x1 + 0.989 x2 - 0.987 x1^2 x2. With one trajectory it warns
+that it falls back to contiguous block resampling, which is honest.
+
+Not yet seen live: the diagnosis and "Continue and fix it" (this run never failed); they are covered by an end-to-end
+test with a scripted model.

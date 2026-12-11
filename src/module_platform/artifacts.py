@@ -338,7 +338,8 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
         for entry in design["files"]:
             # A design entry that could never be written (a hidden placeholder, a data file type) is not required.
             writable = safe_relative_path(entry["path"]) and Path(entry["path"]).suffix in ALLOWED_SUFFIXES
-            if writable and entry["path"] not in seen:
+            # In a feature the design also lists existing files it builds on; only new ones must be written.
+            if writable and entry["path"] not in seen and entry["path"] not in (existing or set()):
                 errors.append(f"design file not written: {entry['path']}")
     return errors
 

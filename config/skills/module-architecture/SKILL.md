@@ -15,4 +15,6 @@ A module is one folder that runs alone with `python3 flask_app.py` and is downlo
 - `app_paths.py` (paths from `__file__`), `data/`, pinned `requirements.txt`, `tests/` (engine tests, UI contract tests, one smoke test that calls `build_app()`).
 - Written by the platform, never in a design: `flask_app.py`, `command.txt`, `templates/base.html`, `static/css/module.css`, `module_theme.py`.
 
+Extending an existing module: follow its own conventions, even where they differ from the above (a tab function that returns only a layout keeps doing so). If you change a function's signature or return value, update every caller in the same file set: the entry builds the tabs, and tests call them.
+
 In `design_spec`: every file with its role, the engine API (function, inputs, outputs), and each acceptance criterion in `criteria_map`. Tabs, controls and plots are in `ui_spec`; do not repeat them.
