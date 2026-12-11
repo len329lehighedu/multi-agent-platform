@@ -42,6 +42,7 @@ class Helpers(unittest.TestCase):
     def make_client(self, providers):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
+        self.data_root = Path(temporary.name)
         app = create_app(PROJECT_ROOT, Path(temporary.name), providers=providers, stream_poll=0.01)
         app.testing = True
         return app.test_client()

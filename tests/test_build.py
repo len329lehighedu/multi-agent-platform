@@ -82,6 +82,41 @@ class BuildTests(Helpers):
         self.assertIn("Tell me what to change", last["content"])
         self.assertEqual(client.post(f"/api/v1/runs/{run_id}/approve").status_code, 400)
 
+    def test_a_missing_designed_file_is_asked_for_alone_and_merged(self):
+        """Live (SINDy bootstrap, 2026-12-10): asked to return the full file set again, the Builder dropped a different
+        new file each time and the build failed. Now it is asked only for the missing file, and the answers are merged."""
+        dropped = {}
+
+        class DropsOne(Tweaked):
+            calls = 0
+
+            def generate(inner, request):
+                if request.metadata.get("key") == "file_set:build":
+                    inner.requests.append(request)
+                    inner.calls += 1
+                    if inner.calls == 2:
+                        return reply({dropped["path"]: dropped["content"]}, notes="x")  # only the missing file, terse notes
+                    response = super().generate(request)
+                    files = response.structured_output["artifact"]["files"]
+                    gone = next(f for f in files if f["path"].startswith("tests/"))
+                    dropped.update(gone)
+                    response.structured_output["artifact"]["files"] = [f for f in files if f is not gone]
+                    return response
+                return super().generate(request)
+
+        provider = DropsOne()
+        client, run_id = self.planned(provider)
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/approve").status_code, 202)
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(run["status"], "ready_for_review", self.types(run)[-6:])
+        rejected = [e for e in run["events"] if e["type"] == "artifact.rejected" and e["data"]["name"] == "file_set"]
+        self.assertEqual([e["data"]["errors"] for e in rejected], [[f"design file not written: {dropped['path']}"]])
+        second = [r for r in provider.requests if r.metadata.get("key") == "file_set:build"][-1].messages[-1]["content"]
+        self.assertIn("ONLY these missing files", second)
+        written = next(e for e in run["events"] if e["type"] == "build.files_written")["data"]["files"]
+        self.assertIn(dropped["path"], written)
+        self.assertGreater(len(written), 2)  # the first answer's files were kept
+
     def test_user_can_request_a_change_after_the_build(self):
         provider = Scripted()
         client, run_id = self.planned(provider)

@@ -382,6 +382,25 @@ class ExternalFolderTests(Helpers):
         self.assertIn("Use numpy.polyfit.", repair_prompt)  # and so does the developer's note
         self.assertIsNone(client.get(f"/api/v1/runs/{run_id}").get_json()["recovery"])
 
+    def test_a_second_platform_process_cannot_build_the_same_module(self):
+        """Live (2026-12-10): two servers on the same data built one project at once; the claim lived only in memory."""
+        import json
+        import os
+        client = self.make_client({"replay": Tweaked()})
+        project = self.project(client, self.outside / "Locked")
+        run_id = self.plan(client, project["id"])
+        records = self.data_root / "workspaces" / "projects" / project["id"]  # the platform's records, not the module
+        records.mkdir(parents=True, exist_ok=True)
+        lock = records / "build.lock"
+        lock.write_text(json.dumps({"pid": os.getppid(), "run_id": "otherrun"}), encoding="utf-8")  # a live process
+        refused = client.post(f"/api/v1/runs/{run_id}/approve")
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("another platform process", refused.get_json()["error"]["message"])
+        lock.write_text(json.dumps({"pid": 999999, "run_id": "gone"}), encoding="utf-8")  # a process that no longer runs
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/approve").status_code, 202)
+        self.assertEqual(self.wait_settled(client, run_id)["status"], "ready_for_review")
+        self.assertFalse(lock.exists())  # released after the build
+
     def test_git_is_read_only_and_uncommitted_work_is_reported(self):
         client = self.make_client({"replay": Tweaked()})
         folder = self.outside / "repo" / "Gas_Laws"

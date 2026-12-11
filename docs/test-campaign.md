@@ -274,3 +274,26 @@ that it falls back to contiguous block resampling, which is honest.
 
 Not yet seen live: the diagnosis and "Continue and fix it" (this run never failed); they are covered by an end-to-end
 test with a scripted model.
+
+### The same feature from the console, at the same time ($0.24, failed twice)
+
+While the re-run above was building (on a second server, port 8090, same `var/` data), the user asked for the same
+feature in the console (port 8080). The card showed "The Builder could not get file_set right in two tries: design
+file not written: tests/test_ensemble_timing.py".
+
+- **Two processes built one project at once.** The rule "one run writes a module at a time" lived in each server's
+  memory, so neither saw the other. Both of the user's attempts were rejected before writing, so the module was not
+  damaged, but nothing prevented it. My mistake to start a second server on live data; the platform should still have
+  refused. Fix: the claim is also a lock file in the project's records (`build.lock`: pid, run); another live process is
+  refused ("another platform process is working on this module"), and a lock left by a dead process is taken over.
+- **A rewrite of the whole file set drops a different file each time.** The user's first attempt ran on the server
+  started before the fix above, so it was rejected for not rewriting existing files. After Retry (new code) the first
+  answer missed `tabs/ensemble_panel.py`; told to "return the full corrected JSON object" (about 19k output tokens), the
+  repair wrote that file and dropped `tests/test_ensemble_timing.py`. Fix: when the only problem is missing designed
+  files, the Builder keeps its files and is asked for the missing ones alone; the answers are merged.
+- A file set was also rejected once for `notes: too short`. Notes are for the human; a terse one is now replaced, not
+  rejected.
+
+The user's run was not retried: the module already has the feature from the re-run, and a second implementation on top
+would duplicate it. Tests: `test_a_missing_designed_file_is_asked_for_alone_and_merged`,
+`test_a_second_platform_process_cannot_build_the_same_module`.

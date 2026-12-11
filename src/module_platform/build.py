@@ -413,17 +413,35 @@ class ModuleBuilder:
         return module_files(self.module_dir(run))
 
     def _claim_project(self, run: RunRecord) -> None:
-        """Runs of one project share one module, so only one may write to it at a time."""
+        """Runs of one project share one module, so only one may write to it at a time.
+
+        Held in this process and as a lock file in the project's records, so a second platform process on the same
+        data (two servers, or two developers) cannot build the same module at once. A lock left by a process that
+        no longer runs is taken over."""
         if not run.project_id:
             return
         with self._guard:
             if run.project_id in self._writing:
                 raise ValueError("another run in this project is working on the module; wait for it to finish")
+            lock = self._lock_file(run.project_id)
+            holder = _read_lock(lock)
+            if holder and holder.get("pid") != os.getpid() and _alive(holder.get("pid")):
+                raise ValueError("another platform process is working on this module (run "
+                                 f"{str(holder.get('run_id', '?'))[:8]}); wait for it to finish")
+            lock.write_text(json.dumps({"pid": os.getpid(), "run_id": run.id, "since": time.time()}), encoding="utf-8")
             self._writing.add(run.project_id)
 
     def _release_project(self, project_id: str | None) -> None:
         with self._guard:
             self._writing.discard(project_id)
+            if project_id:
+                lock = self._lock_file(project_id)
+                holder = _read_lock(lock)
+                if holder and holder.get("pid") == os.getpid():
+                    lock.unlink(missing_ok=True)
+
+    def _lock_file(self, project_id: str) -> Path:
+        return self.w.orchestrator.workspaces.project_dir(project_id) / "build.lock"
 
     def _version(self, run: RunRecord) -> str:
         built = sum(1 for other in self.store.list()
@@ -587,12 +605,15 @@ class ModuleBuilder:
         msgs = list(messages or [{"role": "user", "content": context}])
         usage: dict = {}
         started = time.monotonic()
+        kept: dict | None = None  # the first answer's files, when the repair only has to add what was missing
         for attempt in (1, 2):
             response = self.w.providers[self.w._provider_id(run)].generate(
                 ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, "key": f"file_set:{kind}", "project_id": run.project_id}))
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
             checks.strip_folder_prefix(reply["artifact"], Path(run.module_path).name if run.module_path else None)
+            if kept is not None and isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list):
+                reply["artifact"] = self._merge_file_sets(kept, reply["artifact"])
             errors = self._validate_file_set(reply["artifact"], design, existing)
             if not errors and run.kind == "module":
                 errors = checks.check_kit_usage(reply["artifact"])
@@ -602,6 +623,15 @@ class ModuleBuilder:
             if attempt == 2:
                 self._emit(run_id, "agent.billed", {"agent_id": "builder", "step": label, "usage": usage, "outcome": "rejected"})
                 raise ArtifactRejected(f"file_set rejected after repair: {'; '.join(errors[:3])}")
+            missing = [e.split(": ", 1)[1] for e in errors if e.startswith("design file not written: ")]
+            if missing and len(missing) == len(errors) and isinstance(reply["artifact"], dict):
+                # Rewriting a whole large file set drops a different file each time: keep what was written, ask only for the rest.
+                kept = reply["artifact"]
+                msgs += [{"role": "assistant", "content": response.text},
+                         {"role": "user", "content": "Your files are kept, but these designed files are missing: " + ", ".join(missing[:12])
+                          + ". Return the same JSON object with `files` holding ONLY these missing files (complete content); "
+                            "do not repeat the files you already wrote."}]
+                continue
             msgs += [{"role": "assistant", "content": response.text},
                      {"role": "user", "content": "The file_set failed these checks. Return the full corrected JSON object.\n- " + "\n- ".join(errors[:8])}]
         run = self.store.get(run_id)
@@ -612,11 +642,26 @@ class ModuleBuilder:
         self.store.save(run)
         return reply["artifact"]
 
+    @staticmethod
+    def _merge_file_sets(first: dict, second: dict) -> dict:
+        """The first answer's files plus the repair's (a repaired path replaces the first version)."""
+        files = {f["path"]: f for f in first.get("files", []) if isinstance(f, dict) and "path" in f}
+        files.update({f["path"]: f for f in second.get("files", []) if isinstance(f, dict) and "path" in f})
+        merged = {**first, **{k: v for k, v in second.items() if k not in ("files", "delete")}, "files": list(files.values())}
+        delete = list(dict.fromkeys(list(first.get("delete", []) or []) + list(second.get("delete", []) or [])))
+        if delete:
+            merged["delete"] = delete
+        if not str(merged.get("notes", "")).strip():
+            merged["notes"] = first.get("notes", "")
+        return merged
+
     def _validate_file_set(self, artifact, design, existing) -> list[str]:
         if not isinstance(artifact, dict):
             return ["artifact: a file_set object is required"]
-        if not isinstance(artifact.get("notes"), str):  # notes are for the human; a missing one is not worth a repair round
-            artifact["notes"] = ""
+        if not isinstance(artifact.get("notes"), str) or len(artifact["notes"].strip()) < 3:
+            # notes are for the human; a missing or terse one is not worth a repair round (a live feature lost one to "too short")
+            artifact["notes"] = (artifact.get("notes") or "").strip() if isinstance(artifact.get("notes"), str) else ""
+            artifact["notes"] = artifact["notes"] if len(artifact["notes"]) >= 3 else "(no notes)"
         errors = self.w.schemas.validate("file_set", artifact)
         if not errors:
             # A hidden placeholder (data/.gitkeep) is harmless noise: drop it instead of rejecting the whole file set.
@@ -1116,3 +1161,18 @@ class ModuleBuilder:
 def _sha(text: str) -> str:
     import hashlib
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _read_lock(lock: Path) -> dict | None:
+    try:
+        return json.loads(lock.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
