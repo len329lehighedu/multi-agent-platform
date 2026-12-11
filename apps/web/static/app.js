@@ -1360,59 +1360,7 @@ function resetConsole() {
 const reset = resetConsole;
 
 /* ---------- home and projects ---------- */
-const LANES = [
-  ['planning', 'Planning', 'Nothing is being planned.'],
-  ['needs_you', 'Needs you', 'Nothing is waiting for you.'],
-  ['building', 'Building', 'No module is being built.'],
-  ['ready', 'Ready', 'No module is ready yet.'],
-  ['failed', 'Failed', 'Nothing has failed.'],
-];
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-function projectCard(project) {
-  const wrap = document.createElement('div');
-  wrap.className = 'project-wrap';
-  const card = document.createElement('button');
-  card.type = 'button';
-  card.className = 'project-card';
-  const title = document.createElement('h2');
-  title.textContent = project.name;
-  const goal = document.createElement('p');
-  goal.textContent = project.title || project.summary || 'No runs yet.';
-  const strip = document.createElement('div');
-  strip.className = 'assay';
-  strip.setAttribute('role', 'img');
-  strip.setAttribute('aria-label', `Stages: ${project.strip.map((cell, i) => `${STAGE_LABELS[STAGES[i]]} ${cell}`).join(', ')}`);
-  project.strip.forEach((state) => {
-    const cell = document.createElement('i');
-    cell.className = state;
-    strip.append(cell);
-  });
-  const meta = document.createElement('div');
-  meta.className = 'card-meta';
-  const left = document.createElement('span');
-  left.textContent = `${project.versions ? `v${project.versions}` : 'no module'} · ${plural(project.run_count, 'run')}`;
-  const right = document.createElement('span');
-  right.textContent = project.spend_usd ? `$${project.spend_usd.toFixed(2)} / $${(state.moduleBudget ?? 1).toFixed(2)}` : '';
-  meta.append(left, right);
-  card.append(title, goal, strip, meta);
-  if (project.column === 'needs_you' || project.column === 'failed') {
-    const reason = document.createElement('div');
-    reason.className = `card-reason ${project.column}`;
-    reason.textContent = project.reason;
-    card.append(reason);
-  }
-  card.addEventListener('click', () => openProject(project.id));
-  const remove = document.createElement('button');
-  remove.type = 'button';
-  remove.className = 'project-delete';
-  remove.setAttribute('aria-label', `Delete ${project.name}`);
-  remove.title = 'Delete project';
-  remove.textContent = 'Delete';
-  remove.addEventListener('click', () => askDelete(project.id));
-  wrap.append(card, remove);
-  return wrap;
-}
 
 // Illustrative notebook covers, one family per kind of method. The plots do not represent measured
 // project data; the project id seeds the noise so every card differs.
@@ -1516,7 +1464,7 @@ function moduleCover(project) {
   return canvas;
 }
 
-const COLUMN_LABEL = Object.fromEntries(LANES.map(([key, label]) => [key, label]));
+const COLUMN_LABEL = { planning: 'Planning', needs_you: 'Needs you', building: 'Building', ready: 'Ready', failed: 'Failed' };
 
 function stageTrack(strip) {
   const track = el('div', 'assay');
@@ -1642,30 +1590,6 @@ function renderLab(items, spend) {
     $('#budget-meter').setAttribute('aria-label', `API spend ${spend.total_usd.toFixed(2)} of ${spend.budget_usd} dollars`);
     state.moduleBudget = spend.module_budget_usd;
   }
-  const lanes = LANES.map(([key, label, empty]) => {
-    const lane = document.createElement('section');
-    lane.className = `lane ${key}${items.some((p) => p.column === key) ? ' has-items' : ''}`;
-    lane.setAttribute('aria-label', label);
-    const head = document.createElement('h2');
-    head.className = 'lane-head';
-    const name = document.createElement('span');
-    name.textContent = label;
-    const members = items.filter((p) => p.column === key);
-    const count = document.createElement('span');
-    count.className = 'lane-count';
-    count.textContent = members.length;
-    head.append(name, count);
-    lane.append(head);
-    if (members.length) members.forEach((p) => lane.append(projectCard(p)));
-    else {
-      const note = document.createElement('p');
-      note.className = 'lane-empty';
-      note.textContent = key === 'planning' && !items.length ? 'No projects yet. Create one to start building a module.' : empty;
-      lane.append(note);
-    }
-    return lane;
-  });
-  $('#board').replaceChildren(...lanes);
 }
 
 function setCrumb(name) {
