@@ -134,6 +134,14 @@ class HealingRules(unittest.TestCase):
         self.assertEqual(weakened(before.replace("fit(", "fit_model(")), [])
         self.assertEqual(weakened(before.replace("run(1) == run(1)", "run(2) == run(2)")), [])
 
+    def test_a_wrong_plan_may_change_what_a_test_measures_but_not_the_criterions_numbers(self):
+        from module_platform import artifacts as checks
+        stated = checks.statement_numbers("The held-out error is lowest between k=3 and k=5 for at least 90% of 20 seeds.")
+        before = "def test_min(self):\n    h = heldout(noisy)\n    assert 3 <= argmin(h) + 1 <= 5\n    assert hits / 20 >= 0.9\n"
+        right = "def test_min_vs_clean(self):\n    h = heldout(noisy, clean)\n    assert 3 <= argmin(h) + 1 <= 5\n    assert hits / 20 >= 0.9\n"
+        self.assertFalse(checks.redesign_drops(before, right, stated))
+        self.assertTrue(checks.redesign_drops(before, right.replace(">= 0.9", ">= 0.5"), stated))
+
     def test_the_tester_gets_every_test_by_name(self):
         from module_platform.build import ModuleBuilder, test_results
         import tempfile
@@ -225,6 +233,50 @@ class SelfHealingTests(Helpers):
         follow_up = provider.file_set_requests[1].messages[-1]["content"]
         self.assertIn("ONLY these remaining files: " + provider.last, follow_up)
         self.assertIn("build.completed", self.types(run))
+
+    def test_planned_cases_without_a_test_are_written_and_verified_again(self):
+        class Gappy(Scripted):
+            def __init__(inner):
+                super().__init__()
+                inner.reports = 0
+
+            def generate(inner, request):
+                response = super().generate(request)
+                if request.metadata.get("key") == "qa_report":
+                    inner.reports += 1
+                    if inner.reports == 1:  # the first report finds no test for T2
+                        data = json.loads(json.dumps(response.structured_output))
+                        for result in data["artifact"]["results"]:
+                            if result["case_id"] == "T2":
+                                result.update(status="not_run", evidence="No test for T2 in the run output.")
+                        data["artifact"]["verdict"] = "needs_repair"
+                        return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+                return response
+
+        provider = Gappy()
+        new_test = "import unittest\n\nclass T2(unittest.TestCase):\n    def test_t2_covered(self):\n        self.assertTrue(True)\n"
+        provider.handlers["tests"] = lambda content: reply({"tests/test_t2.py": new_test, "engine/sneaky.py": "x = 1\n"})
+        client, run_id, plan = self.run_to_end(provider)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-4:])
+        gaps = [e["data"]["cases"] for e in run["events"] if e["type"] == "qa.gaps"]
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("T2", gaps[0])  # (the recorded report leaves other cases not run too)
+        closed = [e["data"] for e in run["events"] if e["type"] == "qa.gaps_closed"]
+        self.assertEqual(closed, [{"passed": True, "files": ["tests/test_t2.py"]}])  # only test files are taken
+        self.assertEqual(provider.reports, 2)
+        self.assertEqual(next(e for e in reversed(run["events"]) if e["type"] == "build.completed")["data"]["verdict"], "ready_for_review")
+        request = [r for r in provider.requests if r.metadata.get("key") == "file_set:tests"][0]
+        self.assertIn("T2 -> test_t2_<what>", request.messages[0]["content"])
+
+    def test_the_builder_is_given_the_test_plan_cases(self):
+        provider = Tweaked()
+        client, run_id, plan = self.run_to_end(provider)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        self.wait_settled(client, run_id)
+        build = [r for r in provider.requests if r.metadata.get("key") == "file_set:build"][0]
+        self.assertIn("test_plan cases (write a test for each runnable one):\n- T1 [scientific", build.messages[0]["content"])
 
     def test_a_qa_report_that_will_not_validate_does_not_cost_a_passing_build(self):
         provider = Tweaked(("tester", lambda data: data["artifact"].update(results=[])), repeat_bad=True)

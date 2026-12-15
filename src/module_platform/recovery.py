@@ -126,6 +126,11 @@ def _after_tests(run: RunRecord, failure, data: dict, can_retry: bool) -> dict:
     if diagnosis and diagnosis.get("at_fault") == "request":
         actions.insert(0, _action("change" if revision else "new_run", "Change the request",
                                   "Start again with what can be done.", prefill=fix or run.goal))
+    elif diagnosis and diagnosis.get("at_fault") == "design" and (rolled_back or revision):
+        # More repairs cannot fix a plan that is wrong: plan again, with what the Builder found, for the developer to approve.
+        actions.insert(0, _action("change" if revision else "new_run", "Plan it again with this finding",
+                                  "The team plans the feature again knowing why this plan could not work; you approve the new plan.",
+                                  prefill=f"{run.goal}\n\nAn earlier plan for this could not work: {diagnosis['cause']} Plan it so that: {fix}"))
     if revision:
         actions.append(_action("change", "Try a smaller change", "Describe one change at a time, naming the tab and the control or plot."))
     elif rolled_back:

@@ -450,6 +450,22 @@ def statement_numbers(statement: str) -> set[float]:
     return found
 
 
+def _all_numbers(source: str) -> set[float]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    return {round(float(n.value), 10) for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool)}
+
+
+def redesign_drops(before: str, after: str, stated: set[float]) -> bool:
+    """A test file rewritten to measure the right quantity (a design fault) may replace its tests, but must keep every
+    number the criterion states that it used."""
+    kept = _all_numbers(before) & stated
+    return not kept <= _all_numbers(after)
+
+
 def weakened_tests(before: str, after: str, failing: set[str], stated: set[float] = frozenset()) -> list[str]:
     """Failing criterion tests a repair changed in what they measure: removed, given another seed, or with a number the
     criterion itself states (its threshold) changed. That is the developer's decision, not a repair; a test whose

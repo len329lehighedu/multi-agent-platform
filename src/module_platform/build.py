@@ -60,11 +60,14 @@ developer would before trying again. Reply with one JSON object and nothing else
   "fix": "the concrete change: which file and function, and what it must do instead (at most 80 words)",
   "files": ["paths to change"]}}
 at_fault: "code" when the module's code does not do what the design says; "test" when a test contradicts the design or never performs
-the action it checks; "design" when the plan itself cannot work as written; "request" when what was asked cannot be done with this
-data or method (say what can). Never propose weakening a scientific check.
+the action it checks; "design" when the plan itself cannot work as written, including a test that expects what the mathematics rules
+out (a minimum of a quantity that never rises by construction, equality of two things that differ by definition): say what would show
+the intended effect; "request" when what was asked cannot be done with this data or method (say what can). Never propose weakening
+a scientific check.
 """
 CONTINUE_LIMIT = 2  # times a developer can let the Builder continue from a failed attempt in one run
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
+GAP_LIMIT = 15  # planned test cases the Builder is asked to cover after QA, at most
 VISUAL_ROUNDS = 2  # fixes of what the browser shows before the build reports what is still wrong
 AUTO_CONTINUES = 2  # times the Builder diagnoses a failing attempt and repairs again on its own before a run fails
 QA_FORMAT = """
@@ -504,7 +507,7 @@ class ModuleBuilder:
                 run_id, module, existing, known, "Add this feature: " + run.goal, must=must)
             context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. Include tests for the new feature. Do not rewrite unrelated files. Reply with the JSON object described in your instructions."
         else:
-            context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run. Reply with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply with the JSON object described in your instructions."
         # A feature's design lists existing files it builds on: they need not be rewritten.
         file_set = self._builder(run_id, label, context, known, initial=True,
                                  existing={f["path"] for f in self.list_files(run)} if feature else None)
@@ -531,20 +534,15 @@ class ModuleBuilder:
             return
         checks_result, seen = self._visual_check(run_id, module, known, checks_result)
         files = [f["path"] for f in self.list_files(self.store.get(run_id))]
-        qa = None
-        for turn in range(healing.AUTO_RETRIES + 1):
-            try:
-                qa = self._verify(run_id, known, checks_result, files)
-                break
-            except Exception as error:
-                if not healing.retryable(error):
-                    raise
-                self._emit(run_id, "agent.retried", {"agent_id": "tester", "step": "verify", "auto": True, "error": str(error)[:400]})
-                if turn == healing.AUTO_RETRIES:
-                    # The module passed its tests: a QA report that will not validate never costs the developer the build.
-                    self._emit(run_id, "qa.skipped", {"reason": str(error)[:400]})
-                else:
-                    healing.pause(error, turn)
+        qa = self._verify_healing(run_id, known, checks_result, files)
+        gaps = self._gaps(known, qa)
+        if gaps:
+            # The Tester found planned cases no test exercises: the Builder writes those tests, then the Tester looks again.
+            closed = self._close_gaps(run_id, module, known, gaps)
+            if closed:
+                checks_result = closed
+                files = [f["path"] for f in self.list_files(self.store.get(run_id))]
+                qa = self._verify_healing(run_id, known, checks_result, files) or qa
         run = self.store.get(run_id)
         version = self._version(run)
         text = checks.render_build_summary(known["task_spec"], qa, files, checks_result, version)
@@ -565,6 +563,69 @@ class ModuleBuilder:
         run.append_event("build.completed", {"version": version, "files": files, "checks_passed": True, "kind": run.kind,
                                               "verdict": qa["verdict"] if qa else None, "module_path": str(module)})
         self.store.save(run)
+
+    def _verify_healing(self, run_id: str, known: dict, checks_result: dict, files: list[str]) -> dict | None:
+        """The Tester's report, retried once on its own; None when it will not validate (the passing build stands)."""
+        for turn in range(healing.AUTO_RETRIES + 1):
+            try:
+                return self._verify(run_id, known, checks_result, files)
+            except Exception as error:
+                if not healing.retryable(error):
+                    raise
+                self._emit(run_id, "agent.retried", {"agent_id": "tester", "step": "verify", "auto": True, "error": str(error)[:400]})
+                if turn == healing.AUTO_RETRIES:
+                    self._emit(run_id, "qa.skipped", {"reason": str(error)[:400]})
+                else:
+                    healing.pause(error, turn)
+        return None
+
+    @staticmethod
+    def _gaps(known: dict, qa: dict | None) -> list[str]:
+        """Runnable test_plan cases the Tester found no test for."""
+        if not qa or "test_plan" not in known:
+            return []
+        plan = known["test_plan"]
+        cases = {c["id"]: c for c in plan.get("cases", [])}
+        skipped = " ".join(map(str, plan.get("not_runnable") or []))
+        return [r["case_id"] for r in qa.get("results", []) if r.get("status") == "not_run" and r["case_id"] in cases
+                and cases[r["case_id"]]["layer"] != "browser" and r["case_id"] not in skipped][:GAP_LIMIT]
+
+    def _close_gaps(self, run_id: str, module: Path, known: dict, gaps: list[str]) -> dict | None:
+        """The Builder writes tests for planned cases nothing exercises; checks and repairs follow. Returns the new checks
+        result, or None (the module is put back as it was) when the new tests cannot be made to pass."""
+        run = self.store.get(run_id)
+        self._emit(run_id, "qa.gaps", {"cases": gaps})
+        self._handoff(run_id, "builder", f"Write tests for {len(gaps)} planned case(s) no test exercises yet.")
+        snapshot = self._change_snapshot(run)
+        snapshot.begin({"why": "test gaps"})
+        existing = {f["path"] for f in self.list_files(run)}
+        tests = {p for p in existing if p.startswith("tests/")}
+        shown = related_files(module, tests, depth=1) & existing
+        context = (self._design_context(run, known, condensed=True) + "\n\n" + plan_cases(known["test_plan"], set(gaps))
+                   + "\n\nTest names to use: " + ", ".join(f"{g} -> {case_test_name(g)}_<what>" for g in gaps)
+                   + "\n\nCurrent tests and the code they exercise:\n" + self._files_block(module, shown - UNREAD)
+                   + "\n\nYour task: the Tester found no test for the cases above. Write them, in new test files or by extending existing "
+                     "ones (complete content), testing the code as it is. Change only files under tests/. Reply with the JSON object described in your instructions.")
+        try:
+            fix = self._builder(run_id, "test gaps", context, known, initial=False, existing=existing, kind="tests")
+            fix["files"] = [f for f in fix["files"] if f["path"].startswith("tests/")]
+            if not fix["files"]:
+                raise ArtifactRejected("no test files in the answer")
+            self._apply(run_id, module, fix, "test gaps")
+            result, _ = self._check_and_repair(run_id, module, known, fix, "test gaps", hint=(
+                "These failures come from new tests for planned cases; the module passed before them. If a new test shows a real defect, "
+                "fix the code; if the test is wrong, fix the test."))
+        except Exception as error:  # extra coverage: whatever goes wrong here, the passing build stands
+            result, fix = {"passed": False, "output": str(error)}, {"files": []}
+        if self.store.get(run_id).stage == RunStage.REPAIR:
+            self._stage(run_id, RunStage.QA, "test gaps checked")
+        if not result["passed"]:
+            self._restore(self.store.get(run_id), "the new tests could not be made to pass")
+            self._emit(run_id, "qa.gaps_closed", {"passed": False, "files": [f["path"] for f in fix["files"]]})
+            return None
+        snapshot.clear()
+        self._emit(run_id, "qa.gaps_closed", {"passed": True, "files": [f["path"] for f in fix["files"]]})
+        return result
 
     def _restore(self, run: RunRecord, why: str) -> None:
         """Undo this change: every file it wrote goes back to its earlier content, files it created are removed.
@@ -637,7 +698,7 @@ class ModuleBuilder:
                 context = context + (f"\n\n{hint}" if hint else "")
         raise AssertionError("unreachable")
 
-    def _weakened(self, module: Path, known: dict, result: dict, fix: dict) -> list[str]:
+    def _weakened(self, module: Path, known: dict, result: dict, fix: dict, redesign: bool = False) -> list[str]:
         """Failing criterion tests whose numbers this repair changes (see artifacts.weakened_tests)."""
         ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}))
         if not ids:
@@ -649,7 +710,11 @@ class ModuleBuilder:
         for item in fix.get("files", []):
             path = module / item["path"]
             if item["path"].startswith("tests/") and path.is_file():
-                found += checks.weakened_tests(path.read_text(encoding="utf-8", errors="replace"), item["content"], failing, stated)
+                before = path.read_text(encoding="utf-8", errors="replace")
+                if redesign:  # the plan was wrong: the test may measure something else, with the criterion's own numbers
+                    found += [item["path"]] if checks.redesign_drops(before, item["content"], stated) else []
+                else:
+                    found += checks.weakened_tests(before, item["content"], failing, stated)
         return found
 
     def _keep_fixing(self, run_id: str, module: Path, known: dict, result: dict, file_set: dict, label: str,
@@ -668,12 +733,19 @@ class ModuleBuilder:
             diagnosis = self._diagnose(run_id, module, known, result, label)
             if diagnosis and diagnosis.get("at_fault") == "request":
                 break
-            self._emit(run_id, "build.continued", {"after": label, "auto": True, "attempt": attempt})
+            redesign = bool(diagnosis and diagnosis.get("at_fault") == "design")
+            self._emit(run_id, "build.continued", {"after": label, "auto": True, "attempt": attempt, **({"redesign": True} if redesign else {})})
             hint = (f"Diagnosis of why the tests still fail after the earlier repairs: {diagnosis.get('cause', '')}\n"
                     f"Fix to apply: {diagnosis.get('fix', '')}" if diagnosis else
                     "The earlier repairs did not make the tests pass. Re-read the failing assertion and the code it calls, and fix the cause rather than the symptom.")
+            if redesign:
+                # More repairs of the same plan cannot pass: let the Builder correct what is measured, code and test together.
+                hint += ("\nThe plan itself was wrong here, so you may change what the failing test measures and the code that computes it, "
+                         "so that it shows the effect the user asked for (for example error against the clean held-out data instead of a "
+                         "quantity that cannot have a minimum). Keep the numbers the acceptance criterion states and every seed; say in `notes` "
+                         "what you measure now and why.")
             result, file_set = self._check_and_repair(run_id, module, known, file_set, f"{label} (self-fix {attempt})", hint=hint, result=result,
-                                                      allow_question=allow_question)
+                                                      allow_question=allow_question, redesign=redesign)
         return result, file_set
 
     def _call_builder(self, run_id: str, label: str, context: str, known: dict, initial: bool, existing: set[str] | None = None,
@@ -790,7 +862,8 @@ class ModuleBuilder:
                                                     "deleted": file_set.get("delete", []), "scaffolded": scaffolded, "notes": file_set["notes"]})
 
     def _check_and_repair(self, run_id: str, module: Path, known: dict, file_set: dict, label: str,
-                          allow_question: bool = False, hint: str = "", result: dict | None = None) -> tuple[dict, dict]:
+                          allow_question: bool = False, hint: str = "", result: dict | None = None,
+                          redesign: bool = False) -> tuple[dict, dict]:
         self._stage(run_id, RunStage.QA, f"{label}: running tests")
         result = result if result is not None else self._run_checks(module)
         asked = False
@@ -823,7 +896,7 @@ class ModuleBuilder:
                 # A repair answer that never passed its checks loses this round only; the next round starts fresh.
                 self._emit(run_id, "build.repair_skipped", {"label": label, "round": round_number + 1, "error": str(error)[:400]})
                 continue
-            weakened = self._weakened(module, known, result, fix)
+            weakened = self._weakened(module, known, result, fix, redesign)
             if weakened:
                 # Moving a criterion test's seed or threshold until it passes is not a fix (a live SEIR run swapped seed 42
                 # for 0): refuse it, and let the developer decide on the threshold when the Builder thinks it is the problem.
@@ -1225,6 +1298,8 @@ class ModuleBuilder:
             if "ui_spec" in known:  # the Designer's contract: tabs, controls, plots and page sections to implement exactly
                 parts.append("ui_spec (accepted):\n" + json.dumps(known["ui_spec"], separators=(",", ":")))
             parts.append("design_spec (accepted):\n" + json.dumps(known["design_spec"], separators=(",", ":")))
+            if "test_plan" in known:  # the Tester's cases: one test each, named after the case, so evidence can be cited
+                parts.append(plan_cases(known["test_plan"]))
         return "\n\n".join(parts)
 
     def _read_for(self, run_id: str, module: Path, existing: set[str], known: dict, task: str, must: set[str] | None = None) -> str:
@@ -1346,6 +1421,19 @@ class ModuleBuilder:
 
 
 VERBOSE_LINE = re.compile(r"^(test\w*) \(([\w.]+)\)(?:\n(?!test\w* \()([^\n]*?))? \.\.\. (ok|FAIL|ERROR|skipped|expected failure|unexpected success)", re.M)
+
+
+def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:
+    """The test_plan cases as the Builder needs them: id, layer, criteria and what to check."""
+    lines = [f"- {c['id']} [{c['layer']}{', edge' if c.get('edge_case') else ''}] ({','.join(c.get('criterion_ids', []))}): {c['description']}"
+             for c in test_plan.get("cases", []) if only is None or c["id"] in only]
+    skip = test_plan.get("not_runnable") or []
+    return ("test_plan cases (write a test for each runnable one):\n" + "\n".join(lines)
+            + (f"\nNot runnable here (no test needed): {'; '.join(map(str, skip))[:600]}" if skip else ""))
+
+
+def case_test_name(case_id: str) -> str:
+    return "test_" + re.sub(r"[^a-z0-9]+", "_", case_id.lower()).strip("_")
 
 
 def test_results(output: str) -> list[dict]:
