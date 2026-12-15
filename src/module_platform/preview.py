@@ -90,7 +90,7 @@ class PreviewManager:
         log_dir.mkdir(parents=True, exist_ok=True)
         page = entry != LEGACY_ENTRY and (module_dir / "flask_app.py").is_file()
         python = self.python if self.python != sys.executable else python_for(module_dir)
-        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        env = {**{k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}, "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
         with self._lock:
             while len(self._items) >= self.max_running:
                 oldest = min(self._items, key=lambda key: self._items[key]["started"])

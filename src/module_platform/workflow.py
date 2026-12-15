@@ -26,7 +26,7 @@ from .artifacts import ArtifactSchemas
 from .domain import Message, RunRecord, RunStage, RunStatus
 from .environment import module_environment_note
 from .orchestrator import Orchestrator
-from .providers.base import ModelProvider, ModelRequest
+from .providers.base import ModelProvider, ModelRequest, loads_lenient
 from .skills import SkillLibrary
 from .layout import entry_stem
 from .workspaces import file_index, module_files, provided_files, provided_files_note
@@ -100,16 +100,9 @@ def condense(name: str, artifact: dict) -> dict:
 def parse_agent_reply(response) -> dict:
     data = response.structured_output
     if data is None:
-        text = response.text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-        # A reply sometimes wraps the object in a sentence or a code fence: use the outermost {...}.
-        for candidate in (text, text[text.find("{"):text.rfind("}") + 1] if "{" in text else ""):
-            try:
-                parsed = json.loads(candidate)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(parsed, dict):
-                data = parsed
-                break
+        # A reply sometimes wraps the object in a sentence or a code fence, or writes `\d` from a regex unescaped.
+        parsed = loads_lenient(response.text)
+        data = parsed if isinstance(parsed, dict) else None
     if not data or not str(data.get("message", "")).strip():
         return {"message": response.text.strip(), "question": None, "summary": response.text.strip()[:300], "artifact": None}
     artifact = data.get("artifact")
@@ -317,6 +310,9 @@ class PlanningWorkflow:
                     # A folder placeholder (data/.gitkeep) is noise: drop it rather than reject the design.
                     reply["artifact"]["files"] = [f for f in reply["artifact"]["files"]
                                                   if not (isinstance(f, dict) and checks.hidden_placeholder(str(f.get("path", ""))))]
+            tidied = checks.tidy_names(step.artifact, reply["artifact"])
+            if tidied:
+                self._emit(run_id, "artifact.tidied", {"agent_id": agent.id, "name": step.artifact, "changes": tidied[:12]})
             errors = self._validate(step, reply["artifact"], known, existing)
             if not errors:
                 break

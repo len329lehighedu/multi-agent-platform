@@ -36,6 +36,27 @@ class Busy(Tweaked):
         return super().generate(request)
 
 
+class CutOff(Tweaked):
+    """The first build answer stops at the output limit inside its last file; the follow-up writes only that file."""
+
+    def __init__(self):
+        super().__init__()
+        self.file_set_requests = []
+        self.whole = json.loads(FIXTURE.read_text())["builder"][1]
+        self.last = self.whole["artifact"]["files"][-1]["path"]
+
+    def generate(self, request):
+        if request.agent_id == "builder" and request.metadata.get("key") == "file_set:build":
+            self.file_set_requests.append(request)
+            self.requests.append(request)
+            if len(self.file_set_requests) == 1:
+                text = json.dumps(self.whole)
+                raise ProviderError("Claude hit the output limit before finishing", partial=text[:text.index(f'"{self.last}"') + 20])
+            rest = {**self.whole, "artifact": {"files": [self.whole["artifact"]["files"][-1]], "notes": "the rest"}}
+            return ModelResponse(text=json.dumps(rest), structured_output=rest, usage={})
+        return super().generate(request)
+
+
 class HealingRules(unittest.TestCase):
     def test_what_a_fresh_attempt_can_fix(self):
         self.assertTrue(healing.retryable(ArtifactRejected("file_set rejected after repair: x")))
@@ -45,6 +66,55 @@ class HealingRules(unittest.TestCase):
         self.assertFalse(healing.retryable(ProviderError("CLAUDE_API_KEY is not set")))
         self.assertFalse(healing.retryable(ProviderError("Claude declined this request")))
         self.assertFalse(healing.retryable(ValueError("a bug in the platform")))
+
+    def test_coloured_test_output_is_still_read(self):
+        from module_platform import reports
+        from module_platform.build import ModuleBuilder
+        output = ("\x1b[31mF\x1b[0m\n" + "=" * 70 + "\n\x1b[31mFAIL\x1b[0m\x1b[1;31m: test_ac1_default_r0_within_15pct "
+                  "(test_criteria.TestCriteria.test_ac1_default_r0_within_15pct)\x1b[0m\nAssertionError: 0.151 not less than or equal to 0.15\n")
+        self.assertEqual(reports.failing_tests(output), (["test_ac1_default_r0_within_15pct"], []))
+        spec = {"acceptance_criteria": [{"id": "AC1", "statement": "R0 within 15%", "verification": "scientific_oracle"}]}
+        self.assertEqual(ModuleBuilder.criterion_failures(output, spec), ["AC1"])
+
+    def test_checks_run_without_colour(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from module_platform.build import ModuleBuilder
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"FORCE_COLOR": "1"}):
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "tests" / "test_x.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(1, 2)\n")
+            result = ModuleBuilder._run_checks(Path(folder))
+        self.assertFalse(result["passed"])
+        self.assertNotIn("\x1b[", result["output"])
+        self.assertIn("FAIL: test_x", result["output"])
+
+    def test_complete_files_are_salvaged_from_a_cut_off_answer(self):
+        from module_platform.build import salvage_files
+        whole = json.dumps({"message": "m", "artifact": {"files": [{"path": "a.py", "content": "import re\nR = re.compile('\\\\d')\n"},
+                                                                    {"path": "b.py", "content": "x = 1\n"}], "notes": "n"}})
+        cut = whole[:whole.index('"b.py"') + 12]
+        self.assertEqual([f["path"] for f in salvage_files(cut)], ["a.py"])
+        self.assertEqual([f["path"] for f in salvage_files(whole)], ["a.py", "b.py"])
+        self.assertEqual(salvage_files("no json here"), [])
+
+    def test_model_json_with_raw_newlines_and_regex_escapes_is_read(self):
+        from module_platform.providers.base import loads_lenient
+        # `\d` is no JSON escape (a model writing a regex into a file), and a raw newline sits inside the string
+        self.assertEqual(loads_lenient(r'{"content": "p = re.compile(\"\d+\")' + "\n" + r'ok"}'), {"content": 'p = re.compile("\\d+")\nok'})
+        # a valid escaped backslash stays one backslash
+        self.assertEqual(loads_lenient(r'Sure: {"a": "x\\d", "b": "\d"} done'), {"a": "x\\d", "b": "\\d"})
+
+    def test_names_a_repair_would_only_rename_are_fixed_by_code(self):
+        from module_platform import artifacts as checks
+        brief = {"hyperparameters": [{"name": "bounds_I0 / F_in", "effect": "e"}, {"name": "n_restarts", "effect": "e"}]}
+        self.assertEqual(checks.tidy_names("research_brief", brief), ["hyperparameter 'bounds_I0 / F_in' -> 'bounds_i0_f_in'"])
+        ui = {"sections": [{"name": "storyline"}, {"name": "setup-guide"}, {"name": "questions"}]}
+        checks.tidy_names("ui_spec", ui)
+        self.assertEqual([s["name"] for s in ui["sections"]], ["storyline", "setup_guide", "questions"])
+        design = {"files": [{"path": "data/", "role": "data"}, {"path": "engine/model.py", "role": "engine"}]}
+        checks.tidy_names("design_spec", design)
+        self.assertEqual([f["path"] for f in design["files"]], ["engine/model.py"])
 
     def test_a_busy_service_is_waited_for(self):
         waits = []
@@ -108,6 +178,20 @@ class SelfHealingTests(Helpers):
         run = self.wait_settled(client, run_id)
         self.assertEqual(run["status"], "ready_for_review", run["events"][-4:])
         self.assertIn("build.repair_skipped", self.types(run))
+        self.assertIn("build.completed", self.types(run))
+
+    def test_a_build_cut_off_at_the_output_limit_keeps_its_complete_files_and_asks_for_the_rest(self):
+        provider = CutOff()
+        client, run_id, plan = self.run_to_end(provider)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-4:])
+        salvaged = [e["data"] for e in run["events"] if e["type"] == "build.salvaged"]
+        self.assertEqual(len(salvaged), 1)
+        self.assertEqual(salvaged[0]["remaining"], [provider.last])
+        self.assertNotIn("agent.retried", self.types(run))
+        follow_up = provider.file_set_requests[1].messages[-1]["content"]
+        self.assertIn("ONLY these remaining files: " + provider.last, follow_up)
         self.assertIn("build.completed", self.types(run))
 
     def test_a_qa_report_that_will_not_validate_does_not_cost_a_passing_build(self):

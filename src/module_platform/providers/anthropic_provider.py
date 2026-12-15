@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 from threading import Lock
 
-from .base import ModelRequest, ModelResponse, ProviderError
+from .base import ModelRequest, ModelResponse, ProviderError, loads_lenient
 
 # USD per 1M tokens: (input, output, cache read). Cache writes (5 min) cost 1.25x input.
 # Haiku has a higher price above 100K prompt tokens.
@@ -178,20 +178,15 @@ class AnthropicProvider:
         text = "".join(block.text for block in message.content if getattr(block, "type", "") == "text").strip()
         if getattr(message, "stop_reason", None) == "max_tokens":
             self._dump_truncated(request, model, counts, text)
-            raise ProviderError("Claude hit the output limit before finishing; shorten the request or split the work")
+            raise ProviderError("Claude hit the output limit before finishing; shorten the request or split the work", partial=text)
         if not text:
             raise ProviderError("Claude returned no text")
         structured = None
         if request.metadata.get("json"):
-            try:
-                parsed = json.loads(text)
-            except json.JSONDecodeError:
-                start, end = text.find("{"), text.rfind("}")
-                try:
-                    parsed = json.loads(text[start:end + 1]) if 0 <= start < end else None
-                except json.JSONDecodeError:
-                    parsed = None
+            parsed = loads_lenient(text)
             structured = parsed if isinstance(parsed, dict) else None
+            if structured is None:  # keep it: an answer that is not JSON must be readable, not guessed at
+                self._dump_truncated(request, model, counts, text, kind="unparsed")
         return ModelResponse(
             text=text,
             structured_output=structured,
@@ -199,13 +194,13 @@ class AnthropicProvider:
             provider_metadata={"provider": "claude", "model": model},
         )
 
-    def _dump_truncated(self, request: ModelRequest, model: str, counts: dict, text: str) -> None:
+    def _dump_truncated(self, request: ModelRequest, model: str, counts: dict, text: str, kind: str = "truncated") -> None:
         """Keep the cut-off reply on disk so the cause (loop, huge file, thinking) can be read, not guessed."""
         if not self.debug_dir:
             return
         try:
             self.debug_dir.mkdir(parents=True, exist_ok=True)
-            name = f"{request.run_id}-{request.agent_id}-{str(request.metadata.get('key', 'call')).replace(':', '_')}-truncated.txt"
+            name = f"{request.run_id}-{request.agent_id}-{str(request.metadata.get('key', 'call')).replace(':', '_')}-{kind}.txt"
             (self.debug_dir / name).write_text(f"model={model}\nusage={json.dumps(counts)}\nchars={len(text)}\n\n{text}", encoding="utf-8")
         except OSError:
             pass

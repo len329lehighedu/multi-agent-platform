@@ -76,10 +76,19 @@ def classify_rejection(message: str) -> str:
     return "other"
 
 
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def plain(text: str) -> str:
+    """Terminal output without colour codes (Python 3.14 colours unittest output when FORCE_COLOR is set)."""
+    return ANSI.sub("", text or "")
+
+
 def failing_tests(output: str) -> tuple[list[str], list[str]]:
     """unittest output -> (test names that FAILed an assertion, test names that ERRORed)."""
-    failed = re.findall(r"^FAIL: (\w+)", output or "", re.M)
-    errored = re.findall(r"^ERROR: (\w+)", output or "", re.M)
+    output = plain(output)
+    failed = re.findall(r"^FAIL: (\w+)", output, re.M)
+    errored = re.findall(r"^ERROR: (\w+)", output, re.M)
     return failed, errored
 
 

@@ -5,7 +5,7 @@ owner: tester
 ---
 # Test design
 
-Map every case to criterion IDs. Choose the cheapest layer that can prove the criterion.
+Map every case to criterion IDs: each case lists at least one (an edge case lists the criterion it protects), and every criterion has a case, a manual or visual one too (a case in `not_runnable` with the steps a person follows). Choose the cheapest layer that can prove the criterion.
 
 **Layers.** `engine` (pure functions, stdlib unittest), `scientific` (oracle comparison), `ui_contract` (build each tab headlessly: `layout, actions = train_tab_layout(engine, storage)`; set widget values found with `layout.select_one({"type": Slider, "title": ...})`, press a button with `actions["train"]()`, then assert on storage, sources and status; a test that asserts a result must perform the action first), `smoke` (the full app builds), `browser` (real rendering and WebSocket; needs a running server, list it in `not_runnable` when unavailable).
 

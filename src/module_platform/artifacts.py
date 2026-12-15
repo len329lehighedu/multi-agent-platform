@@ -303,6 +303,38 @@ def strip_folder_prefix(artifact, folder: str | None) -> list[str]:
     return changed
 
 
+def tidy_names(name: str, artifact) -> list[str]:
+    """Fix by code what a repair round would only rename: a hyphenated section name, a hyperparameter written as a
+    label, a design entry that is just a folder (`data/`). Returns what changed, for the run's records."""
+    changes: list[str] = []
+    if not isinstance(artifact, dict):
+        return changes
+
+    def rename(items, pattern, kind):
+        if not isinstance(items, list):
+            return
+        taken = {i.get("name") for i in items if isinstance(i, dict)}
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str) or pattern.match(item["name"]):
+                continue
+            fixed = name_key(item["name"])[:40].strip("_")
+            if fixed and pattern.match(fixed) and fixed not in taken:
+                changes.append(f"{kind} '{item['name'][:60]}' -> '{fixed}'")
+                taken.add(fixed)
+                item["name"] = fixed
+
+    if name == "research_brief":
+        rename(artifact.get("hyperparameters"), HYPERPARAMETER_NAME, "hyperparameter")
+    elif name == "ui_spec":
+        rename(artifact.get("sections"), IDENTIFIER, "section")
+    elif name == "design_spec" and isinstance(artifact.get("files"), list):
+        folders = [f for f in artifact["files"] if isinstance(f, dict) and str(f.get("path", "")).endswith("/")]
+        if folders:
+            changes.append("dropped folder entries " + ", ".join(str(f["path"]) for f in folders))
+            artifact["files"] = [f for f in artifact["files"] if f not in folders]
+    return changes
+
+
 def hidden_placeholder(path: str) -> bool:
     """`data/.gitkeep`, `.DS_Store`: a hidden file name in otherwise ordinary folders."""
     parts = path.replace("\\", "/").split("/")

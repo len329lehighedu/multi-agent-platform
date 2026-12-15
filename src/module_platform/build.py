@@ -30,7 +30,7 @@ from . import reports
 from . import visual
 from .domain import Message, RunRecord, RunStage, RunStatus
 from .environment import module_environment_note
-from .providers.base import ModelRequest
+from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
 from .workspaces import (Baseline, Snapshot, file_index, importers, module_files, provided_files, provided_files_note,
                          related_files)
 from .workflow import MANAGER, ArtifactRejected, PlanningWorkflow, _add_usage, condense, parse_agent_reply
@@ -64,6 +64,7 @@ the action it checks; "design" when the plan itself cannot work as written; "req
 data or method (say what can). Never propose weakening a scientific check.
 """
 CONTINUE_LIMIT = 2  # times a developer can let the Builder continue from a failed attempt in one run
+SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
 AUTO_CONTINUES = 2  # times the Builder diagnoses a failing attempt and repairs again on its own before a run fails
 QA_FORMAT = """
 Verification mode: you cannot run anything yourself. The orchestrator already ran the module's automated tests; their real output is in your context. Reply with one JSON object and nothing else:
@@ -299,7 +300,11 @@ class ModuleBuilder:
         written = {"files": [{"path": p} for p in (attempt and [p.relative_to(attempt).as_posix() for p in attempt.rglob("*") if p.is_file()] or [])], "notes": ""}
         # The first round runs the checks as the attempt left them; then the repair rounds follow, with the diagnosis.
         result, written = self._check_and_repair(run_id, module, known, written, f"{label} (continued)", hint=hint)
-        result, written = self._keep_fixing(run_id, module, known, result, written, f"{label} (continued)")
+        result, written = self._keep_fixing(run_id, module, known, result, written, f"{label} (continued)",
+                                            allow_question=after == "build.failed")
+        if result.get("question"):
+            self._ask_criterion(run_id, result["question"], label)
+            return
         if after == "build.failed":
             self._finish_build(run_id, module, known, result, run.kind == "feature", restorable=rolled_back, label=label)
             return
@@ -506,7 +511,10 @@ class ModuleBuilder:
         if checks_result.get("question"):
             self._ask_criterion(run_id, checks_result["question"], label)
             return
-        checks_result, file_set = self._keep_fixing(run_id, module, known, checks_result, file_set, label)
+        checks_result, file_set = self._keep_fixing(run_id, module, known, checks_result, file_set, label, allow_question=True)
+        if checks_result.get("question"):
+            self._ask_criterion(run_id, checks_result["question"], label)
+            return
         self._finish_build(run_id, module, known, checks_result, feature, feature)
 
     def _finish_build(self, run_id: str, module: Path, known: dict, checks_result: dict, feature: bool, restorable: bool,
@@ -627,13 +635,19 @@ class ModuleBuilder:
                 context = context + (f"\n\n{hint}" if hint else "")
         raise AssertionError("unreachable")
 
-    def _keep_fixing(self, run_id: str, module: Path, known: dict, result: dict, file_set: dict, label: str) -> tuple[dict, dict]:
+    def _keep_fixing(self, run_id: str, module: Path, known: dict, result: dict, file_set: dict, label: str,
+                     allow_question: bool = False) -> tuple[dict, dict]:
         """Tests still failing after the repair rounds: diagnose why, then repair again with that diagnosis, up to
         AUTO_CONTINUES times, before the run is reported as failed. Stops early when the diagnosis says the request
         itself cannot be met as written (only the developer can change that)."""
         for attempt in range(1, AUTO_CONTINUES + 1):
             if result.get("passed") or result.get("question"):
                 break
+            if allow_question and attempt == 1 and not self._asked_before(run_id):
+                # Only a criterion test still fails: if the threshold, not the code, is the problem, that is the developer's call.
+                proposal = self._criterion_proposal(run_id, module, known, result)
+                if proposal:
+                    return {**result, "question": proposal}, file_set
             diagnosis = self._diagnose(run_id, module, known, result, label)
             if diagnosis and diagnosis.get("at_fault") == "request":
                 break
@@ -657,9 +671,31 @@ class ModuleBuilder:
         usage: dict = {}
         started = time.monotonic()
         kept: dict | None = None  # the first answer's files, when the repair only has to add what was missing
-        for attempt in (1, 2):
-            response = self.w.providers[self.w._provider_id(run)].generate(
-                ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, "key": f"file_set:{kind}", "project_id": run.project_id}))
+        attempt, limit = 0, 2
+        while True:
+            attempt += 1
+            try:
+                response = self.w.providers[self.w._provider_id(run)].generate(
+                    ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, "key": f"file_set:{kind}", "project_id": run.project_id}))
+            except ProviderError as error:
+                # Cut off at the output limit: keep every file that came through complete and ask only for the rest.
+                salvaged = salvage_files(error.partial) if healing.CUT_OFF.search(str(error)) else []
+                have = {f["path"] for f in (kept or {}).get("files", [])}
+                if not [f for f in salvaged if f["path"] not in have] or attempt >= SALVAGE_LIMIT:
+                    raise
+                kept = self._merge_file_sets(kept or {"files": [], "notes": "(no notes)"}, {"files": salvaged})
+                done = sorted(f["path"] for f in kept["files"])
+                remaining = sorted({f["path"] for f in design["files"]} - set(done) - (existing or set())) if design else None
+                self._emit(run_id, "build.salvaged", {"label": label, "attempt": attempt, "kept": done, "remaining": remaining})
+                if remaining == []:
+                    response = ModelResponse(text="", structured_output={"message": "Wrote the designed files.", "artifact": {"files": [], "notes": ""}})
+                else:
+                    limit = max(limit, attempt + 1)
+                    msgs = [{"role": "user", "content": context + "\n\nYour previous answer was cut off at the output limit. These files came through complete and are kept: "
+                             + ", ".join(done) + ". Return the same JSON object with `files` holding ONLY "
+                             + ("these remaining files: " + ", ".join(remaining) if remaining else "the files you had not written yet")
+                             + " (complete content). Write compactly: short docstrings and comments. Do not repeat the kept files."}]
+                    continue
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
             checks.strip_folder_prefix(reply["artifact"], Path(run.module_path).name if run.module_path else None)
@@ -670,8 +706,9 @@ class ModuleBuilder:
                 errors = checks.check_kit_usage(reply["artifact"])
             if not errors:
                 break
-            self._emit(run_id, "artifact.rejected", {"agent_id": "builder", "name": "file_set", "attempt": attempt, "errors": errors[:8]})
-            if attempt == 2:
+            self._emit(run_id, "artifact.rejected", {"agent_id": "builder", "name": "file_set", "attempt": attempt, "errors": errors[:8],
+                                                     **({"reply_head": response.text[:300]} if reply["artifact"] is None else {})})
+            if attempt >= limit:
                 self._emit(run_id, "agent.billed", {"agent_id": "builder", "step": label, "usage": usage, "outcome": "rejected"})
                 raise ArtifactRejected(f"file_set rejected after repair: {'; '.join(errors[:3])}")
             missing = [e.split(": ", 1)[1] for e in errors if e.startswith("design file not written: ")]
@@ -1205,7 +1242,9 @@ class ModuleBuilder:
         started = time.monotonic()
         if not (module / "tests").is_dir():
             return {"passed": False, "command": shown, "output": "tests/ directory is missing", "duration_ms": 0}
-        env = {**os.environ, "PYTHONPATH": str(module), "PYTHONDONTWRITEBYTECODE": "1"}
+        # Plain output: colour codes (FORCE_COLOR in the server's environment) hide the FAIL lines the platform parses.
+        env = {**{k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "CLICOLOR_FORCE")},
+               "PYTHONPATH": str(module), "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
         try:
             done = subprocess.run(command, cwd=module, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
             output, passed = (done.stdout + done.stderr), done.returncode == 0
@@ -1220,7 +1259,28 @@ class ModuleBuilder:
                     output, passed = (output + "\n" + loaded.stdout + loaded.stderr), False
         except subprocess.TimeoutExpired:
             output, passed = f"tests timed out after {CHECK_TIMEOUT}s", False
-        return {"passed": passed, "command": shown, "output": output.strip()[-OUTPUT_TAIL:], "duration_ms": int((time.monotonic() - started) * 1000)}
+        return {"passed": passed, "command": shown, "output": reports.plain(output).strip()[-OUTPUT_TAIL:], "duration_ms": int((time.monotonic() - started) * 1000)}
+
+
+def salvage_files(text: str) -> list[dict]:
+    """The complete {"path", "content"} objects of a file_set answer that was cut off part way."""
+    text = _fix_escapes(text or "")
+    found = re.search(r'"files"\s*:\s*\[', text)
+    if not found:
+        return []
+    decoder, index, files = json.JSONDecoder(strict=False), found.end(), []
+    while True:
+        while index < len(text) and text[index] in " \t\r\n,":
+            index += 1
+        if index >= len(text) or text[index] != "{":
+            break
+        try:
+            item, index = decoder.raw_decode(text, index)
+        except json.JSONDecodeError:
+            break  # the object the answer was cut in
+        if isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("content"), str):
+            files.append({"path": item["path"], "content": item["content"]})
+    return files
 
 
 def _sha(text: str) -> str:
