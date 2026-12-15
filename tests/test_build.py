@@ -173,7 +173,9 @@ class BuildTests(Helpers):
         self.assertEqual(run["status"], "needs_review")
         self.assertIn("build.failed", self.types(run))
         self.assertNotIn("build.completed", self.types(run))
-        self.assertEqual(provider.builder_calls.count("repair"), 2)
+        # 2 repair rounds, then the Builder diagnoses and repairs again on its own (2 more rounds each) before giving up
+        self.assertEqual(provider.builder_calls.count("repair"), 2 + 2 * 2)
+        self.assertEqual([e["data"].get("auto") for e in run["events"] if e["type"] == "build.continued"], [True, True])
         self.assertNotIn("PASSED", run["messages"][-1]["content"])
 
     def test_change_request_works_after_a_build_that_failed_its_tests(self):
@@ -302,23 +304,40 @@ if __name__ == "__main__":
 
 
 class FailOnce(Tweaked):
-    """The first Builder call fails like a provider error; later calls use the recorded replay."""
+    """The first `times` Builder calls fail like a provider error; later calls use the recorded replay."""
 
-    def __init__(self):
+    def __init__(self, times: int = 1):
         super().__init__()
-        self.failed = False
+        self.left = times
+        self.file_set_requests = []
 
     def generate(self, request):
-        if request.agent_id == "builder" and request.metadata.get("key", "").startswith("file_set:") and not self.failed:
-            self.failed = True
+        if request.agent_id == "builder" and request.metadata.get("key", "").startswith("file_set:"):
+            self.file_set_requests.append(request)
+        if request.agent_id == "builder" and request.metadata.get("key", "").startswith("file_set:") and self.left:
+            self.left -= 1
             from module_platform.providers.base import ProviderError
             raise ProviderError("Claude hit the output limit before finishing")
         return super().generate(request)
 
 
 class RetryTests(Helpers):
+    def test_a_cut_off_builder_answer_is_retried_on_its_own(self):
+        provider = FailOnce()
+        client, run_id, plan = self.run_to_end(provider)
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/approve").status_code, 202)
+        run = self.wait_settled(client, run_id)
+        types = [e["type"] for e in run["events"]]
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-3:])
+        retried = [e["data"] for e in run["events"] if e["type"] == "agent.retried"]
+        self.assertTrue(retried and retried[0]["auto"])
+        self.assertIn("build.completed", types)
+        self.assertNotIn("agent.failed", types)
+        # the fresh attempt is told its answer was too long
+        self.assertIn("cut off", provider.file_set_requests[1].messages[0]["content"])
+
     def test_failed_build_can_be_retried_without_replanning(self):
-        client, run_id, plan = self.run_to_end(FailOnce())
+        client, run_id, plan = self.run_to_end(FailOnce(times=2))
         self.assertEqual(client.post(f"/api/v1/runs/{run_id}/approve").status_code, 202)
         run = self.wait_settled(client, run_id)
         self.assertEqual(run["status"], "failed")

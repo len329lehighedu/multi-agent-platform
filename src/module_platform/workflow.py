@@ -20,6 +20,7 @@ from pathlib import Path
 from threading import Lock, Thread
 
 from . import artifacts as checks
+from . import healing
 from .recovery import retry_note
 from .artifacts import ArtifactSchemas
 from .domain import Message, RunRecord, RunStage, RunStatus
@@ -236,7 +237,7 @@ class PlanningWorkflow:
         try:
             for index in range(start, len(STEPS)):
                 agent_id = STEPS[index].agent_id
-                if self._run_step(run_id, index, STEPS[index]):
+                if self._run_healing(run_id, index, STEPS[index]):
                     return
             run = self.orchestrator.store.get(run_id)
             run.status = RunStatus.READY_FOR_REVIEW
@@ -250,6 +251,20 @@ class PlanningWorkflow:
         finally:
             with self._lock:
                 self._active.discard(run_id)
+
+    def _run_healing(self, run_id: str, index: int, step: Step) -> bool:
+        """Run a step; when its answer is rejected even after its repair, or the call fails in a way a new try can get past,
+        run it once more on its own with a fresh conversation that says what went wrong. The developer never has to retry."""
+        for turn in range(healing.AUTO_RETRIES + 1):
+            try:
+                return self._run_step(run_id, index, step)
+            except Exception as error:
+                if turn == healing.AUTO_RETRIES or not healing.retryable(error):
+                    raise
+                self._emit(run_id, "workflow.retried", {"step": index, "agent_id": step.agent_id, "auto": True,
+                                                        "error": str(error)[:400], **({"note": healing.note(error)} if healing.note(error) else {})})
+                healing.pause(error, turn)
+        return False
 
     def _run_step(self, run_id: str, index: int, step: Step) -> bool:
         """Run one step. Returns True when the run paused to ask the user."""

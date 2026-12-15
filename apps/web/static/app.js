@@ -1156,7 +1156,24 @@ function handle(event) {
     case 'workflow.retried':
       state.canRetry = false;
       setPhase('running');
-      addTimeline(`${NAMES[data.agent_id] || data.agent_id} step retried`, 'blue', 'Artifacts accepted before it are kept.');
+      addTimeline(data.auto ? `${NAMES[data.agent_id] || data.agent_id} is trying the step again on its own` : `${NAMES[data.agent_id] || data.agent_id} step retried`,
+        'blue', data.auto ? plainReason(data.error || '') : 'Artifacts accepted before it are kept.');
+      break;
+    case 'agent.retried':
+      addTimeline(`${NAMES[data.agent_id] || data.agent_id} is trying again on its own`, 'blue', plainReason(data.error || ''));
+      break;
+    case 'build.diagnosed':
+      if (data.available) addTimeline('Builder diagnosed the failing tests', 'amber', `${data.cause} Fix: ${data.fix}`);
+      break;
+    case 'build.continued':
+      if (data.auto) addTimeline('Builder keeps fixing on its own', 'blue', `Repairing again with its diagnosis (attempt ${data.attempt}).`);
+      else addTimeline('Continuing from the failed attempt', 'blue', data.note || 'The Builder fixes it with its diagnosis.');
+      break;
+    case 'build.repair_skipped':
+      addTimeline(`${data.label}: repair round ${data.round} skipped`, 'amber', 'Its answer did not pass the checks; the next round starts fresh.');
+      break;
+    case 'qa.skipped':
+      addTimeline('QA report skipped', 'amber', 'The module passed its tests; the Tester could not write a valid report.');
       break;
     case 'build.retried':
       state.canRetry = false;

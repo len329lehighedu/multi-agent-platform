@@ -154,6 +154,8 @@ def retry_note(run: RunRecord, step: int) -> str:
     for event in reversed(run.events):
         if event.type == "workflow.retried" and event.data.get("step") == step:
             note = str(event.data.get("note") or "").strip()
+            if event.data.get("auto"):
+                return f"{note}\n\n" if note else ""
             return f"The developer retried this step after it failed and adds: {note}\n\n" if note else ""
     return ""
 

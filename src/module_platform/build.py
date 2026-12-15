@@ -24,6 +24,7 @@ from uuid import uuid4
 from . import artifacts as checks
 from . import design_kit
 from . import gitinfo
+from . import healing
 from . import layout
 from . import reports
 from . import visual
@@ -63,6 +64,7 @@ the action it checks; "design" when the plan itself cannot work as written; "req
 data or method (say what can). Never propose weakening a scientific check.
 """
 CONTINUE_LIMIT = 2  # times a developer can let the Builder continue from a failed attempt in one run
+AUTO_CONTINUES = 2  # times the Builder diagnoses a failing attempt and repairs again on its own before a run fails
 QA_FORMAT = """
 Verification mode: you cannot run anything yourself. The orchestrator already ran the module's automated tests; their real output is in your context. Reply with one JSON object and nothing else:
 {"message": "at most 80 words", "question": null, "handoff_summary": "at most 40 words", "artifact": <qa_report described below>}
@@ -232,10 +234,10 @@ class ModuleBuilder:
     def can_continue(self, run: RunRecord) -> bool:
         """A build, feature or change that failed its tests can continue from where it stopped: the Builder picks up the
         attempt (put back from the records when it was rolled back) and fixes it with the diagnosis and the developer's note."""
-        last = next((e for e in reversed(run.events) if e.type in self.TERMINAL or e.type == "build.continued"), None)
+        last = next((e for e in reversed(run.events) if e.type in self.TERMINAL or (e.type == "build.continued" and not e.data.get("auto"))), None)
         if last is None or last.type not in ("build.failed", "revision.failed") or run.status == RunStatus.ACTIVE:
             return False
-        if sum(e.type == "build.continued" for e in run.events) >= CONTINUE_LIMIT:
+        if sum(e.type == "build.continued" and not e.data.get("auto") for e in run.events) >= CONTINUE_LIMIT:
             return False
         if last.data.get("rolled_back"):
             return self._attempt_dir(run) is not None
@@ -296,7 +298,8 @@ class ModuleBuilder:
             self._stage(run_id, RunStage.QA, f"{label}: continuing")
         written = {"files": [{"path": p} for p in (attempt and [p.relative_to(attempt).as_posix() for p in attempt.rglob("*") if p.is_file()] or [])], "notes": ""}
         # The first round runs the checks as the attempt left them; then the repair rounds follow, with the diagnosis.
-        result, _ = self._check_and_repair(run_id, module, known, written, f"{label} (continued)", hint=hint)
+        result, written = self._check_and_repair(run_id, module, known, written, f"{label} (continued)", hint=hint)
+        result, written = self._keep_fixing(run_id, module, known, result, written, f"{label} (continued)")
         if after == "build.failed":
             self._finish_build(run_id, module, known, result, run.kind == "feature", restorable=rolled_back, label=label)
             return
@@ -496,13 +499,14 @@ class ModuleBuilder:
         else:
             context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run. Reply with the JSON object described in your instructions."
         # A feature's design lists existing files it builds on: they need not be rewritten.
-        file_set = self._call_builder(run_id, label, context, known, initial=True,
-                                      existing={f["path"] for f in self.list_files(run)} if feature else None)
+        file_set = self._builder(run_id, label, context, known, initial=True,
+                                 existing={f["path"] for f in self.list_files(run)} if feature else None)
         self._apply(run_id, module, file_set, label)
         checks_result, file_set = self._check_and_repair(run_id, module, known, file_set, label, allow_question=True)
         if checks_result.get("question"):
             self._ask_criterion(run_id, checks_result["question"], label)
             return
+        checks_result, file_set = self._keep_fixing(run_id, module, known, checks_result, file_set, label)
         self._finish_build(run_id, module, known, checks_result, feature, feature)
 
     def _finish_build(self, run_id: str, module: Path, known: dict, checks_result: dict, feature: bool, restorable: bool,
@@ -517,7 +521,20 @@ class ModuleBuilder:
             return
         checks_result, seen = self._visual_check(run_id, module, known, checks_result)
         files = [f["path"] for f in self.list_files(self.store.get(run_id))]
-        qa = self._verify(run_id, known, checks_result, files)
+        qa = None
+        for turn in range(healing.AUTO_RETRIES + 1):
+            try:
+                qa = self._verify(run_id, known, checks_result, files)
+                break
+            except Exception as error:
+                if not healing.retryable(error):
+                    raise
+                self._emit(run_id, "agent.retried", {"agent_id": "tester", "step": "verify", "auto": True, "error": str(error)[:400]})
+                if turn == healing.AUTO_RETRIES:
+                    # The module passed its tests: a QA report that will not validate never costs the developer the build.
+                    self._emit(run_id, "qa.skipped", {"reason": str(error)[:400]})
+                else:
+                    healing.pause(error, turn)
         run = self.store.get(run_id)
         version = self._version(run)
         text = checks.render_build_summary(known["task_spec"], qa, files, checks_result, version)
@@ -565,9 +582,10 @@ class ModuleBuilder:
         context = (self._design_context(run, known, condensed=True) + "\n\nCurrent module files:\n" + self._read_for(run_id, module, existing, known, request)
                    + f"\n\nChange request from the user:\n{request}\n\nYour task: apply exactly this change with the smallest edit. Return only the files you change or add (complete content) and list removed files in `delete`. Do not alter behaviour the user did not mention; keep the existing tests passing and update a test only if the behaviour it checks was requested to change. Reply with the JSON object described in your instructions.")
         try:
-            file_set = self._call_builder(run_id, f"revision {number}", context, known, initial=False, existing=existing, kind="revision")
+            file_set = self._builder(run_id, f"revision {number}", context, known, initial=False, existing=existing, kind="revision")
             self._apply(run_id, module, file_set, f"revision {number}")
             result, file_set = self._check_and_repair(run_id, module, known, file_set, f"revision {number}")
+            result, file_set = self._keep_fixing(run_id, module, known, result, file_set, f"revision {number}")
             ok = result["passed"]
         except ArtifactRejected as error:
             ok, file_set, result = False, None, {"output": str(error)}
@@ -592,6 +610,39 @@ class ModuleBuilder:
         self.store.save(run)
 
     # -- steps -------------------------------------------------------------
+
+    def _builder(self, run_id: str, label: str, context: str, known: dict, initial: bool, existing: set[str] | None = None,
+                 kind: str = "build") -> dict:
+        """`_call_builder` that gets past its own failures: a file set rejected even after its repair, a cut-off answer or a
+        busy service is tried once more in a fresh conversation that names the problem."""
+        for turn in range(healing.AUTO_RETRIES + 1):
+            try:
+                return self._call_builder(run_id, label, context, known, initial, existing, kind=kind)
+            except Exception as error:
+                if turn == healing.AUTO_RETRIES or not healing.retryable(error):
+                    raise
+                self._emit(run_id, "agent.retried", {"agent_id": "builder", "step": label, "auto": True, "error": str(error)[:400]})
+                healing.pause(error, turn)
+                hint = healing.note(error)
+                context = context + (f"\n\n{hint}" if hint else "")
+        raise AssertionError("unreachable")
+
+    def _keep_fixing(self, run_id: str, module: Path, known: dict, result: dict, file_set: dict, label: str) -> tuple[dict, dict]:
+        """Tests still failing after the repair rounds: diagnose why, then repair again with that diagnosis, up to
+        AUTO_CONTINUES times, before the run is reported as failed. Stops early when the diagnosis says the request
+        itself cannot be met as written (only the developer can change that)."""
+        for attempt in range(1, AUTO_CONTINUES + 1):
+            if result.get("passed") or result.get("question"):
+                break
+            diagnosis = self._diagnose(run_id, module, known, result, label)
+            if diagnosis and diagnosis.get("at_fault") == "request":
+                break
+            self._emit(run_id, "build.continued", {"after": label, "auto": True, "attempt": attempt})
+            hint = (f"Diagnosis of why the tests still fail after the earlier repairs: {diagnosis.get('cause', '')}\n"
+                    f"Fix to apply: {diagnosis.get('fix', '')}" if diagnosis else
+                    "The earlier repairs did not make the tests pass. Re-read the failing assertion and the code it calls, and fix the cause rather than the symptom.")
+            result, file_set = self._check_and_repair(run_id, module, known, file_set, f"{label} (self-fix {attempt})", hint=hint, result=result)
+        return result, file_set
 
     def _call_builder(self, run_id: str, label: str, context: str, known: dict, initial: bool, existing: set[str] | None = None,
                       messages: list | None = None, kind: str = "build") -> dict:
@@ -684,9 +735,9 @@ class ModuleBuilder:
                                                     "deleted": file_set.get("delete", []), "scaffolded": scaffolded, "notes": file_set["notes"]})
 
     def _check_and_repair(self, run_id: str, module: Path, known: dict, file_set: dict, label: str,
-                          allow_question: bool = False, hint: str = "") -> tuple[dict, dict]:
+                          allow_question: bool = False, hint: str = "", result: dict | None = None) -> tuple[dict, dict]:
         self._stage(run_id, RunStage.QA, f"{label}: running tests")
-        result = self._run_checks(module)
+        result = result if result is not None else self._run_checks(module)
         asked = False
         for round_number in range(0, MAX_REPAIRS + 1):
             self._emit(run_id, "build.checks", {"label": label, "round": round_number, **result})
@@ -708,7 +759,14 @@ class ModuleBuilder:
                        + self._same_failure_note(run_id, result["output"])
                        + (f"\n\n{hint}" if hint else "")
                        + "\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, or checks the result of an action it never performs (asserts that a model was trained without calling the Train handler), fix the test so it performs the action; never weaken what it asserts about the science. Reply with the JSON object described in your instructions.")
-            fix = self._call_builder(run_id, f"{label} repair {round_number + 1}", context, known, initial=False, existing=existing, kind="repair")
+            try:
+                fix = self._builder(run_id, f"{label} repair {round_number + 1}", context, known, initial=False, existing=existing, kind="repair")
+            except Exception as error:
+                if not healing.retryable(error):
+                    raise
+                # A repair answer that never passed its checks loses this round only; the next round starts fresh.
+                self._emit(run_id, "build.repair_skipped", {"label": label, "round": round_number + 1, "error": str(error)[:400]})
+                continue
             self._apply(run_id, module, fix, f"{label} repair {round_number + 1}")
             self._stage(run_id, RunStage.QA, f"{label}: re-running tests")
             result = self._run_checks(module)
@@ -939,12 +997,13 @@ class ModuleBuilder:
                        f"Measured: {question['measured']}. Change the threshold from {question.get('current')} to {question.get('proposed')}.\n\n"
                        "Test files:\n" + self._files_block(module, {p for p in existing if p.startswith("tests/")}, only_in=question["criterion_id"].lower())
                        + "\n\nYour task: edit only the assertion(s) for this criterion so they check the approved threshold. Change nothing else. Return only the files you change (complete content). Reply with the JSON object described in your instructions.")
-            fix = self._call_builder(run_id, f"{label}: amend {question['criterion_id']}", context, known, initial=False, existing=existing, kind="amend")
+            fix = self._builder(run_id, f"{label}: amend {question['criterion_id']}", context, known, initial=False, existing=existing, kind="amend")
             self._apply(run_id, module, fix, f"{label}: amend {question['criterion_id']}")
             self._emit(run_id, "criterion.amended", {k: question.get(k) for k in ("criterion_id", "measured", "current", "proposed")})
         else:
             self._emit(run_id, "criterion.kept", {"criterion_id": question["criterion_id"]})
-        result, _ = self._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, label, allow_question=False)
+        result, file_set = self._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, label, allow_question=False)
+        result, _ = self._keep_fixing(run_id, module, known, result, file_set, label)
         self._finish_build(run_id, module, known, result, feature, restorable)
 
     @staticmethod
@@ -1055,7 +1114,13 @@ class ModuleBuilder:
         own = {p for p in existing if p not in UNREAD}
         if sum(item["bytes"] for item in module_files(module) if item["path"] in own and Path(item["path"]).suffix in checks.ALLOWED_SUFFIXES) <= READ_ALL_LIMIT:
             return self._files_block(module, own) + "\n\nAlso in the module, written by the platform (do not rewrite): " + ", ".join(sorted(existing & UNREAD))
-        picked = self._pick_files(run_id, module, existing, known, task)
+        try:
+            picked = self._pick_files(run_id, module, existing, known, task)
+        except Exception as error:
+            if not healing.retryable(error):
+                raise
+            self._emit(run_id, "build.files_read", {"paths": [], "reason": f"file choice failed ({str(error)[:200]}); reading the required files"})
+            picked = set()
         chosen = (picked | {p for p in (must or set()) if p in existing})
         block, total = [], 0
         for path in sorted(chosen):

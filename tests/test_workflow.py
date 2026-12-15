@@ -168,7 +168,13 @@ class WorkflowTests(Helpers):
         self.assertEqual(done["status"], "failed")
         self.assertEqual(done["events"][-1]["type"], "agent.failed")
         self.assertIn("rejected after repair", done["events"][-1]["data"]["error"])
-        self.assertEqual(len([e for e in done["events"] if e["type"] == "artifact.rejected"]), 2)
+        # the step was tried once more on its own, in a fresh conversation told what was rejected, before the run failed
+        self.assertEqual(len([e for e in done["events"] if e["type"] == "artifact.rejected"]), 4)
+        retried = [e["data"] for e in done["events"] if e["type"] == "workflow.retried"]
+        self.assertEqual([r["auto"] for r in retried], [True])
+        fresh = [r for r in provider.requests if r.agent_id == "tester"][2]
+        self.assertEqual(len(fresh.messages), 1)
+        self.assertIn("rejected by the platform's checks", fresh.messages[0]["content"])
 
     def test_plan_must_cover_every_criterion_and_name_the_researchers_algorithm(self):
         def tweak(data):

@@ -135,7 +135,8 @@ class AnthropicProvider:
                 raise ProviderError("CLAUDE_API_KEY is not set")
             from anthropic import Anthropic
 
-            self._client = Anthropic(api_key=self._api_key)
+            # The SDK backs off and retries overloaded/rate-limited/5xx answers itself; give a busy service a little longer.
+            self._client = Anthropic(api_key=self._api_key, max_retries=int(os.getenv("CLAUDE_MAX_RETRIES", "4")))
         return self._client
 
     def generate(self, request: ModelRequest) -> ModelResponse:
