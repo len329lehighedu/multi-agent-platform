@@ -505,7 +505,7 @@ class ModuleBuilder:
             must = planned | importers(module, planned & existing) | ({entry} if entry else set())
             context += "\n\nExisting module files (extend them; every existing test must keep passing):\n" + self._read_for(
                 run_id, module, existing, known, "Add this feature: " + run.goal, must=must)
-            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. Include tests for the new feature. Do not rewrite unrelated files. Reply with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. Reply with the JSON object described in your instructions."
         else:
             context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply with the JSON object described in your instructions."
         # A feature's design lists existing files it builds on: they need not be rewritten.
@@ -578,6 +578,36 @@ class ModuleBuilder:
                 else:
                     healing.pause(error, turn)
         return None
+
+    @staticmethod
+    def _case_map(test_plan: dict, tests: list[dict]) -> str:
+        """Which tests are named after which planned case (found by code, so the Tester need not guess)."""
+        lines = []
+        for case in test_plan.get("cases", []):
+            stem = case_test_name(case["id"])
+            named = [f"{t['name']}: {t['status']}" for t in tests if t["name"] == stem or t["name"].startswith(stem + "_")]
+            lines.append(f"- {case['id']}: " + ("; ".join(named) if named else "no test named after it (look for one by what it checks)"))
+        return "Tests named after each planned case:\n" + "\n".join(lines)
+
+    @staticmethod
+    def _browser_evidence(run: RunRecord) -> str:
+        """What the platform saw when it opened the built module in a headless browser, and the Designer's screenshot review."""
+        captured = next((e.data for e in reversed(run.events) if e.type == "visual.captured"), None)
+        if not captured:
+            return ""
+        reviewed = next((e.data for e in reversed(run.events) if e.type == "visual.reviewed"), None)
+        pressed = captured.get("pressed") or {}
+        lines = ["Browser check run by the platform (headless Chromium, the real Flask page with the Bokeh server):",
+                 f"- the app drew on the page: {'yes' if captured.get('app_rendered') else 'NO'}",
+                 f"- tabs missing: {', '.join(captured.get('missing_tabs') or []) or 'none'}",
+                 f"- buttons pressed with default settings: " + ("; ".join(f"{tab}: {', '.join(map(str, names)) or 'none'}" for tab, names in pressed.items()) or "none"),
+                 f"- server errors while using the app: {'; '.join(map(str, captured.get('server_errors') or [])) or 'none'}",
+                 f"- browser console errors: {'; '.join(map(str, captured.get('console_errors') or [])) or 'none'}"]
+        if reviewed:
+            lines.append("- the Designer compared the screenshots of the page and every tab with the ui_spec: "
+                         + ("they look as designed" if reviewed.get("verdict") == "looks_right" else
+                            f"{len(reviewed.get('issues', []))} issue(s) found, then fixed and checked"))
+        return "\n".join(lines)
 
     @staticmethod
     def _gaps(known: dict, qa: dict | None) -> list[str]:
@@ -1210,6 +1240,8 @@ class ModuleBuilder:
             "test_plan (accepted):\n" + json.dumps(known["test_plan"], separators=(",", ":")),
             "Module files: " + ", ".join(files),
             f"Automated test run: command `{result['command']}` -> {'passed' if result['passed'] else 'failed'}\n{result['output']}",
+            *([self._case_map(known["test_plan"], result["tests"])] if result.get("tests") else []),
+            *([self._browser_evidence(run)] if self._browser_evidence(run) else []),
             *(["Every test and its result (name [module.Class] docstring: result):\n" + "\n".join(
                 f"- {t['name']} [{t['where']}]{(' ' + t['doc']) if t.get('doc') else ''}: {t['status']}" for t in result["tests"])[:9000]]
               if result.get("tests") else []),

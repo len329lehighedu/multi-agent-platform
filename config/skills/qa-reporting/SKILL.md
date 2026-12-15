@@ -14,6 +14,6 @@ Each case result is `passed`, `failed`, `blocked` or `not_run`. `passed` require
 - `needs_repair` if any mandatory case failed and repair budget remains.
 - `blocked` if a mandatory case cannot run.
 
-A mandatory criterion that is unverified blocks readiness; do not downgrade it. After a repair, re-run the failing cases and close defects only on new evidence.
+The platform's own browser check, when it is given, is evidence for browser cases (cite what it saw), and the Designer's screenshot review for a layout or description check. A mandatory criterion that is unverified blocks readiness; do not downgrade it. After a repair, re-run the failing cases and close defects only on new evidence.
 
 Never edit application code and never relax a criterion. When the capability is missing (for example no browser), say so and give reproducible manual steps.
