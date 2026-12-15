@@ -116,6 +116,38 @@ class HealingRules(unittest.TestCase):
         checks.tidy_names("design_spec", design)
         self.assertEqual([f["path"] for f in design["files"]], ["engine/model.py"])
 
+    def test_moving_a_failing_criterion_tests_seed_or_threshold_is_caught(self):
+        from module_platform import artifacts as checks
+        stated = checks.statement_numbers("With 100 observed days and the default seed, the fitted R0 is within 15% of the true R0.")
+        self.assertTrue({100.0, 15.0, 0.15} <= stated)
+        before = ("SEED = 42\nclass T:\n    def test_ac1_r0(self):\n        err = fit(100, SEED, dt=0.01)\n        assert err <= 0.15\n"
+                  "    def test_ac2_same(self):\n        assert run(1) == run(1)\n")
+        failing = {"test_ac1_r0"}
+        weakened = lambda after: checks.weakened_tests(before, after, failing, stated)
+        self.assertEqual(weakened(before.replace("SEED = 42", "SEED = 0")), ["test_ac1_r0"])  # seed shopping (live SEIR)
+        self.assertEqual(weakened(before.replace("<= 0.15", "<= 0.2")), ["test_ac1_r0"])  # the stated threshold
+        self.assertEqual(weakened(before.replace("fit(100,", "fit(40,")), ["test_ac1_r0"])  # the stated sample size
+        self.assertEqual(weakened(before.replace("def test_ac1_r0", "def test_ac1_gone")), ["test_ac1_r0"])  # removed (live GP)
+        self.assertEqual(weakened(before.replace("rng = 1", "").replace("err = fit(", "rng = default_rng(7)\n        err = fit(")), ["test_ac1_r0"])
+        # ordinary repairs: a more accurate reference step (live digital twin), a renamed call, another test's numbers
+        self.assertEqual(weakened(before.replace("dt=0.01", "dt=0.001")), [])
+        self.assertEqual(weakened(before.replace("fit(", "fit_model(")), [])
+        self.assertEqual(weakened(before.replace("run(1) == run(1)", "run(2) == run(2)")), [])
+
+    def test_the_tester_gets_every_test_by_name(self):
+        from module_platform.build import ModuleBuilder, test_results
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "tests" / "test_x.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_ac1_fit(self):\n        \"\"\"AC1: the fit is close.\"\"\"\n"
+                "        self.assertTrue(True)\n    def test_edge_nan(self):\n        self.assertTrue(True)\n")
+            result = ModuleBuilder._run_checks(Path(folder))
+        self.assertTrue(result["passed"])
+        self.assertEqual([(t["name"], t.get("doc"), t["status"]) for t in result["tests"]],
+                         [("test_ac1_fit", "AC1: the fit is close.", "ok"), ("test_edge_nan", None, "ok")])
+
     def test_a_busy_service_is_waited_for(self):
         waits = []
         healing.pause(ProviderError("Claude request failed: overloaded"), 0, sleep=waits.append)

@@ -65,6 +65,7 @@ data or method (say what can). Never propose weakening a scientific check.
 """
 CONTINUE_LIMIT = 2  # times a developer can let the Builder continue from a failed attempt in one run
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
+VISUAL_ROUNDS = 2  # fixes of what the browser shows before the build reports what is still wrong
 AUTO_CONTINUES = 2  # times the Builder diagnoses a failing attempt and repairs again on its own before a run fails
 QA_FORMAT = """
 Verification mode: you cannot run anything yourself. The orchestrator already ran the module's automated tests; their real output is in your context. Reply with one JSON object and nothing else:
@@ -299,7 +300,8 @@ class ModuleBuilder:
             self._stage(run_id, RunStage.QA, f"{label}: continuing")
         written = {"files": [{"path": p} for p in (attempt and [p.relative_to(attempt).as_posix() for p in attempt.rglob("*") if p.is_file()] or [])], "notes": ""}
         # The first round runs the checks as the attempt left them; then the repair rounds follow, with the diagnosis.
-        result, written = self._check_and_repair(run_id, module, known, written, f"{label} (continued)", hint=hint)
+        result, written = self._check_and_repair(run_id, module, known, written, f"{label} (continued)", hint=hint,
+                                                 allow_question=after == "build.failed")
         result, written = self._keep_fixing(run_id, module, known, result, written, f"{label} (continued)",
                                             allow_question=after == "build.failed")
         if result.get("question"):
@@ -635,6 +637,21 @@ class ModuleBuilder:
                 context = context + (f"\n\n{hint}" if hint else "")
         raise AssertionError("unreachable")
 
+    def _weakened(self, module: Path, known: dict, result: dict, fix: dict) -> list[str]:
+        """Failing criterion tests whose numbers this repair changes (see artifacts.weakened_tests)."""
+        ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}))
+        if not ids:
+            return []
+        stated = set().union(*(checks.statement_numbers(c.get("statement", "")) for c in known["task_spec"].get("acceptance_criteria", [])
+                               if c.get("id") in ids))
+        failing = set(reports.failing_tests(result.get("output", ""))[0])
+        found: list[str] = []
+        for item in fix.get("files", []):
+            path = module / item["path"]
+            if item["path"].startswith("tests/") and path.is_file():
+                found += checks.weakened_tests(path.read_text(encoding="utf-8", errors="replace"), item["content"], failing, stated)
+        return found
+
     def _keep_fixing(self, run_id: str, module: Path, known: dict, result: dict, file_set: dict, label: str,
                      allow_question: bool = False) -> tuple[dict, dict]:
         """Tests still failing after the repair rounds: diagnose why, then repair again with that diagnosis, up to
@@ -655,7 +672,8 @@ class ModuleBuilder:
             hint = (f"Diagnosis of why the tests still fail after the earlier repairs: {diagnosis.get('cause', '')}\n"
                     f"Fix to apply: {diagnosis.get('fix', '')}" if diagnosis else
                     "The earlier repairs did not make the tests pass. Re-read the failing assertion and the code it calls, and fix the cause rather than the symptom.")
-            result, file_set = self._check_and_repair(run_id, module, known, file_set, f"{label} (self-fix {attempt})", hint=hint, result=result)
+            result, file_set = self._check_and_repair(run_id, module, known, file_set, f"{label} (self-fix {attempt})", hint=hint, result=result,
+                                                      allow_question=allow_question)
         return result, file_set
 
     def _call_builder(self, run_id: str, label: str, context: str, known: dict, initial: bool, existing: set[str] | None = None,
@@ -777,7 +795,8 @@ class ModuleBuilder:
         result = result if result is not None else self._run_checks(module)
         asked = False
         for round_number in range(0, MAX_REPAIRS + 1):
-            self._emit(run_id, "build.checks", {"label": label, "round": round_number, **result})
+            self._emit(run_id, "build.checks", {"label": label, "round": round_number, **{k: v for k, v in result.items() if k not in ("tests", "question")},
+                                                "counts": _counts(result.get("tests", []))})
             if result["passed"]:
                 break
             # After at least one honest repair, a failure that is only a criterion threshold goes to the human.
@@ -795,7 +814,7 @@ class ModuleBuilder:
                        + self._repair_files(module, existing, result["output"], {f["path"] for f in file_set["files"]})
                        + self._same_failure_note(run_id, result["output"])
                        + (f"\n\n{hint}" if hint else "")
-                       + "\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, or checks the result of an action it never performs (asserts that a model was trained without calling the Train handler), fix the test so it performs the action; never weaken what it asserts about the science. Reply with the JSON object described in your instructions.")
+                       + "\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, or checks the result of an action it never performs (asserts that a model was trained without calling the Train handler), fix the test so it performs the action; never weaken what it asserts about the science, and never change a criterion test's seed, threshold, sample size or inputs to make it pass. Reply with the JSON object described in your instructions.")
             try:
                 fix = self._builder(run_id, f"{label} repair {round_number + 1}", context, known, initial=False, existing=existing, kind="repair")
             except Exception as error:
@@ -803,6 +822,21 @@ class ModuleBuilder:
                     raise
                 # A repair answer that never passed its checks loses this round only; the next round starts fresh.
                 self._emit(run_id, "build.repair_skipped", {"label": label, "round": round_number + 1, "error": str(error)[:400]})
+                continue
+            weakened = self._weakened(module, known, result, fix)
+            if weakened:
+                # Moving a criterion test's seed or threshold until it passes is not a fix (a live SEIR run swapped seed 42
+                # for 0): refuse it, and let the developer decide on the threshold when the Builder thinks it is the problem.
+                self._emit(run_id, "build.repair_refused", {"label": label, "round": round_number + 1, "tests": weakened,
+                                                            "reason": "changed the numbers of a failing criterion test"})
+                if allow_question and not asked and not self._asked_before(run_id):
+                    asked = True
+                    proposal = self._criterion_proposal(run_id, module, known, result)
+                    if proposal:
+                        return {**result, "question": proposal}, file_set
+                hint = (hint + "\n\n" if hint else "") + (
+                    f"Your earlier repair changed the seed, threshold or inputs of {', '.join(weakened)} and was refused: that changes "
+                    "what the criterion measures. Make the code meet the criterion as written.")
                 continue
             self._apply(run_id, module, fix, f"{label} repair {round_number + 1}")
             self._stage(run_id, RunStage.QA, f"{label}: re-running tests")
@@ -813,42 +847,79 @@ class ModuleBuilder:
     # -- visual review -------------------------------------------------------
 
     def _visual_check(self, run_id: str, module: Path, known: dict, checks_result: dict) -> tuple[dict, str]:
-        """Screenshots of the built page and tabs; the Designer reviews them; the Builder fixes what was found, once.
+        """Open the built module in a browser; the Designer reviews the screenshots; the Builder fixes what was found.
 
-        Returns the checks result to verify against (new when a fix was applied) and a line for the build summary."""
+        What code can see (the app missing from the page, a browser or server error, a missing tab) is looked at again
+        after each fix, up to VISUAL_ROUNDS fixes: a module that passes its tests but is blank in the browser is not done
+        (a live GP module's plots never drew: "expected a 2D array"). Returns the checks result to verify against and a
+        line for the build summary."""
         run = self.store.get(run_id)
         if self.screenshots is None or not run.project_id or self.w._provider_id(run) == "replay" or not layout.has_page(module):
             return checks_result, ""
         ui = known.get("ui_spec") or {}
-        try:
-            shots = self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [t["title"] for t in ui.get("tabs", [])])
-        except Exception as error:  # the review is an extra; a broken browser never fails a build
-            shots = {"error": str(error)}
-        if shots.get("error"):
-            self._emit(run_id, "visual.skipped", {"reason": str(shots["error"])[:300]})
-            return checks_result, ""
-        found = []  # what code can tell without a model
+        fixed: list[str] = []
+        for round_number in range(1, VISUAL_ROUNDS + 2):
+            try:
+                shots = self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [t["title"] for t in ui.get("tabs", [])])
+            except Exception as error:  # the review is an extra; a broken browser never fails a build
+                shots = {"error": str(error)}
+            if shots.get("error"):
+                self._emit(run_id, "visual.skipped", {"reason": str(shots["error"])[:300]})
+                return checks_result, ""
+            found = self._seen_by_code(module, shots)
+            self._emit(run_id, "visual.captured", {"round": round_number, "shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"],
+                                                   "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5],
+                                                   "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", [])})
+            if round_number > VISUAL_ROUNDS:
+                if found:
+                    return checks_result, (f"Visual review: after {len(fixed)} fix(es) the app still has problems in the browser: "
+                                           + "; ".join(i["problem"] for i in found[:3]))
+                break
+            # The Designer judges the look once; later rounds only confirm what code can see.
+            review = self._designer_review(run_id, shots, ui, found) if round_number == 1 else None
+            issues = (found + (review or {}).get("issues", []))[:8]
+            self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if issues else "looks_right", "issues": issues})
+            if not issues:
+                break
+            result = self._visual_fix(run_id, module, known, issues, shots)
+            if not result:
+                return checks_result, "Visual review: issues found but the fix did not pass the checks, so it was undone: " + "; ".join(i["problem"] for i in issues[:3])
+            checks_result = result
+            fixed += [i["problem"] for i in issues]
+            if not found:
+                break  # presentation fixes only: nothing code can confirm
+        if not fixed:
+            return checks_result, "Visual review: the page and every tab look as designed."
+        return checks_result, f"Visual review: {len(fixed)} issue(s) found and fixed (" + "; ".join(fixed[:3]) + ")."
+
+    @staticmethod
+    def _seen_by_code(module: Path, shots: dict) -> list[dict]:
+        """Problems the browser run shows without a model."""
+        found = []
+        errors = [str(e)[:300] for e in shots.get("console_errors", [])][:3]
         if not shots["app_rendered"]:
-            found.append({"where": "page", "problem": "The Bokeh app does not appear on the page.",
-                          "fix": "templates/index.html: extend base.html so the design kit embeds the app inside <body>."})
-        for title in shots["missing_tabs"]:
-            found.append({"where": f"tab {title}", "problem": f"The ui_spec tab '{title}' is not in the app.",
-                          "fix": "Entry file: add the tab with exactly this title."})
+            index = module / "templates" / "index.html"
+            extends = index.is_file() and "extends" in index.read_text(encoding="utf-8", errors="replace")
+            if errors:
+                found.append({"where": "Bokeh app", "problem": "The app does not draw in the browser; BokehJS reported: " + " | ".join(errors),
+                              "fix": "Find the glyph or data source column the error names and fix the Python that fills it with the default "
+                                     "settings (an image glyph takes a list of 2-D arrays; every column of one source has the same length; no None or NaN-only columns)."})
+            else:
+                found.append({"where": "page", "problem": "The Bokeh app does not appear on the page.",
+                              "fix": "The entry must build every tab without errors at import time." if extends else
+                                     "templates/index.html: extend base.html so the design kit embeds the app inside <body>."})
+        else:
+            # Missing tabs only mean something when the app drew at all.
+            for title in shots["missing_tabs"]:
+                found.append({"where": f"tab {title}", "problem": f"The ui_spec tab '{title}' is not in the app.",
+                              "fix": "Entry file: add the tab with exactly this title."})
+            if errors:
+                found.append({"where": "browser console", "problem": "BokehJS reported: " + " | ".join(errors),
+                              "fix": "Fix the glyph or data source the error names."})
         for error in shots.get("server_errors", []):
             found.append({"where": "app callback", "problem": f"Using the app raised an error on the server: {error}",
                           "fix": "Fix the callback or engine function named in the error so the button works with the default settings."})
-        self._emit(run_id, "visual.captured", {"shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"],
-                                               "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5],
-                                               "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", [])})
-        review = self._designer_review(run_id, shots, ui, found)
-        issues = (found + (review or {}).get("issues", []))[:8]
-        self._emit(run_id, "visual.reviewed", {"verdict": "fix" if issues else "looks_right", "issues": issues})
-        if not issues:
-            return checks_result, "Visual review: the page and every tab look as designed."
-        fixed = self._visual_fix(run_id, module, known, issues)
-        if fixed:
-            return fixed, f"Visual review: {len(issues)} issue(s) found and fixed (" + "; ".join(i["problem"] for i in issues[:3]) + ")."
-        return checks_result, "Visual review: issues found but the fix did not pass the checks, so it was undone: " + "; ".join(i["problem"] for i in issues[:3])
+        return found
 
     def _designer_review(self, run_id: str, shots: dict, ui: dict, found: list[dict]) -> dict | None:
         run = self.store.get(run_id)
@@ -884,26 +955,33 @@ class ModuleBuilder:
             return None
         return artifact if artifact["verdict"] == "fix" else {"issues": []}
 
-    def _visual_fix(self, run_id: str, module: Path, known: dict, issues: list[dict]) -> dict | None:
+    def _visual_fix(self, run_id: str, module: Path, known: dict, issues: list[dict], shots: dict | None = None) -> dict | None:
         run = self.store.get(run_id)
         snapshot = self._change_snapshot(run)
         snapshot.begin({"why": "visual fix"})
         existing = {f["path"] for f in self.list_files(run)}
-        named = {p for p in existing if any(p in f"{i['fix']} {i['where']}" for i in issues)}
-        pages = {p for p in existing if p.startswith(("templates/", "tabs/")) or p == layout.find_entry(module)}
+        named = {p for p in existing if any(p in f"{i['fix']} {i['where']} {i['problem']}" for i in issues)}
+        entry = layout.find_entry(module)
+        pages = {p for p in existing if p.startswith(("templates/", "tabs/")) or p == entry}
+        # A browser error is often caused by what an engine function returns: show the code the tabs import too.
+        shown = related_files(module, (named | pages) if named else pages, depth=1) & existing
         listing = "\n".join(f"- [{i['where']}] {i['problem']} Fix: {i['fix']}" for i in issues)
-        context = (self._design_context(run, known, condensed=True) + f"\n\nThe Designer reviewed screenshots of the built module and found:\n{listing}"
-                   + "\n\nRelevant files:\n" + self._files_block(module, named or pages)
-                   + "\n\nYour task: fix exactly these presentation problems with the smallest edit. Return only the files you change (complete content). "
+        context = (self._design_context(run, known, condensed=True) + f"\n\nThe module was opened in a browser and reviewed. Problems found:\n{listing}"
+                   + "\n\nRelevant files:\n" + self._files_block(module, shown - UNREAD)
+                   + "\n\nYour task: fix exactly these problems with the smallest edit. Keep every function's signature and return value unless "
+                     "you update every caller in the same answer. Return only the files you change (complete content). "
                      "Do not change the science or the tests. Reply with the JSON object described in your instructions.")
         try:
-            fix = self._call_builder(run_id, "visual fix", context, known, initial=False, existing=existing, kind="visual")
+            fix = self._builder(run_id, "visual fix", context, known, initial=False, existing=existing, kind="visual")
             self._apply(run_id, module, fix, "visual fix")
-            result = self._run_checks(module)
-        except Exception as error:
+            # A fix that breaks a test is repaired, not thrown away (a live fix changed a tab's arguments and broke the entry).
+            result, _ = self._check_and_repair(run_id, module, known, fix, "visual fix",
+                                               hint="These repairs follow a fix for problems seen in the browser:\n" + listing
+                                                    + "\nKeep that fix; repair only what it broke.")
+        except Exception as error:  # the review is an extra: whatever goes wrong here, the passing build stands
             result, fix = {"passed": False, "output": str(error)}, {"files": []}
-        if "command" in result:
-            self._emit(run_id, "build.checks", {"label": "visual fix", "round": 0, **result})
+        if self.store.get(run_id).stage == RunStage.REPAIR:
+            self._stage(run_id, RunStage.QA, "visual fix checked")
         if not result["passed"]:
             self._restore(self.store.get(run_id), "visual fix broke the checks")
             self._emit(run_id, "visual.fixed", {"passed": False, "files": [f["path"] for f in fix["files"]]})
@@ -1059,6 +1137,9 @@ class ModuleBuilder:
             "test_plan (accepted):\n" + json.dumps(known["test_plan"], separators=(",", ":")),
             "Module files: " + ", ".join(files),
             f"Automated test run: command `{result['command']}` -> {'passed' if result['passed'] else 'failed'}\n{result['output']}",
+            *(["Every test and its result (name [module.Class] docstring: result):\n" + "\n".join(
+                f"- {t['name']} [{t['where']}]{(' ' + t['doc']) if t.get('doc') else ''}: {t['status']}" for t in result["tests"])[:9000]]
+              if result.get("tests") else []),
             *(["Thresholds the user approved during this build (judge against these):\n" + "\n".join(f"- {a['criterion_id']}: {a['current']} -> {a['proposed']}" for a in self._amendments(run))] if self._amendments(run) else []),
             "Reply with the JSON object described in your instructions.",
         ])
@@ -1237,7 +1318,8 @@ class ModuleBuilder:
     @staticmethod
     def _run_checks(module: Path) -> dict:
         python = layout.python_for(module)
-        command = [python, "-m", "unittest", "discover", "-s", "tests", "-t", "tests"]
+        # -v names every test with its result, so the Tester can cite evidence per case (dots alone left every QA "blocked").
+        command = [python, "-m", "unittest", "discover", "-s", "tests", "-t", "tests", "-v"]
         shown = "python -m unittest discover -s tests" + ("" if python == sys.executable else f" (with {python})")
         started = time.monotonic()
         if not (module / "tests").is_dir():
@@ -1248,6 +1330,7 @@ class ModuleBuilder:
         try:
             done = subprocess.run(command, cwd=module, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
             output, passed = (done.stdout + done.stderr), done.returncode == 0
+            tests = test_results(output)
             entry = layout.find_entry(module)
             if passed and entry:
                 # Unit tests cannot see Bokeh's own checks (callback signatures, bad properties) or a broken page:
@@ -1258,8 +1341,34 @@ class ModuleBuilder:
                 if loaded.returncode != 0:
                     output, passed = (output + "\n" + loaded.stdout + loaded.stderr), False
         except subprocess.TimeoutExpired:
-            output, passed = f"tests timed out after {CHECK_TIMEOUT}s", False
-        return {"passed": passed, "command": shown, "output": reports.plain(output).strip()[-OUTPUT_TAIL:], "duration_ms": int((time.monotonic() - started) * 1000)}
+            output, passed, tests = f"tests timed out after {CHECK_TIMEOUT}s", False, []
+        return {"passed": passed, "command": shown, "output": _tail(reports.plain(output).strip()), "tests": tests, "duration_ms": int((time.monotonic() - started) * 1000)}
+
+
+VERBOSE_LINE = re.compile(r"^(test\w*) \(([\w.]+)\)(?:\n(?!test\w* \()([^\n]*?))? \.\.\. (ok|FAIL|ERROR|skipped|expected failure|unexpected success)", re.M)
+
+
+def test_results(output: str) -> list[dict]:
+    """Every test of a `unittest -v` run: name, module.Class, first docstring line and result."""
+    return [{"name": m.group(1), "where": m.group(2).rsplit(".", 1)[0], **({"doc": m.group(3).strip()[:160]} if m.group(3) else {}),
+             "status": m.group(4)} for m in VERBOSE_LINE.finditer(reports.plain(output))][:400]
+
+
+def _counts(tests: list[dict]) -> dict:
+    counts: dict[str, int] = {}
+    for test in tests:
+        counts[test["status"]] = counts.get(test["status"], 0) + 1
+    return counts
+
+
+def _tail(output: str) -> str:
+    """The end of the output, where a failure's traceback is; with -v the long list of passing tests is cut first."""
+    if len(output) <= OUTPUT_TAIL:
+        return output
+    details = output.find("\n" + "=" * 70)
+    if 0 <= details and len(output) - details <= OUTPUT_TAIL:
+        return "(passing tests listed above cut)" + output[details:]
+    return output[-OUTPUT_TAIL:]
 
 
 def salvage_files(text: str) -> list[dict]:

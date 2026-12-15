@@ -7,6 +7,7 @@ receive these artifacts instead of the chat history.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -387,6 +388,82 @@ def check_kit_usage(file_set: dict) -> list[str]:
         if path.startswith("templates/fragment/") and re.search(r"<style|<script", text, re.I):
             errors.append(f"{path}: no <style> or <script> in a section; use the design kit's sv-* classes")
     return errors
+
+
+SEED_NAMES = re.compile(r"seed|random_state", re.I)
+
+
+def _number(node, constants: dict):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in constants:
+        return constants[node.id]
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        value = _number(node.operand, constants)
+        return -value if value is not None else None
+    return None
+
+
+def _test_facts(source: str, names: set[str]) -> dict[str, dict]:
+    """For each named test function: the seeds it uses and every number it uses, directly or through module-level
+    constants. Unparsable source gives {}."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return {}
+    constants = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            value = _number(node.value, {})
+            for target in node.targets:
+                if isinstance(target, ast.Name) and value is not None:
+                    constants[target.id] = value
+    found = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names):
+            continue
+        numbers, seeds = [], []
+        for inner in ast.walk(node):
+            value = _number(inner, constants)
+            if value is not None and not isinstance(inner, ast.UnaryOp):
+                numbers.append(value)
+            if isinstance(inner, ast.Name) and inner.id in constants and SEED_NAMES.search(inner.id):
+                seeds.append(constants[inner.id])
+            if isinstance(inner, ast.keyword) and inner.arg and SEED_NAMES.search(inner.arg):
+                seeds.append(_number(inner.value, constants))
+            if isinstance(inner, ast.Call):
+                func = inner.func.attr if isinstance(inner.func, ast.Attribute) else getattr(inner.func, "id", "")
+                if (SEED_NAMES.search(func) or func in ("default_rng", "RandomState", "Random")) and inner.args:
+                    seeds.append(_number(inner.args[0], constants))
+        found[node.name] = {"numbers": numbers, "seeds": sorted((x for x in seeds if x is not None), key=float)}
+    return found
+
+
+def statement_numbers(statement: str) -> set[float]:
+    """The numbers a criterion states, a percentage also as a fraction (15% -> 15 and 0.15)."""
+    found = set()
+    for text, percent in re.findall(r"(\d+(?:\.\d+)?(?:[eE]-?\d+)?)\s*(%?)", statement or ""):
+        value = float(text)
+        found.add(value)
+        if percent:
+            found.add(round(value / 100, 10))
+    return found
+
+
+def weakened_tests(before: str, after: str, failing: set[str], stated: set[float] = frozenset()) -> list[str]:
+    """Failing criterion tests a repair changed in what they measure: removed, given another seed, or with a number the
+    criterion itself states (its threshold) changed. That is the developer's decision, not a repair; a test whose
+    other numbers change (a more accurate reference, a fixed call) is an ordinary repair."""
+    old, new = _test_facts(before, failing), _test_facts(after, failing)
+    weakened = []
+    for name, facts in old.items():
+        if name not in new:
+            weakened.append(name)
+            continue
+        tied = lambda numbers: sorted(round(float(n), 10) for n in numbers if round(float(n), 10) in stated)
+        if facts["seeds"] != new[name]["seeds"] or tied(facts["numbers"]) != tied(new[name]["numbers"]):
+            weakened.append(name)
+    return sorted(weakened)
 
 
 def check_criterion_proposal(proposal: dict, failing_ids: list[str], output: str) -> list[str]:

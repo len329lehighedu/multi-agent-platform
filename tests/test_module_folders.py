@@ -495,6 +495,23 @@ class VisualReviewTests(Helpers):
         summary = [m["content"] for m in run["messages"] if m["role"] == "agent"][-1]
         self.assertIn("Visual review: 1 issue(s) found and fixed", summary)
 
+    def test_an_app_that_does_not_draw_is_fixed_and_looked_at_again(self):
+        provider = Scripted()
+        provider.handlers["visual"] = lambda content: reply({"templates/fragment/storyline.html": "<div>fixed</div>\n"})
+        client = self.make_client({"fake": provider})
+        builder = client.application.extensions["module_foundry"]["builder"]
+        looks = iter([{"shots": [], "console_errors": ["a: expected a 2D array, not undefined"], "app_rendered": False, "missing_tabs": []},
+                      {"shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": []}])
+        builder.screenshots = lambda run, out_dir, titles: next(looks)
+        project = client.post("/api/v1/projects", json={"name": "Blank"}).get_json()
+        run = self.finish(client, self.start(client, project["id"], "Build the module"))
+        captured = [e["data"] for e in run["events"] if e["type"] == "visual.captured"]
+        self.assertEqual([c["app_rendered"] for c in captured], [False, True])
+        fix_request = [r for r in provider.requests if r.metadata.get("key") == "file_set:visual"][0]
+        self.assertIn("expected a 2D array", fix_request.messages[0]["content"])
+        summary = next(m["content"] for m in reversed(run["messages"]) if "Visual review" in m["content"])
+        self.assertIn("1 issue(s) found and fixed", summary)
+
     def test_missing_app_is_found_by_code_and_a_failing_fix_is_undone(self):
         provider = Scripted()
         provider.handlers["visual"] = lambda content: reply({"engine/sindy_model.py": BROKEN})
@@ -505,8 +522,8 @@ class VisualReviewTests(Helpers):
         run = self.finish(client, self.start(client, project["id"], "Build the module"))
         events = {e["type"]: e["data"] for e in run["events"]}
         problems = [i["problem"] for i in events["visual.reviewed"]["issues"]]
-        self.assertIn("The Bokeh app does not appear on the page.", problems)
-        self.assertIn("The ui_spec tab 'Test' is not in the app.", problems)
+        # the browser's own error is what the Builder sees; tabs "missing" from an app that never drew are not reported
+        self.assertEqual(problems, ["The app does not draw in the browser; BokehJS reported: boom"])
         self.assertFalse(events["visual.fixed"]["passed"])
         self.assertNotEqual((Path(project["module_dir"]) / "engine/sindy_model.py").read_text(), BROKEN)
         self.assertEqual(run["status"], "ready_for_review")
