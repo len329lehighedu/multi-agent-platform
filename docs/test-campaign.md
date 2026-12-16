@@ -332,6 +332,9 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
 - **Verdicts.** All nine first builds ended `blocked`: tests ran without `-v`, so the Tester saw only dots. Tests now
   run verbose and the Tester gets every test by name with a case-to-test map.
 - **Uneven plot columns** (`ColumnDataSource` columns of different lengths) only warned; they now fail the checks.
+- **Errors hidden in the page.** Handlers catch their own exception and write it into a status Div, so a test sees
+  only `unexpectedly None` and repairs guess. While checks run, a `sitecustomize` hook (`check_hooks/`, never copied
+  into a module) prints every error-looking status text and the traceback being handled to stderr.
 - Names a repair would only rename (`setup-guide`, `bounds_I0 / F_in`, a `data/` folder entry) are fixed by code.
 
 ### Runs (all from one prompt, specialist questions answered with their recommended answer)
@@ -344,7 +347,9 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
 | Gaussian process v2, logistic regression, Fourier, polynomial overfitting, Monte Carlo, vague "something cool about neural networks" | built and draw in the browser; 24-27 of 28-29 planned cases passed in the later runs | $0.08-0.12 each |
 | SINDy + smoothing feature, PCA noise feature (second try), ZECC (uploaded zip) feature, k-means change | built | $0.09-0.23 |
 | PCA noise feature (first try) | failed: wrong plan (led to the `design` path and a Researcher rule) | $0.09 |
-| Lotka-Volterra | not yet: crashes fixed (11 to 4 failing tests) but the ODE fit does not recover the rates to 1 %; finite-difference step below the solver error. Builder rule added; no model upgrade, as decided | $0.23 |
+| Lotka-Volterra (first two plans) | not built: crashes fixed (11 to 4 failing tests) but the ODE fit did not recover the rates; finite-difference step below the solver error, solver tolerances too loose. 12 self-fix rounds on the old plan could not get past it (led to the ODE fitting recipe for Builder and Researcher); no model upgrade, as decided | $0.23 + $0.17 |
+| Lotka-Volterra v3 (plan written with the recipe) | built first time, no repair round | $0.13 |
+| Enzyme kinetics | failed: the UI tests saw only "unexpectedly None" because the Fit handler caught its exception and showed it in a status Div (led to the check hook below) | $0.15 |
 
 Still for the developer by design: approving the plan, a criterion question (a threshold the Builder thinks is
 unreachable), and manual checks such as reading the page text.

@@ -605,9 +605,14 @@ class ModuleBuilder:
                  f"- server errors while using the app: {'; '.join(map(str, captured.get('server_errors') or [])) or 'none'}",
                  f"- browser console errors: {'; '.join(map(str, captured.get('console_errors') or [])) or 'none'}"]
         if reviewed:
+            issues = reviewed.get("issues") or []
+            fixed = next((e.data for e in reversed(run.events) if e.type == "visual.fixed"), None)
+            outcome = ("" if not issues else " The Builder's fix " + (
+                "passed every check, and the browser check above was taken after it" if fixed and fixed.get("passed") else
+                "broke a check and was undone; treat these as open" if fixed else "was not made; treat these as open") + ".")
             lines.append("- the Designer compared the screenshots of the page and every tab with the ui_spec: "
-                         + ("they look as designed" if reviewed.get("verdict") == "looks_right" else
-                            f"{len(reviewed.get('issues', []))} issue(s) found, then fixed and checked"))
+                         + ("they look as designed" if reviewed.get("verdict") == "looks_right" or not issues else
+                            f"{len(issues)} issue(s): " + "; ".join(str(i.get("problem", ""))[:200] for i in issues[:4]) + "." + outcome))
         return "\n".join(lines)
 
     @staticmethod
@@ -1465,7 +1470,9 @@ class ModuleBuilder:
         return {"passed": passed, "command": shown, "output": _tail(reports.plain(output).strip()), "tests": tests, "duration_ms": int((time.monotonic() - started) * 1000)}
 
 
-VERBOSE_LINE = re.compile(r"^(test\w*) \(([\w.]+)\)(?:\n(?!test\w* \()([^\n]*?))? \.\.\. (ok|FAIL|ERROR|skipped|expected failure|unexpected success)", re.M)
+VERBOSE_LINE = re.compile(r"^(test\w*) \(([\w.]+)\)(?:\n(?!test\w* \()([^\n]*?))? \.\.\. ", re.M)
+# A test's result follows its " ... ", but whatever the module prints while the test runs comes in between.
+VERBOSE_STATUS = re.compile(r"(?:^|(?<=\.\.\. ))(?:(ok|FAIL|ERROR|expected failure|unexpected success)[ \t]*$|(skipped)\b)", re.M)
 
 
 def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:
@@ -1483,8 +1490,15 @@ def case_test_name(case_id: str) -> str:
 
 def test_results(output: str) -> list[dict]:
     """Every test of a `unittest -v` run: name, module.Class, first docstring line and result."""
-    return [{"name": m.group(1), "where": m.group(2).rsplit(".", 1)[0], **({"doc": m.group(3).strip()[:160]} if m.group(3) else {}),
-             "status": m.group(4)} for m in VERBOSE_LINE.finditer(reports.plain(output))][:400]
+    text, found = reports.plain(output), []
+    heads = list(VERBOSE_LINE.finditer(text))
+    for index, m in enumerate(heads):
+        end = heads[index + 1].start() if index + 1 < len(heads) else len(text)
+        status = VERBOSE_STATUS.search(text, m.end(), end)
+        if status:
+            found.append({"name": m.group(1), "where": m.group(2).rsplit(".", 1)[0],
+                          **({"doc": m.group(3).strip()[:160]} if m.group(3) else {}), "status": status.group(1) or status.group(2)})
+    return found[:400]
 
 
 UNEVEN_SOURCE = "ColumnDataSource's columns must be of the same length"

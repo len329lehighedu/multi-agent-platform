@@ -197,8 +197,42 @@ class HealingRules(unittest.TestCase):
                 "        self.assertIn('run', store)\n")
             result = ModuleBuilder._run_checks(Path(folder))
         self.assertFalse(result["passed"])
-        self.assertIn("[status shown in the app] Fit failed: 'fit'", result["output"])
+        self.assertIn("the app showed this error in a status text: Fit failed: 'fit'", result["output"])
         self.assertIn("KeyError: 'fit'", result["output"])
+        self.assertEqual([("test_fit", "FAIL")], [(t["name"], t["status"]) for t in result["tests"]])
+
+    def test_a_note_that_mentions_an_error_is_not_reported(self):
+        import tempfile
+        from pathlib import Path
+        from module_platform.build import ModuleBuilder
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "tests" / "test_x.py").write_text(
+                "import unittest\nfrom bokeh.models import Div\nclass T(unittest.TestCase):\n    def test_note(self):\n"
+                "        Div().text = 'A large Km error means the range misses saturation.'\n")
+            result = ModuleBuilder._run_checks(Path(folder))
+        self.assertTrue(result["passed"])
+        self.assertNotIn("platform check hook", result["output"])
+
+    def test_the_tester_reads_what_the_designer_found_and_how_the_fix_went(self):
+        from types import SimpleNamespace as E
+        from module_platform.build import ModuleBuilder
+        events = [E(type="visual.captured", data={"app_rendered": True}),
+                  E(type="visual.reviewed", data={"verdict": "issues", "issues": [{"problem": "Parity plot cut off at the right"}]}),
+                  E(type="visual.fixed", data={"passed": True})]
+        text = ModuleBuilder._browser_evidence(E(events=events))
+        self.assertIn("Parity plot cut off at the right", text)
+        self.assertIn("taken after it", text)
+        events[-1] = E(type="visual.fixed", data={"passed": False})
+        self.assertIn("treat these as open", ModuleBuilder._browser_evidence(E(events=events)))
+
+    def test_what_a_test_prints_does_not_hide_its_result(self):
+        from module_platform.build import test_results
+        output = ("test_a (tests.test_x.T.test_a) ... loading data\nok, 3 rows\nok\n"
+                  "test_b (tests.test_x.T.test_b) ... \n[platform check hook] the app showed this error\nFAIL\n"
+                  "test_c (tests.test_x.T.test_c) ... skipped 'no browser'\ntest_d (tests.test_x.T.test_d) ... ERROR\n")
+        self.assertEqual([("test_a", "ok"), ("test_b", "FAIL"), ("test_c", "skipped"), ("test_d", "ERROR")],
+                         [(t["name"], t["status"]) for t in test_results(output)])
 
     def test_a_busy_service_is_waited_for(self):
         waits = []
