@@ -21,4 +21,4 @@ owner: builder
 - A change request changes at least one file; if no code change is needed, say so and return the file that records the decision.
 - Statistical tests (best degree, recovery rate across seeds) need a margin: choose thresholds from measured behaviour on several seeds, never exactly at the edge.
 - Reading a Bokeh `FileInput.value` before a file is chosen raises `UnsetValueError` (a `ValueError`): catch it and treat it as no upload.
-- Tests find plot sources and widgets with `layout.select(ColumnDataSource)` (or `select(name=...)`); walking `.children` misses renderers and tab panels.
+- Tests find plot sources and widgets with `list(layout.select({"type": ColumnDataSource}))` (a class alone raises "no attribute 'items'"); walking `.children` misses renderers and tab panels.

@@ -43,6 +43,11 @@ with sync_playwright() as p:
     page.on("response", lambda r: result["console_errors"].append(f"HTTP {r.status} {r.url[:200]}")
             if r.status >= 400 and not r.url.endswith("favicon.ico") else None)
     page.on("pageerror", lambda e: result["console_errors"].append(str(e)[:300]))
+    # Times of Bokeh server messages: an action is finished when the server has answered and gone quiet. Listen before
+    # the page opens: Bokeh's websocket opens with it, and a listener added later never heard a reply, so every button
+    # waited the full FIRST_REPLY (45 s a tab; a live logistic-map capture took 190 s instead of about 20).
+    frames = []
+    page.on("websocket", lambda ws: ws.on("framereceived", lambda _f: frames.append(time.monotonic())))
     page.goto(url, wait_until="networkidle", timeout=45000)
     page.wait_for_timeout(2000)
     page.screenshot(path=str(out / "page.jpg"), type="jpeg", quality=70)
@@ -55,8 +60,6 @@ with sync_playwright() as p:
     except Exception:
         pass
     result["app_rendered"] = app.locator("[class*='bk-']").count() > 0
-    frames = []  # times of Bokeh server messages: an action is finished when the server has answered and gone quiet
-    page.on("websocket", lambda ws: ws.on("framereceived", lambda _f: frames.append(time.monotonic())))
 
     def settle():
         clicked = time.monotonic()

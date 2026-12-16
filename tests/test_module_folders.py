@@ -583,7 +583,7 @@ class VisualReviewTests(Helpers):
         from module_platform.build import NATIVE_TEXT, REVIEW_FORMAT
         self.assertIn('locale="en-US"', visual.CAPTURE)
         self.assertIn("file input", REVIEW_FORMAT)
-        self.assertTrue(NATIVE_TEXT.search("The file input shows Vietnamese button and placeholder text (Chọn tệp)"))
+        self.assertTrue(NATIVE_TEXT.search("The file input shows Vietnamese button and placeholder text"))
         self.assertTrue(NATIVE_TEXT.search("Train tab: upload control text is in the wrong language"))
         self.assertFalse(NATIVE_TEXT.search("The upload tab's plot has no axis labels"))
 
@@ -616,6 +616,23 @@ class VisualReviewTests(Helpers):
         after = {p.relative_to(module).as_posix(): p.read_bytes() for p in module.rglob("*") if p.is_file()}
         self.assertEqual(sorted(after), sorted(before))
         self.assertEqual([k for k in before if before[k] != after[k]], [])
+
+    def test_the_capture_hears_the_bokeh_server_from_the_start(self):
+        """Live (logistic map, 2026-12-16): the reply listener was added after the page had opened Bokeh's websocket, so
+        it heard nothing and every button waited the full 45 s: 190 s a capture instead of about 17 s."""
+        from module_platform import visual
+        self.assertLess(visual.CAPTURE.index('page.on("websocket"'), visual.CAPTURE.index("page.goto("))
+
+    def test_skills_find_bokeh_models_with_a_selector_that_works(self):
+        """`layout.select(ColumnDataSource)` raises "no attribute 'items'" on Bokeh 3.8; the rule said to use it."""
+        from bokeh.layouts import column
+        from bokeh.models import ColumnDataSource
+        from bokeh.plotting import figure
+        rule = (Path(__file__).resolve().parents[1] / "config/skills/code-conventions/SKILL.md").read_text()
+        self.assertNotIn("layout.select(ColumnDataSource)", rule)
+        plot = figure()
+        plot.line("x", "y", source=ColumnDataSource(dict(x=[1], y=[1])))
+        self.assertEqual(len(list(column(plot).select({"type": ColumnDataSource}))), 1)
 
     def test_a_fix_is_kept_when_the_app_still_draws(self):
         from module_platform.build import ModuleBuilder

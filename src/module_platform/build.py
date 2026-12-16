@@ -1148,7 +1148,7 @@ class ModuleBuilder:
         if errors:
             self._emit(run_id, "artifact.rejected", {"agent_id": "designer", "name": "visual_review", "attempt": 1, "errors": errors[:4]})
             return None
-        # The browser draws a file input's text in the machine's language: a live Designer asked twice to translate "Chọn tệp".
+        # The browser draws a file input's text in the machine's language: a live Designer asked twice to translate the Vietnamese file-picker text.
         issues = [i for i in artifact.get("issues", []) if not NATIVE_TEXT.search(f"{i.get('where', '')} {i.get('problem', '')}")]
         return {**artifact, "issues": issues} if artifact["verdict"] == "fix" and issues else {"issues": []}
 
@@ -1705,7 +1705,7 @@ def layout_problems(measured: dict) -> list[dict]:
 
 TRIED_NOTE = ("Earlier diagnoses in this build; their fixes were applied and these tests still fail, so the cause is "
               "elsewhere. Do not repeat them. Consider that the test itself may be wrong: how it finds plot sources or "
-              "widgets (walking `.children` misses renderers; `layout.select(ColumnDataSource)` finds them), what it calls, what it reads.\n")
+              "widgets (walking `.children` misses renderers; `list(layout.select({'type': ColumnDataSource}))` finds them; a class alone raises 'no attribute items'), what it calls, what it reads.\n")
 
 
 def new_hypothesis(diagnosis: dict, tried: list[dict]) -> bool:
