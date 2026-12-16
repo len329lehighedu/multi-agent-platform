@@ -298,7 +298,7 @@ The user's run was not retried: the module already has the feature from the re-r
 would duplicate it. Tests: `test_a_missing_designed_file_is_asked_for_alone_and_merged`,
 `test_a_second_platform_process_cannot_build_the_same_module`.
 
-## Self-healing round (2026-12-15, budget $10, spent about $4.5)
+## Self-healing round (2026-12-15 to 16, budget $10, spent about $5.5)
 
 Goal set by the developer: a failure an agent can get past must never reach the user as "try again". Every failure
 seen live below became an automatic recovery path, with a regression test (`tests/test_self_healing.py`). Runs used a
@@ -351,6 +351,11 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
   named after them passed ("tolerance not shown"). A passing test the case map names is now that case's evidence.
 - **Requests refused right after a run settled** (400 while the run released its claim); they wait up to 3 s now.
   This was also the test suite's intermittent failure.
+- **A visual fix that broke the browser** (MCMC: a colour column BokehJS could not read) passed every test and
+  shipped a blank app. A visual fix's snapshot now stays until the next capture; if the app no longer draws, loses a
+  tab or adds a BokehJS error, the fix is undone and the module is the one that drew.
+- **The browser's own text.** A file input's button and placeholder ("Chọn tệp") follow the machine's language, which
+  no module can change; the Designer is told so and such issues are dropped before they reach the Builder.
 - Names a repair would only rename (`setup-guide`, `bounds_I0 / F_in`, a `data/` folder entry) are fixed by code.
 
 ### Runs (all from one prompt, specialist questions answered with their recommended answer)
@@ -369,7 +374,27 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
 | Enzyme kinetics v2, k-means (fresh), SIR with rate fitting, gradient descent | built from one prompt after 4-8 self-fix rounds; SIR's Builder answer was rejected twice and the fresh retry built it | $0.12-0.18 each |
 | Kalman filter, continued with the fixes below | built: the FileInput error was fixed in the first round, then the test's own search for plot sources | $0.19 + $0.21 |
 | Kalman v2 (fresh), damped pendulum (no repair round), SIR + vaccination feature | built | $0.09-0.22 |
+| Bayesian linear regression | built after three automatic continues; the Designer spent two fix rounds on the browser's own file-picker text, shown in the machine's language (led to the rule below) | $0.21 |
+| MCMC (Metropolis) | built, but shipped blank: the first visual fix passed the tests and made BokehJS throw "invalid color array"; two more rounds could not fix it (led to the undo below) | $0.17 |
 | Kalman filter | failed after 8 self-fix rounds: every repair guessed, because the hook's report of `FileInput.value doesn't have a value set` sat among the passing tests that the output tail cuts (led to lifting hook reports next to the failure digest, and a Builder rule) | $0.16 |
+
+### Experiment: simple module then features, or everything from the start (Lotka-Volterra)
+
+Same topic, same three advanced features: bootstrap confidence intervals for the four rates, a phase-plane tab
+with nullclines and the equilibrium, a forecast with an uncertainty band from the bootstrap fits.
+
+| Path | Result | Cost | Time | Repair rounds |
+| --- | --- | --- | --- | --- |
+| A1: simple module (simulate, fit, compare) | built; 20 tests, 3 tabs | $0.13 | 17 min | 4 |
+| A2: the three features added to A1 | built; 46 tests, 5 tabs | $0.15 | 23 min | 2 |
+| B: everything in one prompt (before the timeout and criterion fixes) | failed: the bootstrap coverage test timed out every round, then a single-seed coverage test kept failing; 11 failing tests became 1 over three "keep going" continues | $0.29 so far | 43 min + | 41 |
+| B, continued after the fixes | the criterion question was asked at last (a 95 % interval covering all four rates on one seed); accepted ("recheck on several seeds"), then built; the visual round caught and fixed an off-center app | $0.34 for the whole run, 69 calls | | 33 in all |
+| B2: everything in one prompt, after the timeout fix and refit rule | built; 23 tests, 5 tabs; one layout issue left (four intervals on one axis, led to a plot-design rule) | $0.16 | 20 min | 2 |
+
+What it shows: the step-by-step path is the safer one for Haiku (each step small enough to repair), but once the
+platform says which line a timeout spends its time on and the recipe covers repeated refits, the one-prompt path
+builds as well and is cheaper. The failures of B were not the model's: the repairs could not see where the time went,
+and the criterion question never came because the test was named after a plan case, not the criterion.
 
 Still for the developer by design: approving the plan, a criterion question (a threshold the Builder thinks is
 unreachable), and manual checks such as reading the page text.
