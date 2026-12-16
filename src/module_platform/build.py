@@ -213,6 +213,12 @@ class ModuleBuilder:
     def _change_snapshot(run: RunRecord) -> Snapshot:
         return Snapshot(Path(run.workspace_path) / "snapshot")
 
+    @staticmethod
+    def _step_snapshot(run: RunRecord) -> Snapshot:
+        """A step inside a change (a visual fix, the test-gap round) is undone on its own, without touching the
+        change's snapshot: a feature that failed later must still go back whole, not to the state before that step."""
+        return Snapshot(Path(run.workspace_path) / "snapshot-step")
+
     def can_retry(self, run: RunRecord) -> bool:
         """A build that stopped while the Builder was writing (a provider error) can be run again from the approved plan."""
         types = [e.type for e in run.events]
@@ -571,6 +577,7 @@ class ModuleBuilder:
             run.transition(RunStage.REVIEW, "build verified")
         run.status = RunStatus.READY_FOR_REVIEW
         self._change_snapshot(run).clear()
+        self._step_snapshot(run).clear()
         if run.project_id:  # changes are shown against the first build (an uploaded module has its baseline already)
             baseline = Baseline(self.w.orchestrator.workspaces.project_dir(run.project_id) / "baseline")
             if not baseline.active:
@@ -646,7 +653,7 @@ class ModuleBuilder:
         run = self.store.get(run_id)
         self._emit(run_id, "qa.gaps", {"cases": gaps})
         self._handoff(run_id, "builder", f"Write tests for {len(gaps)} planned case(s) no test exercises yet.")
-        snapshot = self._change_snapshot(run)
+        snapshot = self._step_snapshot(run)
         snapshot.begin({"why": "test gaps"})
         existing = {f["path"] for f in self.list_files(run)}
         tests = {p for p in existing if p.startswith("tests/")}
@@ -670,18 +677,19 @@ class ModuleBuilder:
         if self.store.get(run_id).stage == RunStage.REPAIR:
             self._stage(run_id, RunStage.QA, "test gaps checked")
         if not result["passed"]:
-            self._restore(self.store.get(run_id), "the new tests could not be made to pass")
+            self._restore(self.store.get(run_id), "the new tests could not be made to pass", step=True)
             self._emit(run_id, "qa.gaps_closed", {"passed": False, "files": [f["path"] for f in fix["files"]]})
             return None
         snapshot.clear()
         self._emit(run_id, "qa.gaps_closed", {"passed": True, "files": [f["path"] for f in fix["files"]]})
         return result
 
-    def _restore(self, run: RunRecord, why: str) -> None:
-        """Undo this change: every file it wrote goes back to its earlier content, files it created are removed.
+    def _restore(self, run: RunRecord, why: str, step: bool = False) -> None:
+        """Undo this change (or, with `step`, only the step inside it): every file it wrote goes back to its earlier
+        content, files it created are removed.
 
         Files the change never touched (the developer's own work, data, git) are left exactly as they are."""
-        snapshot, module = self._change_snapshot(run), self.module_dir(run)
+        snapshot, module = (self._step_snapshot(run) if step else self._change_snapshot(run)), self.module_dir(run)
         attempt = Path(run.workspace_path) / "attempts" / str(sum(e.type == "module.restored" for e in run.events) + 1)
         kept = snapshot.keep_attempt(module, attempt)
         restored = snapshot.restore(module)
@@ -916,8 +924,10 @@ class ModuleBuilder:
         return errors or checks.check_file_set(artifact, design, existing)
 
     def _apply(self, run_id: str, module: Path, file_set: dict, label: str) -> None:
-        snapshot = self._change_snapshot(self.store.get(run_id))
-        snapshot.record(module, [item["path"] for item in file_set["files"]] + list(file_set.get("delete", [])) + ["flask_app.py", "command.txt", *design_kit.KIT_FILES])
+        touched = [item["path"] for item in file_set["files"]] + list(file_set.get("delete", [])) + ["flask_app.py", "command.txt", *design_kit.KIT_FILES]
+        run = self.store.get(run_id)
+        for snapshot in (self._change_snapshot(run), self._step_snapshot(run)):  # either is a no-op when not begun
+            snapshot.record(module, touched)
         for item in file_set["files"]:
             target = module / item["path"]
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1006,7 +1016,7 @@ class ModuleBuilder:
             except Exception as error:  # the review is an extra; a broken browser never fails a build
                 shots = {"error": str(error)}
             if shots.get("error"):
-                self._change_snapshot(self.store.get(run_id)).clear()  # nothing to judge the last fix by: it stands
+                self._step_snapshot(self.store.get(run_id)).clear()  # nothing to judge the last fix by: it stands
                 self._emit(run_id, "visual.skipped", {"reason": str(shots["error"])[:300]})
                 return checks_result, ""
             found = self._seen_by_code(module, shots)
@@ -1018,11 +1028,11 @@ class ModuleBuilder:
                 broke = self.broke_in_browser(pending["shots"], shots)
                 if broke:
                     # A live MCMC fix's colour column made BokehJS throw "invalid color array": the tests passed and the app was blank.
-                    self._restore(self.store.get(run_id), "visual fix broke the app in the browser: " + broke)
+                    self._restore(self.store.get(run_id), "visual fix broke the app in the browser: " + broke, step=True)
                     done = f" {len(pending['fixed'])} earlier fix(es) are kept." if pending["fixed"] else ""
                     return pending["checks"], (f"Visual review: a fix for the look made the app stop working in the browser ({broke}), "
                                                f"so it was undone and the module is as it was before that fix.{done}")
-                self._change_snapshot(self.store.get(run_id)).clear()
+                self._step_snapshot(self.store.get(run_id)).clear()
                 pending = None
             if round_number > VISUAL_ROUNDS:
                 if found:
@@ -1143,7 +1153,7 @@ class ModuleBuilder:
 
     def _visual_fix(self, run_id: str, module: Path, known: dict, issues: list[dict], shots: dict | None = None) -> dict | None:
         run = self.store.get(run_id)
-        snapshot = self._change_snapshot(run)
+        snapshot = self._step_snapshot(run)
         snapshot.begin({"why": "visual fix"})
         existing = {f["path"] for f in self.list_files(run)}
         named = {p for p in existing if any(p in f"{i['fix']} {i['where']} {i['problem']}" for i in issues)}
@@ -1169,7 +1179,7 @@ class ModuleBuilder:
         if self.store.get(run_id).stage == RunStage.REPAIR:
             self._stage(run_id, RunStage.QA, "visual fix checked")
         if not result["passed"]:
-            self._restore(self.store.get(run_id), "visual fix broke the checks")
+            self._restore(self.store.get(run_id), "visual fix broke the checks", step=True)
             self._emit(run_id, "visual.fixed", {"passed": False, "files": [f["path"] for f in fix["files"]]})
             return None
         # The snapshot stays until the next capture shows the app still draws (_visual_check clears or restores it).

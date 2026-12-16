@@ -587,6 +587,36 @@ class VisualReviewTests(Helpers):
         self.assertTrue(NATIVE_TEXT.search("Train tab: upload control text is in the wrong language"))
         self.assertFalse(NATIVE_TEXT.search("The upload tab's plot has no axis labels"))
 
+    def test_a_feature_still_goes_back_whole_after_a_visual_fix(self):
+        """A visual fix began its own snapshot in the feature's folder, wiping the feature's: a feature undone after
+        it would have kept every file the feature wrote before the fix."""
+        provider = Scripted()
+        provider.handlers["visual"] = lambda content: reply({"templates/fragment/storyline.html": "<div>fixed look</div>\n"})
+        client = self.make_client({"fake": provider})
+        builder = client.application.extensions["module_foundry"]["builder"]
+        builder.screenshots = None
+        project = client.post("/api/v1/projects", json={"name": "Whole"}).get_json()
+        self.assertEqual(self.finish(client, self.start(client, project["id"], "Build the module"))["status"], "ready_for_review")
+        module = Path(project["module_dir"])
+        before = {p.relative_to(module).as_posix(): p.read_bytes() for p in module.rglob("*") if p.is_file()}
+        squeezed = {"app_width": 1280, "root_width": 480, "plots": 3, "widest_plot": 160, "past_right_edge": 0}
+        wide = {**squeezed, "root_width": 1240, "widest_plot": 880}
+        looks = iter([{"shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": [], "layout": {"Simulate": squeezed}},
+                      {"shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": [], "layout": {"Simulate": wide}}])
+        builder.screenshots = lambda run, out_dir, titles: next(looks)
+
+        def crash(*args, **kwargs):
+            raise RuntimeError("the Tester's service went away")
+
+        builder._verify_healing = crash
+        run = self.finish(client, self.start(client, project["id"], "Add a bootstrap tab"))
+        self.assertEqual(run["kind"], "feature")
+        self.assertIn("visual.fixed", [e["type"] for e in run["events"]])
+        self.assertEqual(run["events"][-2]["data"].get("why"), "failed feature", run["events"][-3:])
+        after = {p.relative_to(module).as_posix(): p.read_bytes() for p in module.rglob("*") if p.is_file()}
+        self.assertEqual(sorted(after), sorted(before))
+        self.assertEqual([k for k in before if before[k] != after[k]], [])
+
     def test_a_fix_is_kept_when_the_app_still_draws(self):
         from module_platform.build import ModuleBuilder
         before = {"app_rendered": True, "console_errors": [], "missing_tabs": []}
