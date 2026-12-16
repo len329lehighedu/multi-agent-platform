@@ -6,9 +6,16 @@ handled (with its traceback), or one that names an error, to stderr, so the test
 Ordinary notes ("a large Km error means ...") are not printed.
 """
 
+import faulthandler
+import os
 import re
 import sys
 import traceback
+
+# Shortly before the platform's time limit, print where every thread is, so a suite that times out says which line
+# the time went to (an ODE refit inside a bootstrap loop), not only which test was running.
+if os.environ.get("FOUNDRY_STACK_AFTER", "").isdigit():
+    faulthandler.dump_traceback_later(int(os.environ["FOUNDRY_STACK_AFTER"]), file=sys.stderr)
 
 _ERROR = re.compile("&#9888;|⚠|[Tt]raceback|[Ee]xception|\\b\\w+Error\\b")
 _shown: set = set()

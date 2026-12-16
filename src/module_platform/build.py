@@ -1481,7 +1481,7 @@ class ModuleBuilder:
             return {"passed": False, "command": shown, "output": "tests/ directory is missing", "duration_ms": 0}
         # Plain output: colour codes (FORCE_COLOR in the server's environment) hide the FAIL lines the platform parses.
         env = {**{k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "CLICOLOR_FORCE")},
-               "PYTHONPATH": os.pathsep.join([str(CHECK_HOOKS), str(module)]), "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
+               "PYTHONPATH": os.pathsep.join([str(CHECK_HOOKS), str(module)]), "FOUNDRY_STACK_AFTER": str(CHECK_TIMEOUT - 15), "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
         try:
             done = subprocess.run(command, cwd=module, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
             output, passed = (done.stdout + done.stderr), done.returncode == 0
@@ -1549,9 +1549,25 @@ def _timeout_report(error: subprocess.TimeoutExpired) -> str:
     done = test_results(partial)
     started = re.findall(r"^(test\w*) \(([\w.]+)\)", partial, re.M)
     running = next((f"{name} ({where})" for name, where in reversed(started) if name not in {t["name"] for t in done}), None)
+    stack = slow_stack(partial)
     return (f"tests timed out after {CHECK_TIMEOUT}s" + (f" while running {running}" if running else "") + f"; {len(done)} test(s) had finished. "
             "Every test must finish in seconds: make the slow test and the code it calls fast (fewer iterations, a smaller grid or "
-            "sample, a cached result), without weakening what it asserts.\n\n" + partial[-2500:])
+            "sample, a cached result, a warm start), without weakening what it asserts."
+            + (f"\n\nWhere the time was going when it stopped (most recent call first):\n{stack}" if stack else "")
+            + "\n\n" + partial.split("Timeout (", 1)[0][-2500:])
+
+
+def slow_stack(output: str, limit: int = 10) -> str:
+    """The main thread's stack from the check hook's faulthandler dump: the module's own frames, plus the library call
+    it was inside (the first frame), so the Builder sees which line spent the time."""
+    dump = output.split("Timeout (", 1)
+    if len(dump) < 2:
+        return ""
+    thread = re.split(r"\n\s*\n|\nThread 0x", dump[1].split("most recent call first):", 1)[-1])[0]
+    frames = re.findall(r'File "([^"]+)", line (\d+) in (\w+)', thread)
+    kept = [f for index, f in enumerate(frames) if index == 0 or ("site-packages" not in f[0] and "/lib/python" not in f[0])]
+    return "\n".join(f"  {path.rsplit('/', 2)[-2] + '/' + path.rsplit('/', 1)[-1] if '/' in path else path}:{line} in {name}"
+                     for path, line, name in kept[:limit])
 
 
 def _counts(tests: list[dict]) -> dict:

@@ -253,6 +253,26 @@ class HealingRules(unittest.TestCase):
         self.assertIn("against the left edge", problems[0]["problem"])
         self.assertEqual([], layout_problems({"About": {"app_width": 1280, "plots": 0}}))
 
+    def test_a_timed_out_suite_says_which_line_the_time_went_to(self):
+        """Live (Lotka-Volterra with bootstrap, 2026-12-15): the coverage test timed out five rounds in a row; the
+        repairs knew the test's name but not that every bootstrap refit ran a multi-start ODE fit."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from module_platform import build
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "engine.py").write_text("import time\ndef refit_once():\n    while True:\n        time.sleep(0.05)\n"
+                                                   "def bootstrap():\n    return [refit_once() for _ in range(3)]\n")
+            (Path(folder) / "tests" / "test_x.py").write_text(
+                "import unittest\nimport engine\nclass T(unittest.TestCase):\n    def test_coverage(self):\n        engine.bootstrap()\n")
+            with mock.patch.object(build, "CHECK_TIMEOUT", 18):
+                result = build.ModuleBuilder._run_checks(Path(folder))
+        self.assertFalse(result["passed"])
+        self.assertIn("while running test_coverage", result["output"])
+        self.assertIn("Where the time was going", result["output"])
+        self.assertRegex(result["output"], r"engine.py:4 in refit_once\n.*engine.py:6 in bootstrap")
+
     def test_what_a_test_prints_does_not_hide_its_result(self):
         from module_platform.build import test_results
         output = ("test_a (tests.test_x.T.test_a) ... loading data\nok, 3 rows\nok\n"
