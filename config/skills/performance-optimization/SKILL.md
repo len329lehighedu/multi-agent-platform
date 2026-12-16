@@ -16,3 +16,5 @@ Decide the strategy in the design; measure later. Never claim a speed you have n
 - Benchmark compute separately from rendering, on representative data.
 
 Record the chosen strategy and its limits in `performance`.
+
+**Fitting an ODE or simulator to data.** `scipy.optimize.least_squares` on log parameters, `solve_ivp` with rtol 1e-8 and atol 1e-10, `diff_step` about 1e-4 (a finite-difference step below the solver error gives noise, not a gradient), and two or three starts.

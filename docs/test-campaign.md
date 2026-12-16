@@ -297,3 +297,54 @@ file not written: tests/test_ensemble_timing.py".
 The user's run was not retried: the module already has the feature from the re-run, and a second implementation on top
 would duplicate it. Tests: `test_a_missing_designed_file_is_asked_for_alone_and_merged`,
 `test_a_second_platform_process_cannot_build_the_same_module`.
+
+## Self-healing round (2026-12-15, budget $10, spent about $2.6)
+
+Goal set by the developer: a failure an agent can get past must never reach the user as "try again". Every failure
+seen live below became an automatic recovery path, with a regression test (`tests/test_self_healing.py`). Runs used a
+scratch copy of `var/` on a second server (port 8091), never the live data.
+
+### What the agents now do on their own
+
+| Failure | Before | Now |
+| --- | --- | --- |
+| Artifact rejected after its repair, reply not JSON, busy model service | run failed, user pressed Retry | the step runs once more in a fresh conversation told what was rejected; a busy service is waited for (8 s, 30 s); SDK retries raised to 4 |
+| Builder answer cut off at the output limit (GP: 32k tokens, 28 of 29 files complete) | everything discarded | complete files are kept and only the remaining designed files are asked for |
+| Model JSON with `\d` from a regex or raw newlines | rejected | read leniently; unreadable replies are kept in `debug/` |
+| Tests still failing after two repair rounds | build failed | the Builder diagnoses and repairs again (two more rounds, up to four while each round ends in a new failure) |
+| Several failing tests | the tail showed only the last traceback, one fix per round | a digest of every failure (error and module line) comes first |
+| Test suite timed out | "timed out after 180s" | names the test that was running and how many finished |
+| A repair answer that never validates | build failed | that round is skipped, the next starts fresh |
+| A visual fix that breaks a test (GP shipped blank: "expected a 2D array") | fix undone, blank app shipped | the fix gets repair rounds and the browser is checked again, up to two fixes |
+| QA report that will not validate | passing build lost | build completes without it (`qa.skipped`) |
+| Planned cases without a test (15-16 of 29) | reported "not run" | the Builder now receives the test plan and names a test per case; after QA it writes the missing tests, which are checked and verified again |
+| Browser and screenshot cases | "blocked" | the platform's own browser check and the Designer's review are evidence |
+| Plan that cannot work (PCA: a minimum of an error that never rises) | repairs blamed the test | diagnosis can say `design`; the Builder may change what the test measures, keeping the criterion's numbers and seeds; the card offers to plan again |
+
+### Bugs found only by running live
+
+- **Coloured test output.** With `FORCE_COLOR` in the server's environment Python 3.14 colours unittest output, so the
+  `FAIL:` lines were never parsed: the criterion question could never be asked. Checks now run with colours off.
+- **Seed shopping.** Given "continue", the SEIR Builder changed the AC1 test's seed from 42 to 0 to get under 15 %; the
+  GP Builder dropped a single-seed coverage check. A repair that removes a failing criterion test, changes its seed, or
+  a number its criterion states is refused; the Builder may ask the criterion question instead. A more accurate
+  reference (digital twin, RK4 step 0.01 to 0.001) is still an ordinary repair.
+- **Verdicts.** All nine first builds ended `blocked`: tests ran without `-v`, so the Tester saw only dots. Tests now
+  run verbose and the Tester gets every test by name with a case-to-test map.
+- **Uneven plot columns** (`ColumnDataSource` columns of different lengths) only warned; they now fail the checks.
+- Names a repair would only rename (`setup-guide`, `bounds_I0 / F_in`, a `data/` folder entry) are fixed by code.
+
+### Runs (all from one prompt, specialist questions answered with their recommended answer)
+
+| Module | Result | Cost |
+| --- | --- | --- |
+| Digital twin, Bayesian optimization, PINN heat, PCA spectra, decision trees, k-means | built first time | $0.09-0.17 each |
+| SEIR | built after self-fixes, but by seed shopping (led to the guard above) | $0.16 |
+| Gaussian process | output limit, then built; blank in the browser (led to the visual loop) | $0.21 |
+| Gaussian process v2, logistic regression, Fourier, polynomial overfitting, Monte Carlo, vague "something cool about neural networks" | built and draw in the browser; 24-27 of 28-29 planned cases passed in the later runs | $0.08-0.12 each |
+| SINDy + smoothing feature, PCA noise feature (second try), ZECC (uploaded zip) feature, k-means change | built | $0.09-0.23 |
+| PCA noise feature (first try) | failed: wrong plan (led to the `design` path and a Researcher rule) | $0.09 |
+| Lotka-Volterra | not yet: crashes fixed (11 to 4 failing tests) but the ODE fit does not recover the rates to 1 %; finite-difference step below the solver error. Builder rule added; no model upgrade, as decided | $0.23 |
+
+Still for the developer by design: approving the plan, a criterion question (a threshold the Builder thinks is
+unreachable), and manual checks such as reading the page text.

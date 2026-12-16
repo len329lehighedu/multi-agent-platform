@@ -12,7 +12,7 @@ Each case result is `passed`, `failed`, `blocked` or `not_run`. `passed` require
 **Verdict.**
 - `ready_for_review` only if every mandatory criterion has a passed case.
 - `needs_repair` if any mandatory case failed and repair budget remains.
-- `blocked` if a mandatory case cannot run.
+- `blocked` if a mandatory case cannot run. A `manual` criterion (a person reads the pages) never blocks: give its steps; the developer does them in review.
 
 The platform's own browser check, when it is given, is evidence for browser cases (cite what it saw), and the Designer's screenshot review for a layout or description check. A mandatory criterion that is unverified blocks readiness; do not downgrade it. After a repair, re-run the failing cases and close defects only on new evidence.
 
