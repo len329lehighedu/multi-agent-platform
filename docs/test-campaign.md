@@ -298,7 +298,7 @@ The user's run was not retried: the module already has the feature from the re-r
 would duplicate it. Tests: `test_a_missing_designed_file_is_asked_for_alone_and_merged`,
 `test_a_second_platform_process_cannot_build_the_same_module`.
 
-## Self-healing round (2026-12-15, budget $10, spent about $3.6)
+## Self-healing round (2026-12-15, budget $10, spent about $4.5)
 
 Goal set by the developer: a failure an agent can get past must never reach the user as "try again". Every failure
 seen live below became an automatic recovery path, with a regression test (`tests/test_self_healing.py`). Runs used a
@@ -339,6 +339,18 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
   those tests vanished from the parsed list and QA reported them as having no test (Enzyme kinetics v2: all UI
   cases). Results are now found after whatever a test prints. The browser evidence also names the Designer's issues
   and whether the fix held (the k-means Tester had marked "fixed, but not described" as a defect).
+- **Self-fixing forgot what it tried.** Kalman: two self-fixes chased the code; the third diagnosis found the test
+  walked `.children` and never reached the plot sources, but the loop had stopped. Each diagnosis now sees the
+  earlier ones, and a new cause for an unchanged failure earns one more round (at most four).
+- **A stray `}`.** Three Researcher briefs in a row (Sonnet) ended with one closing brace too many and were rejected
+  as not JSON; the reader now takes the first complete object (7 of the 10 saved unreadable replies parse).
+- **Squeezed apps shipped.** Pendulum: the root `Tabs` did not stretch, so the app was 480 of 1280 px and every plot
+  80-160 px wide; the Designer reported it, the Builder "fixed" it and nobody looked again. The theme now stretches
+  `Tabs`, the browser check measures plot widths per tab, and the Designer reviews again after each fix.
+- **QA verdicts.** Nearly every completed build was `needs_repair`: the Tester marked cases `not_run` although a test
+  named after them passed ("tolerance not shown"). A passing test the case map names is now that case's evidence.
+- **Requests refused right after a run settled** (400 while the run released its claim); they wait up to 3 s now.
+  This was also the test suite's intermittent failure.
 - Names a repair would only rename (`setup-guide`, `bounds_I0 / F_in`, a `data/` folder entry) are fixed by code.
 
 ### Runs (all from one prompt, specialist questions answered with their recommended answer)
@@ -355,6 +367,8 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
 | Lotka-Volterra v3 (plan written with the recipe) | built first time, no repair round | $0.13 |
 | Enzyme kinetics | failed: the UI tests saw only "unexpectedly None" because the Fit handler caught its exception and showed it in a status Div (led to the check hook below) | $0.15 |
 | Enzyme kinetics v2, k-means (fresh), SIR with rate fitting, gradient descent | built from one prompt after 4-8 self-fix rounds; SIR's Builder answer was rejected twice and the fresh retry built it | $0.12-0.18 each |
+| Kalman filter, continued with the fixes below | built: the FileInput error was fixed in the first round, then the test's own search for plot sources | $0.19 + $0.21 |
+| Kalman v2 (fresh), damped pendulum (no repair round), SIR + vaccination feature | built | $0.09-0.22 |
 | Kalman filter | failed after 8 self-fix rounds: every repair guessed, because the hook's report of `FileInput.value doesn't have a value set` sat among the passing tests that the output tail cuts (led to lifting hook reports next to the failure digest, and a Builder rule) | $0.16 |
 
 Still for the developer by design: approving the plan, a criterion question (a threshold the Builder thinks is

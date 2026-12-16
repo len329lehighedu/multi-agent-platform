@@ -97,7 +97,9 @@ body { margin: 0; background: #fff; color: var(--sv-text); font-family: "Inter",
 .sv-nav-link:focus-visible { outline: 2px solid var(--sv-accent); outline-offset: -2px; }
 .sv-sections { background: var(--sv-band); padding: 40px 20px; }
 #page-content { min-height: 120px; }
-.sv-app { padding: 40px 20px; overflow-x: auto; min-height: 600px; }
+.sv-app { padding: 40px 24px; overflow-x: auto; min-height: 600px; }
+/* The app spans the page and sits in the middle: never pushed against one edge. */
+.sv-app > *:not(script) { width: 100%; max-width: 1440px; margin-left: auto; margin-right: auto; box-sizing: border-box; }
 
 /* Section content: a centred column, wider rows for grids */
 .sv-page { max-width: 1080px; margin: 0 auto; }

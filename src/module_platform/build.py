@@ -82,7 +82,9 @@ REVIEW_FORMAT = """
 Visual review: you see screenshots of the module just built, as a learner sees it, and the ui_spec it implements. Report only
 problems a learner would notice: the app or a plot missing or empty, text overlapping or cut off, axes without labels or units,
 a plot that does not answer its question, two series you cannot tell apart (same colour and line style), a broken layout,
-equations shown as raw $...$ or plain text, raw long floats in tables. Each tab was captured after pressing its buttons with the
+equations shown as raw $...$ or plain text, raw long floats in tables, an app that is not centered or leaves the page width
+unused (plots pushed to one side), a time-series plot too narrow to follow the trajectory or whose x-axis stops before the data
+ends. Each tab was captured after pressing its buttons with the
 default settings (the caption says which): a plot that is still empty, or shows only a flat line, means a default or a callback is
 wrong, and that is an issue (name the default to change). A tab whose caption names no button pressed may be empty by design.
 Use verdict "fix" only for such problems, at most 6 issues, most important first; each `fix` names the file to change.
@@ -1598,6 +1600,7 @@ def _tail(output: str) -> str:
 
 
 SQUEEZED = 0.3  # the widest plot of a tab under this share of the app's width: the layout does not stretch
+OFF_CENTER = 0.2  # left and right space differing by more than this share of the width: content pushed to one side
 
 
 def layout_problems(measured: dict) -> list[dict]:
@@ -1615,6 +1618,12 @@ def layout_problems(measured: dict) -> list[dict]:
                           "fix": "Give every container from the root down to the figures sizing_mode=\"stretch_width\": "
                                  "Tabs(..., sizing_mode=\"stretch_width\"), the tab's row and its plot column, and each figure; "
                                  "only the controls column keeps width=CONTROL_WIDTH."})
+        left, right = m.get("left_gap"), m.get("right_gap")
+        if app and left is not None and right is not None and abs(left - right) > OFF_CENTER * app:
+            side = "left" if left < right else "right"
+            found.append({"where": where, "problem": f"The content sits against the {side} edge: {left}px of space on the left, {right}px on the right.",
+                          "fix": "Center it and use the page width: the root Tabs, the tab's row and its plot column get "
+                                 "sizing_mode=\"stretch_width\" so the plots fill the space beside the controls column."})
         if m.get("past_right_edge"):
             found.append({"where": where, "problem": f"{m['past_right_edge']} plot(s) run past the right edge of the app.",
                           "fix": "Fixed widths add up to more than the page: give plots sizing_mode=\"stretch_width\" instead of width=..., "

@@ -244,6 +244,15 @@ class HealingRules(unittest.TestCase):
         self.assertEqual({"artifact": {"covers": ["AC1"]}}, loads_lenient('{"artifact": {"covers": ["AC1"]}}}'))
         self.assertEqual({"a": 1}, loads_lenient('Here it is: {"a": 1}\nThanks!}'))
 
+    def test_layout_pushed_to_one_side_or_squeezed_is_reported_by_code(self):
+        from module_platform.build import layout_problems
+        pushed = {"app_width": 1280, "plots": 2, "widest_plot": 600, "past_right_edge": 0, "left_gap": 20, "right_gap": 640}
+        centered = {"app_width": 1280, "plots": 2, "widest_plot": 880, "past_right_edge": 0, "left_gap": 24, "right_gap": 30}
+        problems = layout_problems({"Simulate": pushed, "Fit": centered})
+        self.assertEqual(["tab Simulate"], [p["where"] for p in problems])
+        self.assertIn("against the left edge", problems[0]["problem"])
+        self.assertEqual([], layout_problems({"About": {"app_width": 1280, "plots": 0}}))
+
     def test_what_a_test_prints_does_not_hide_its_result(self):
         from module_platform.build import test_results
         output = ("test_a (tests.test_x.T.test_a) ... loading data\nok, 3 rows\nok\n"
