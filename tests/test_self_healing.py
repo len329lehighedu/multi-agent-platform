@@ -238,6 +238,12 @@ class HealingRules(unittest.TestCase):
         self.assertIn("train_tab.py\", line 69", text)
         self.assertIn("AssertionError: 0 != 1", text)
 
+    def test_a_stray_closing_brace_after_the_reply_is_ignored(self):
+        """Live (Researcher on Sonnet, 2026-12-15): three research briefs in a row ended with one '}' too many."""
+        from module_platform.providers.base import loads_lenient
+        self.assertEqual({"artifact": {"covers": ["AC1"]}}, loads_lenient('{"artifact": {"covers": ["AC1"]}}}'))
+        self.assertEqual({"a": 1}, loads_lenient('Here it is: {"a": 1}\nThanks!}'))
+
     def test_what_a_test_prints_does_not_hide_its_result(self):
         from module_platform.build import test_results
         output = ("test_a (tests.test_x.T.test_a) ... loading data\nok, 3 rows\nok\n"

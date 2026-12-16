@@ -59,7 +59,8 @@ def _fix_escapes(text: str) -> str:
 def loads_lenient(text: str):
     """json.loads for model output: raw control characters inside strings are allowed, and a backslash that starts no
     valid JSON escape (`\\d` in a regex written into a file's content) is read as a literal backslash.
-    Tries the whole text, then its outermost {...}. Returns None when nothing parses."""
+    Tries the whole text, then its outermost {...}, then the first complete object with whatever follows it ignored
+    (a stray closing brace after the object was the commonest unreadable reply). Returns None when nothing parses."""
     text = (text or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     candidates = [text]
     if "{" in text:
@@ -68,6 +69,13 @@ def loads_lenient(text: str):
         for attempt in (candidate, _fix_escapes(candidate)):
             try:
                 return json.loads(attempt, strict=False)
+            except (json.JSONDecodeError, ValueError):
+                continue
+    if "{" in text:
+        decoder = json.JSONDecoder(strict=False)
+        for attempt in (text, _fix_escapes(text)):
+            try:
+                return decoder.raw_decode(attempt, attempt.find("{"))[0]
             except (json.JSONDecodeError, ValueError):
                 continue
     return None
