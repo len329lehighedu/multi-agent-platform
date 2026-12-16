@@ -995,12 +995,14 @@ class ModuleBuilder:
         ui = known.get("ui_spec") or {}
         fixed: list[str] = []
         designer_issues: list[dict] = []
+        pending: dict | None = None
         for round_number in range(1, VISUAL_ROUNDS + 2):
             try:
                 shots = self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [t["title"] for t in ui.get("tabs", [])])
             except Exception as error:  # the review is an extra; a broken browser never fails a build
                 shots = {"error": str(error)}
             if shots.get("error"):
+                self._change_snapshot(self.store.get(run_id)).clear()  # nothing to judge the last fix by: it stands
                 self._emit(run_id, "visual.skipped", {"reason": str(shots["error"])[:300]})
                 return checks_result, ""
             found = self._seen_by_code(module, shots)
@@ -1008,6 +1010,16 @@ class ModuleBuilder:
                                                    "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5],
                                                    "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", []),
                                                    **({"layout": shots["layout"]} if shots.get("layout") else {})})
+            if pending:  # the last fix passed the checks; it stays only if the app still draws as well as before it
+                broke = self.broke_in_browser(pending["shots"], shots)
+                if broke:
+                    # A live MCMC fix's colour column made BokehJS throw "invalid color array": the tests passed and the app was blank.
+                    self._restore(self.store.get(run_id), "visual fix broke the app in the browser: " + broke)
+                    done = f" {len(pending['fixed'])} earlier fix(es) are kept." if pending["fixed"] else ""
+                    return pending["checks"], (f"Visual review: a fix for the look made the app stop working in the browser ({broke}), "
+                                               f"so it was undone and the module is as it was before that fix.{done}")
+                self._change_snapshot(self.store.get(run_id)).clear()
+                pending = None
             if round_number > VISUAL_ROUNDS:
                 if found:
                     return checks_result, (f"Visual review: after {len(fixed)} fix(es) the app still has problems in the browser: "
@@ -1027,14 +1039,31 @@ class ModuleBuilder:
             self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if issues else "looks_right", "issues": issues})
             if not issues:
                 break
+            before = {"shots": shots, "checks": checks_result, "fixed": list(fixed)}
             result = self._visual_fix(run_id, module, known, issues, shots)
             if not result:
                 return checks_result, "Visual review: issues found but the fix did not pass the checks, so it was undone: " + "; ".join(i["problem"] for i in issues[:3])
+            pending = before
             checks_result = result
             fixed += [i["problem"] for i in issues]
         if not fixed:
             return checks_result, "Visual review: the page and every tab look as designed."
         return checks_result, f"Visual review: {len(fixed)} issue(s) found and fixed (" + "; ".join(fixed[:3]) + ")."
+
+    @staticmethod
+    def broke_in_browser(before: dict, after: dict) -> str | None:
+        """What a fix broke in the browser, comparing the captures before and after it, or None."""
+        if not before.get("app_rendered"):
+            return None
+        errors = [e for e in after.get("console_errors", []) if e not in before.get("console_errors", [])]
+        if not after.get("app_rendered"):
+            return "the app no longer draws" + (f"; BokehJS reported: {str(errors[0])[:200]}" if errors else "")
+        lost = [t for t in after.get("missing_tabs", []) if t not in before.get("missing_tabs", [])]
+        if lost:
+            return "tabs disappeared: " + ", ".join(lost)
+        if errors:
+            return f"BokehJS reported: {str(errors[0])[:200]}"
+        return None
 
     @staticmethod
     def _seen_by_code(module: Path, shots: dict) -> list[dict]:
@@ -1137,7 +1166,7 @@ class ModuleBuilder:
             self._restore(self.store.get(run_id), "visual fix broke the checks")
             self._emit(run_id, "visual.fixed", {"passed": False, "files": [f["path"] for f in fix["files"]]})
             return None
-        snapshot.clear()
+        # The snapshot stays until the next capture shows the app still draws (_visual_check clears or restores it).
         self._emit(run_id, "visual.fixed", {"passed": True, "files": [f["path"] for f in fix["files"]]})
         return result
 

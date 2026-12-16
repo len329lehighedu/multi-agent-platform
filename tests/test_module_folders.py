@@ -554,6 +554,36 @@ class VisualReviewTests(Helpers):
         summary = next(m["content"] for m in reversed(run["messages"]) if "Visual review" in m["content"])
         self.assertIn("1 issue(s) found and fixed", summary)
 
+    def test_a_fix_that_stops_the_app_drawing_is_undone(self):
+        """Live (MCMC, 2026-12-15): a visual fix passed the tests but its colour column made BokehJS throw
+        "invalid color array"; two more rounds could not fix it and the module shipped blank."""
+        provider = Scripted()
+        provider.handlers["visual"] = lambda content: reply({"templates/fragment/storyline.html": "<div>broken look</div>\n"})
+        client = self.make_client({"fake": provider})
+        builder = client.application.extensions["module_foundry"]["builder"]
+        squeezed = {"app_width": 1280, "root_width": 480, "plots": 3, "widest_plot": 160, "past_right_edge": 0}
+        looks = iter([{"shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": [], "layout": {"Simulate": squeezed}},
+                      {"shots": [], "console_errors": ["Error rendering Bokeh items: Error: invalid color array"],
+                       "app_rendered": False, "missing_tabs": []}])
+        builder.screenshots = lambda run, out_dir, titles: next(looks)
+        project = client.post("/api/v1/projects", json={"name": "Undone"}).get_json()
+        story = Path(project["module_dir"]) / "templates/fragment/storyline.html"
+        run = self.finish(client, self.start(client, project["id"], "Build the module"))
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-4:])
+        self.assertEqual(len([e for e in run["events"] if e["type"] == "visual.captured"]), 2)
+        restored = [e["data"]["why"] for e in run["events"] if e["type"] == "module.restored"]
+        self.assertTrue(any("browser" in why and "invalid color array" in why for why in restored), restored)
+        self.assertNotEqual(story.read_text(), "<div>broken look</div>\n")
+        summary = next(m["content"] for m in reversed(run["messages"]) if "Visual review" in m["content"])
+        self.assertIn("so it was undone", summary)
+
+    def test_a_fix_is_kept_when_the_app_still_draws(self):
+        from module_platform.build import ModuleBuilder
+        before = {"app_rendered": True, "console_errors": [], "missing_tabs": []}
+        self.assertIsNone(ModuleBuilder.broke_in_browser(before, dict(before)))
+        self.assertIsNone(ModuleBuilder.broke_in_browser({**before, "app_rendered": False}, {**before, "app_rendered": False}))
+        self.assertIn("tabs disappeared: Predict", ModuleBuilder.broke_in_browser(before, {**before, "missing_tabs": ["Predict"]}))
+
     def test_missing_app_is_found_by_code_and_a_failing_fix_is_undone(self):
         provider = Scripted()
         provider.handlers["visual"] = lambda content: reply({"engine/sindy_model.py": BROKEN})
