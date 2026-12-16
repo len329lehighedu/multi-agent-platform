@@ -65,7 +65,7 @@ out (a minimum of a quantity that never rises by construction, equality of two t
 the intended effect; "request" when what was asked cannot be done with this data or method (say what can). Never propose weakening
 a scientific check.
 """
-CONTINUE_LIMIT = 2  # times a developer can let the Builder continue from a failed attempt in one run
+CONTINUE_LIMIT = 4  # times a developer can let the Builder continue from a failed attempt in one run
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
 GAP_LIMIT = 15  # planned test cases the Builder is asked to cover after QA, at most
 VISUAL_ROUNDS = 2  # fixes of what the browser shows before the build reports what is still wrong

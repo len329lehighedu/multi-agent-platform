@@ -48,11 +48,11 @@ class Helpers(unittest.TestCase):
         return app.test_client()
 
     def wait_settled(self, client, run_id):
-        for _ in range(300):
+        for _ in range(1500):  # up to 30 s: a build may self-fix for six rounds, slower when the machine is busy
             run = client.get(f"/api/v1/runs/{run_id}").get_json()
             if run["status"] != "active":
                 return run
-            time.sleep(0.01)
+            time.sleep(0.02)
         self.fail("run did not settle")
 
     def start(self, client, goal="Discover equations from pendulum data"):
