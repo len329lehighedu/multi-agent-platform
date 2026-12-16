@@ -184,6 +184,22 @@ class HealingRules(unittest.TestCase):
         self.assertEqual(failure_digest(output), "2 failing test(s):\n- ERROR test_a (test_m.T): KeyError: 'fit' [at a.py:3 in f]\n"
                                                  "- FAIL test_b (test_m.T): AssertionError: 1 != 2 [at a.py:9 in f]")
 
+    def test_an_error_a_handler_hides_in_its_status_reaches_the_test_output(self):
+        import tempfile
+        from pathlib import Path
+        from module_platform.build import ModuleBuilder
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "tests" / "test_x.py").write_text(
+                "import unittest\nfrom bokeh.models import Div\nclass T(unittest.TestCase):\n    def test_fit(self):\n"
+                "        status, store = Div(), {}\n        try:\n            {}['fit']\n        except Exception as exc:\n"
+                "            status.text = \"<span style='color:red'>Fit failed: %s</span>\" % exc\n"
+                "        self.assertIn('run', store)\n")
+            result = ModuleBuilder._run_checks(Path(folder))
+        self.assertFalse(result["passed"])
+        self.assertIn("[status shown in the app] Fit failed: 'fit'", result["output"])
+        self.assertIn("KeyError: 'fit'", result["output"])
+
     def test_a_busy_service_is_waited_for(self):
         waits = []
         healing.pause(ProviderError("Claude request failed: overloaded"), 0, sleep=waits.append)

@@ -1440,7 +1440,7 @@ class ModuleBuilder:
             return {"passed": False, "command": shown, "output": "tests/ directory is missing", "duration_ms": 0}
         # Plain output: colour codes (FORCE_COLOR in the server's environment) hide the FAIL lines the platform parses.
         env = {**{k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "CLICOLOR_FORCE")},
-               "PYTHONPATH": str(module), "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
+               "PYTHONPATH": os.pathsep.join([str(CHECK_HOOKS), str(module)]), "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
         try:
             done = subprocess.run(command, cwd=module, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
             output, passed = (done.stdout + done.stderr), done.returncode == 0
@@ -1488,6 +1488,7 @@ def test_results(output: str) -> list[dict]:
 
 
 UNEVEN_SOURCE = "ColumnDataSource's columns must be of the same length"
+CHECK_HOOKS = Path(__file__).parent / "check_hooks"  # sitecustomize: errors a handler shows in a status Div reach the test output
 
 
 def _timeout_report(error: subprocess.TimeoutExpired) -> str:
