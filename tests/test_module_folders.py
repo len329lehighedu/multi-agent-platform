@@ -399,7 +399,12 @@ class ExternalFolderTests(Helpers):
         lock.write_text(json.dumps({"pid": 999999, "run_id": "gone"}), encoding="utf-8")  # a process that no longer runs
         self.assertEqual(client.post(f"/api/v1/runs/{run_id}/approve").status_code, 202)
         self.assertEqual(self.wait_settled(client, run_id)["status"], "ready_for_review")
-        self.assertFalse(lock.exists())  # released after the build
+        import time
+        for _ in range(200):  # released just after the run's last event
+            if not lock.exists():
+                break
+            time.sleep(0.01)
+        self.assertFalse(lock.exists())
 
     def test_git_is_read_only_and_uncommitted_work_is_reported(self):
         client = self.make_client({"replay": Tweaked()})

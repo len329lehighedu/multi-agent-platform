@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Condition, Thread
 from uuid import uuid4
 
 from . import artifacts as checks
@@ -108,7 +108,7 @@ class ModuleBuilder:
     def __init__(self, workflow: PlanningWorkflow):
         self.w = workflow
         self.store = workflow.orchestrator.store
-        self._guard = Lock()
+        self._guard = Condition()  # also signalled when a project is released
         self._writing: set[str] = set()
         # (run, out_dir, tab_titles) -> visual.capture result; set by the API when a browser is available.
         self.screenshots = None
@@ -333,10 +333,14 @@ class ModuleBuilder:
         run.status = RunStatus.READY_FOR_REVIEW
         self.store.save(run)
 
-    def _diagnose(self, run_id: str, module: Path, known: dict, result: dict, label: str) -> dict | None:
-        """Before a failed attempt is given up: why it fails, in plain words, and what would fix it.
+    def _diagnose(self, run_id: str, module: Path, known: dict, result: dict, label: str, tried: list | None = None) -> dict | None:
+        """Before a failed attempt is given up: why it fails, in plain words, and what would fix it. `tried`: earlier
+        diagnoses whose fixes were applied without making the tests pass, so this one looks elsewhere.
 
-        Stored as `build.diagnosed`; the failure card shows it and offers to continue with that fix. Never fatal."""
+        Stored as `build.diagnosed`; the failure card shows it and offers to continue with that fix. Never fatal.
+        A result already diagnosed by the self-fix loop (`diagnosed`) is not diagnosed again."""
+        if result.get("diagnosed"):
+            return None
         run = self.store.get(run_id)
         agent = self.w.orchestrator.agents.get("builder")
         composed = self.w.skills.compose(agent, tuple(known.get("task_spec", {}).get("tags", ())))
@@ -346,6 +350,7 @@ class ModuleBuilder:
             f"What was being built: {run.goal[:600]}",
             f"Real test output (tail):\n{str(result.get('output', ''))[-6000:]}",
             "Code (the failing tests, what they exercise, and what this change wrote):\n" + self._repair_files(module, existing, str(result.get("output", "")), written),
+            *([TRIED_NOTE + "\n".join(f"{n}. [{d['at_fault']}] {d['cause'][:300]}" for n, d in enumerate(tried, 1))] if tried else []),
             "Reply with the JSON object described in your instructions.",
         ])
         self._emit(run_id, "agent.started", {"agent_id": "builder", "step": "diagnosis", "skills": list(composed.skills),
@@ -435,7 +440,9 @@ class ModuleBuilder:
         if not run.project_id:
             return
         with self._guard:
-            if run.project_id in self._writing:
+            # A run that has just finished releases the module a moment after its last event: a request sent the
+            # instant the run settles waits for that instead of being refused.
+            if not self._guard.wait_for(lambda: run.project_id not in self._writing, timeout=RELEASE_WAIT):
                 raise ValueError("another run in this project is working on the module; wait for it to finish")
             lock = self._lock_file(run.project_id)
             holder = _read_lock(lock)
@@ -448,6 +455,7 @@ class ModuleBuilder:
     def _release_project(self, project_id: str | None) -> None:
         with self._guard:
             self._writing.discard(project_id)
+            self._guard.notify_all()
             if project_id:
                 lock = self._lock_file(project_id)
                 holder = _read_lock(lock)
@@ -758,7 +766,7 @@ class ModuleBuilder:
         """Tests still failing after the repair rounds: diagnose why, then repair again with that diagnosis, up to
         AUTO_CONTINUES times, before the run is reported as failed. Stops early when the diagnosis says the request
         itself cannot be met as written (only the developer can change that)."""
-        attempt, limit, seen = 0, AUTO_CONTINUES, {failing_set(result)}
+        attempt, limit, seen, tried, pending = 0, AUTO_CONTINUES, {failing_set(result)}, [], None
         while attempt < limit:
             attempt += 1
             if result.get("passed") or result.get("question"):
@@ -768,9 +776,12 @@ class ModuleBuilder:
                 proposal = self._criterion_proposal(run_id, module, known, result)
                 if proposal:
                     return {**result, "question": proposal}, file_set
-            diagnosis = self._diagnose(run_id, module, known, result, label)
+            diagnosis, pending = pending or self._diagnose(run_id, module, known, result, label, tried=tried), None
             if diagnosis and diagnosis.get("at_fault") == "request":
+                result = {**result, "diagnosed": True}
                 break
+            if diagnosis:
+                tried.append(diagnosis)
             redesign = bool(diagnosis and diagnosis.get("at_fault") == "design")
             self._emit(run_id, "build.continued", {"after": label, "auto": True, "attempt": attempt, **({"redesign": True} if redesign else {})})
             hint = (f"Diagnosis of why the tests still fail after the earlier repairs: {diagnosis.get('cause', '')}\n"
@@ -785,8 +796,16 @@ class ModuleBuilder:
             result, file_set = self._check_and_repair(run_id, module, known, file_set, f"{label} (self-fix {attempt})", hint=hint, result=result,
                                                       allow_question=allow_question, redesign=redesign)
             after = failing_set(result)
-            if not result.get("passed") and after not in seen and attempt == limit and limit < AUTO_CONTINUES_MAX:
-                limit += 1  # still moving (a failure not seen before): one more diagnosis and repair
+            if not result.get("passed") and not result.get("question") and attempt == limit and limit < AUTO_CONTINUES_MAX:
+                if after not in seen:
+                    limit += 1  # still moving (a failure not seen before): one more diagnosis and repair
+                else:
+                    # Same failure: diagnose it now, told what was tried; a cause no earlier diagnosis named earns one more round.
+                    pending = self._diagnose(run_id, module, known, result, label, tried=tried)
+                    if pending and pending.get("at_fault") != "request" and new_hypothesis(pending, tried):
+                        limit += 1
+                    elif pending is not None:
+                        result = {**result, "diagnosed": True}
             seen.add(after)
         return result, file_set
 
@@ -1502,6 +1521,7 @@ def test_results(output: str) -> list[dict]:
 
 
 UNEVEN_SOURCE = "ColumnDataSource's columns must be of the same length"
+RELEASE_WAIT = 3.0  # seconds a request waits for a run of the same project that is finishing
 CHECK_HOOKS = Path(__file__).parent / "check_hooks"  # sitecustomize: errors a handler shows in a status Div reach the test output
 
 
@@ -1561,6 +1581,18 @@ def _tail(output: str) -> str:
         room = max(OUTPUT_TAIL - len(digest) - 2, 1200)
         return digest + "\n\n" + _tail_only(output, room)
     return _tail_only(output, OUTPUT_TAIL)
+
+
+TRIED_NOTE = ("Earlier diagnoses in this build; their fixes were applied and these tests still fail, so the cause is "
+              "elsewhere. Do not repeat them. Consider that the test itself may be wrong: how it finds plot sources or "
+              "widgets (walking `.children` misses renderers; `layout.select(ColumnDataSource)` finds them), what it calls, what it reads.\n")
+
+
+def new_hypothesis(diagnosis: dict, tried: list[dict]) -> bool:
+    """A diagnosis that blames something no earlier one did: another kind of fault, or a file none of them named."""
+    faults = {d.get("at_fault") for d in tried}
+    named = {f for d in tried for f in d.get("files", [])}
+    return diagnosis.get("at_fault") not in faults or bool(set(diagnosis.get("files", [])) - named)
 
 
 HOOK_LINE = "[platform check hook]"

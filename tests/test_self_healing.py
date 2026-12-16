@@ -317,6 +317,35 @@ class SelfHealingTests(Helpers):
         run = self.wait_settled(client, run_id)
         self.assertEqual(len([e for e in run["events"] if e["type"] == "build.continued"]), 2)
 
+    def test_a_new_cause_for_the_same_failure_earns_another_round(self):
+        """Live failure (Kalman, 2026-12-15): two self-fixes chased the code; the third diagnosis found the test's own
+        search for plot sources was wrong, but the loop had already stopped. Now that diagnosis is acted on."""
+        from module_platform.providers.base import ModelResponse
+
+        class Diagnosing(Scripted):
+            diagnoses = []
+
+            def generate(inner, request):
+                if request.metadata.get("key") == "diagnosis":
+                    inner.diagnoses.append(request.messages[0]["content"])
+                    blames_test = len(inner.diagnoses) >= 3
+                    data = {"message": "m", "question": None, "handoff_summary": "h", "artifact": {
+                        "cause": "the test never finds the source" if blames_test else "fit_line returns zeros",
+                        "at_fault": "test" if blames_test else "code", "fix": "fix it",
+                        "files": ["tests/test_engine.py"] if blames_test else [ENGINE]}}
+                    return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+                return super().generate(request)
+
+        provider = Diagnosing(on_build=broken_build,
+                              on_repair=lambda text: reply({ENGINE: ORIGINAL if "never finds the source" in text else BROKEN}))
+        client, run_id, plan = self.run_to_end(provider)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-4:])
+        self.assertEqual([e["data"]["attempt"] for e in run["events"] if e["type"] == "build.continued"], [1, 2, 3])
+        self.assertNotIn("Earlier diagnoses", provider.diagnoses[0])
+        self.assertIn("fit_line returns zeros", provider.diagnoses[2].split("Earlier diagnoses", 1)[1])
+
     def test_a_repair_answer_that_never_validates_loses_one_round_not_the_build(self):
         repairs = {"n": 0}
 

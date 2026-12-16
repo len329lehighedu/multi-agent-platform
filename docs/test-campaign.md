@@ -298,7 +298,7 @@ The user's run was not retried: the module already has the feature from the re-r
 would duplicate it. Tests: `test_a_missing_designed_file_is_asked_for_alone_and_merged`,
 `test_a_second_platform_process_cannot_build_the_same_module`.
 
-## Self-healing round (2026-12-15, budget $10, spent about $2.6)
+## Self-healing round (2026-12-15, budget $10, spent about $3.6)
 
 Goal set by the developer: a failure an agent can get past must never reach the user as "try again". Every failure
 seen live below became an automatic recovery path, with a regression test (`tests/test_self_healing.py`). Runs used a
@@ -335,6 +335,10 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
 - **Errors hidden in the page.** Handlers catch their own exception and write it into a status Div, so a test sees
   only `unexpectedly None` and repairs guess. While checks run, a `sitecustomize` hook (`check_hooks/`, never copied
   into a module) prints every error-looking status text and the traceback being handled to stderr.
+- **Printed output hid test results.** Anything printed during a test lands between `test_x ... ` and `ok`, so
+  those tests vanished from the parsed list and QA reported them as having no test (Enzyme kinetics v2: all UI
+  cases). Results are now found after whatever a test prints. The browser evidence also names the Designer's issues
+  and whether the fix held (the k-means Tester had marked "fixed, but not described" as a defect).
 - Names a repair would only rename (`setup-guide`, `bounds_I0 / F_in`, a `data/` folder entry) are fixed by code.
 
 ### Runs (all from one prompt, specialist questions answered with their recommended answer)
@@ -350,6 +354,8 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
 | Lotka-Volterra (first two plans) | not built: crashes fixed (11 to 4 failing tests) but the ODE fit did not recover the rates; finite-difference step below the solver error, solver tolerances too loose. 12 self-fix rounds on the old plan could not get past it (led to the ODE fitting recipe for Builder and Researcher); no model upgrade, as decided | $0.23 + $0.17 |
 | Lotka-Volterra v3 (plan written with the recipe) | built first time, no repair round | $0.13 |
 | Enzyme kinetics | failed: the UI tests saw only "unexpectedly None" because the Fit handler caught its exception and showed it in a status Div (led to the check hook below) | $0.15 |
+| Enzyme kinetics v2, k-means (fresh), SIR with rate fitting, gradient descent | built from one prompt after 4-8 self-fix rounds; SIR's Builder answer was rejected twice and the fresh retry built it | $0.12-0.18 each |
+| Kalman filter | failed after 8 self-fix rounds: every repair guessed, because the hook's report of `FileInput.value doesn't have a value set` sat among the passing tests that the output tail cuts (led to lifting hook reports next to the failure digest, and a Builder rule) | $0.16 |
 
 Still for the developer by design: approving the plan, a criterion question (a threshold the Builder thinks is
 unreachable), and manual checks such as reading the page text.

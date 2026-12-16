@@ -22,3 +22,4 @@ owner: builder
 - Write each file once, compactly. Do not repeat blocks or pad files; a long, repetitive reply is cut off at the output limit and the build fails.
 - A change request must change at least one file. If the request needs no code change, say so in `message` and still return the one file whose documentation or test records the decision.
 - Statistical tests (best degree, recovery rate across seeds) need a margin: choose thresholds from measured behaviour on several seeds, never exactly at the edge.- Reading a Bokeh `FileInput.value` before a file is chosen raises `UnsetValueError` (a `ValueError`): catch it and treat it as no upload.
+- Tests find plot sources and widgets with `layout.select(ColumnDataSource)` (or `select(name=...)`); walking `.children` misses renderers and tab panels.
