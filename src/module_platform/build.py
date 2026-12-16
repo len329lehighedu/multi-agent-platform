@@ -1006,7 +1006,8 @@ class ModuleBuilder:
             found = self._seen_by_code(module, shots)
             self._emit(run_id, "visual.captured", {"round": round_number, "shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"],
                                                    "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5],
-                                                   "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", [])})
+                                                   "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", []),
+                                                   **({"layout": shots["layout"]} if shots.get("layout") else {})})
             if round_number > VISUAL_ROUNDS:
                 if found:
                     return checks_result, (f"Visual review: after {len(fixed)} fix(es) the app still has problems in the browser: "
