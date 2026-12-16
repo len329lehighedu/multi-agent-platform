@@ -10,7 +10,7 @@ Each case result is `passed`, `failed`, `blocked` or `not_run`. `passed` require
 **Defects.** One per root cause: `id`, `severity` (`blocker`, `major`, `minor`), `owner` (`builder` for structure, UI or performance; `researcher` for scientific or method errors; `project_manager` for ambiguous requirements), the trigger, `expected` and `actual`.
 
 **Verdict.**
-- `ready_for_review` only if every mandatory criterion has a passed case.
+- `ready_for_review` only if every mandatory criterion has a passed case. A `minor` defect (a look the Designer would polish) is listed but never changes the verdict.
 - `needs_repair` if any mandatory case failed and repair budget remains.
 - `blocked` if a mandatory case cannot run. A `manual` criterion (a person reads the pages) never blocks: give its steps; the developer does them in review.
 
