@@ -298,7 +298,7 @@ The user's run was not retried: the module already has the feature from the re-r
 would duplicate it. Tests: `test_a_missing_designed_file_is_asked_for_alone_and_merged`,
 `test_a_second_platform_process_cannot_build_the_same_module`.
 
-## Self-healing round (2026-12-15 to 16, budget $10, spent about $5.5)
+## Self-healing round (2026-12-15 to 16, budget $10, spent about $5.7)
 
 Goal set by the developer: a failure an agent can get past must never reach the user as "try again". Every failure
 seen live below became an automatic recovery path, with a regression test (`tests/test_self_healing.py`). Runs used a
@@ -356,6 +356,14 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
   tab or adds a BokehJS error, the fix is undone and the module is the one that drew.
 - **The browser's own text.** A file input's button and placeholder ("Chọn tệp") follow the machine's language, which
   no module can change; the Designer is told so and such issues are dropped before they reach the Builder.
+- **A colour read from a column of numbers** (`scatter(..., color="density")`) passes every test; BokehJS then
+  throws "invalid color array" and the whole app is blank, naming neither plot nor column. Loading the app during the
+  checks now finds such a glyph and fails with the plot, the property, the column and the `linear_cmap` fix.
+- **A feature's undo was wiped** by the visual fix and the test-gap round, which began their own snapshot in the same
+  folder; a feature undone after them would have gone back only in part. Steps inside a change now keep their own
+  snapshot, and every write is recorded in both.
+- **Builder skills contradicted the prompt** on test names (criterion IDs vs plan cases); tests are now named after
+  their case with the criterion IDs in the docstring. Repeated lines removed: 2191 to 2154 prompt tokens.
 - Names a repair would only rename (`setup-guide`, `bounds_I0 / F_in`, a `data/` folder entry) are fixed by code.
 
 ### Runs (all from one prompt, specialist questions answered with their recommended answer)
@@ -376,6 +384,8 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
 | Kalman v2 (fresh), damped pendulum (no repair round), SIR + vaccination feature | built | $0.09-0.22 |
 | Bayesian linear regression | built after three automatic continues; the Designer spent two fix rounds on the browser's own file-picker text, shown in the machine's language (led to the rule below) | $0.21 |
 | MCMC (Metropolis) | built, but shipped blank: the first visual fix passed the tests and made BokehJS throw "invalid color array"; two more rounds could not fix it (led to the undo below) | $0.17 |
+| MCMC + two-chain comparison feature | "built", but the app was still blank: the old colour bug was outside the new tab and the error names nothing (led to the colour check below) | $0.09 |
+| MCMC + burn-in feature, with the colour check | the check named the plot and column, the Builder fixed it, the app draws with no console error; one criterion question (burn-in on a single seed) accepted | $0.12 |
 | Kalman filter | failed after 8 self-fix rounds: every repair guessed, because the hook's report of `FileInput.value doesn't have a value set` sat among the passing tests that the output tail cuts (led to lifting hook reports next to the failure digest, and a Builder rule) | $0.16 |
 
 ### Experiment: simple module then features, or everything from the start (Lotka-Volterra)

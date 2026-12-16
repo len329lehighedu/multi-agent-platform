@@ -10,8 +10,8 @@ gặp cảnh "lỗi, bấm retry". Ngân sách cho đợt này là $10. Chi ti�
   - Module mới: Digital twin, Bayesian optimization, PINN heat, PCA, decision trees, k-means, SEIR, Gaussian process, logistic regression, Fourier, Monte Carlo, Enzyme kinetics, SIR, gradient descent, Kalman, con lắc tắt dần, heat equation, MCMC, Bayesian linear regression.
   - Thêm feature vào module có sẵn: SINDy + smoothing, PCA + noise, ZECC (upload zip), SIR + vaccination.
 - Mỗi lỗi bắt được đều thành bản sửa platform hoặc luật trong skill, kèm test hồi quy.
-  - Có 28 commit trên `main`, chưa push.
-  - Bộ test có 185 test; toàn bộ đã pass hai lần liên tiếp sau mỗi thay đổi.
+  - Có 32 commit trên `main`, chưa push (tính cả phần làm thêm sáng nay, mục 2b).
+  - Bộ test có 187 test; toàn bộ đã pass ít nhất hai lần liên tiếp sau mỗi thay đổi.
 - Làm thí nghiệm bạn yêu cầu: cùng chủ đề Lotka-Volterra, so (A) module đơn giản rồi thêm feature với (B) module phức tạp ngay từ đầu.
 
 | Cách | Kết quả | Chi phí |
@@ -56,29 +56,45 @@ bao giờ được hỏi.
 - Hầu hết module build được từ một prompt mà bạn không phải làm gì, ngoài duyệt plan và trả lời câu hỏi chuyên môn.
 - Mỗi module tốn khoảng $0.10 đến $0.22.
 
+## 2b. Làm thêm sáng 16/12 (sau khi bạn bảo xử lý nốt)
+
+- **Màu đọc từ cột số làm app trắng:** module MCMC trắng vì `scatter(..., color="density")` lấy màu từ một cột số.
+  BokehJS chỉ báo "invalid color array", không nói plot nào, cột nào, nên ba lần sửa giao diện đều đoán sai file.
+  Giờ lúc load app, platform tự phát hiện và fail check với thông báo nêu đúng plot, thuộc tính, cột, kèm cách sửa
+  (`linear_cmap`).
+  - **Đã chứng minh trên run thật:** thêm slider burn-in vào MCMC ($0.12). Check bắt được lỗi cũ, Builder tự sửa,
+    app vẽ lại được, không còn lỗi console, Designer không còn gì để sửa.
+  - Run feature trước đó (so sánh hai chain, $0.09) cho thấy vấn đề: build "xong" nhưng app vẫn trắng.
+- **Feature bị mất bản sao lưu:** bản sửa giao diện và vòng viết test bù từng xoá snapshot của feature, nên nếu feature
+  bị hoàn tác sau đó thì chỉ hoàn tác được một phần. Giờ mỗi bước có snapshot riêng; test hồi quy fail với code cũ và
+  pass với code mới.
+- **Prompt budget của Builder:** 2.191 xuống 2.154 token (bỏ luật trùng lặp). Sửa luôn một luật mâu thuẫn: skill bảo
+  đặt tên test theo tiêu chí, còn prompt bảo theo case. Giờ là tên theo case, ID tiêu chí ghi trong docstring.
+
 ## 3. Còn cần hoàn thành
 
 - **Bạn quyết định:**
-  - Push 28 commit lên GitHub (GitHub vẫn đang ở `2b08529`).
-  - Session frontend có một commit sửa chữ trên thẻ lỗi (`ac8fd24`) chờ merge vào `main`. Tôi chưa merge, vì lời đồng ý được chuyển qua session khác chứ không đến từ bạn trực tiếp.
+  - Push 32 commit lên GitHub (GitHub vẫn đang ở `2b08529`).
+  - Session frontend có một commit sửa chữ trên thẻ lỗi (giờ là `6025a13` trên `ui-redesign`) chờ merge vào `main`.
+    Từ đó `main` đã có thêm 4 commit, nên nhánh cần rebase lại (hoặc merge bằng merge commit). Tôi chỉ merge khi bạn đồng ý trực tiếp ở session này.
 - **Restart server của bạn (port 8080)** để nó chạy code backend mới.
-- **Chưa chứng minh trên run thật:** cơ chế hoàn tác bản sửa giao diện làm hỏng app, và bộ lọc chữ của nút chọn file, mới có test hồi quy.
-- **Prompt budget:** Builder đang ở khoảng 2.195 trên 2.200 token. Muốn thêm luật cho Builder thì phải rút gọn skill trước.
+- **Chưa chứng minh trên run thật:** cơ chế hoàn tác bản sửa giao diện làm hỏng app, và bộ lọc chữ của nút chọn file,
+  mới có test hồi quy (hai run sáng nay không gặp lại tình huống đó).
+- **Prompt budget:** Builder còn 46 token trống (2.154 / 2.200), Researcher còn 19 (2.181). Thêm luật nữa thì phải rút gọn tiếp.
 - **Vẫn là việc của developer theo thiết kế:**
   - duyệt plan;
   - trả lời câu hỏi về tiêu chí, khi Builder cho rằng một ngưỡng không đạt được;
   - kiểm tra thủ công, như đọc chữ trên trang.
 - **Nên làm tiếp:**
   - Vòng visual hiện tối đa hai lần sửa. Designer đôi khi để lại một lỗi nhỏ, ví dụ bốn khoảng tin cậy trên một trục; luật mới trong plot-design có lẽ đã đủ, nhưng nên xem lại.
-  - Một feature build trong cùng run có thể bị mất snapshot khi vòng visual chạy (lỗi có từ trước, chưa thấy xảy ra trên run thật).
 
-## 4. API usage tính đến lúc viết (16/12, khoảng 00:10 EST)
+## 4. API usage (cập nhật 16/12, 09:35 EST)
 
 | | Số tiền |
 | --- | --- |
-| Tổng từ đầu dự án | **$6.82** (937 lần gọi) |
-| Đợt self-healing này | **$5.49 / $10** |
-| Theo model, tổng | Sonnet $3.20, Haiku $3.62 |
+| Tổng từ đầu dự án | **$7.03** (979 lần gọi) |
+| Đợt self-healing này | **$5.70 / $10** (sáng nay thêm $0.21) |
+| Theo model, tổng | Sonnet $3.27, Haiku $3.75 |
 
 ## 5. Prompt mới, chưa test lần nào
 
