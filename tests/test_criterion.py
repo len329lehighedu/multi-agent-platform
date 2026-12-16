@@ -134,6 +134,14 @@ class CriterionFailureTests(unittest.TestCase):
     def test_ids_match_whole_tokens(self):
         self.assertEqual(ModuleBuilder.criterion_failures("FAIL: test_ac12_rate (t)", self.SPEC), ["AC12"])
 
+    def test_a_test_named_after_a_case_belongs_to_that_cases_criteria(self):
+        """Live (Lotka-Volterra advanced, 2026-12-15): tests are named after test_plan cases now, so
+        `test_tc_sci_21_ci_covers_truth_single_seed` failed for many rounds and the criterion question was never asked."""
+        plan = {"cases": [{"id": "TC-SCI-21", "criterion_ids": ["AC1"]}, {"id": "TC-ENG-01", "criterion_ids": []}]}
+        self.assertEqual(ModuleBuilder.criterion_failures("FAIL: test_tc_sci_21_ci_covers_truth (t)", self.SPEC, plan), ["AC1"])
+        self.assertEqual(ModuleBuilder.criterion_failures("FAIL: test_tc_eng_01_shape (t)", self.SPEC, plan), [])
+        self.assertEqual(ModuleBuilder.criterion_failures("FAIL: test_tc_sci_21_x (t)", self.SPEC), [])
+
 
 if __name__ == "__main__":
     unittest.main()

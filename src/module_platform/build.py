@@ -539,8 +539,8 @@ class ModuleBuilder:
             self._diagnose(run_id, module, known, checks_result, label)
             if restorable:
                 self._restore(self.store.get(run_id), "failed feature")
-            self._finish_failed(run_id, "The feature could not be made to pass the tests after repair attempts, so the module was restored to its previous version. Describe the feature more specifically or start a new feature." if feature
-                                else "The module could not be made to pass its own tests after repair attempts. The files are kept in the workspace; ask the Builder to fix a specific problem, or start a new run.",
+            self._finish_failed(run_id, "The feature does not pass its tests yet, so the module was put back to its previous version; the attempt is kept. Keep going and the Builder picks it up with its diagnosis." if feature
+                                else "A few tests still fail after the automatic repairs. The files are kept; keep going and the Builder picks up from here with its diagnosis.",
                                 rolled_back=feature)
             return
         checks_result, seen = self._visual_check(run_id, module, known, checks_result)
@@ -712,7 +712,7 @@ class ModuleBuilder:
                 self._diagnose(run_id, module, known, result, f"revision {number}")
             self._restore(self.store.get(run_id), f"revision {number} failed")
             run = self.store.get(run_id)
-            run.append_message(Message.create("agent", f"Revision {number} could not be applied safely, so the module was restored to its previous version. Reason: {str(result.get('output', ''))[-400:].strip()}\nTry describing the change more specifically.", agent_id=MANAGER))
+            run.append_message(Message.create("agent", f"Revision {number} could not be applied safely, so the module was restored to its previous version. Reason: {str(result.get('output', ''))[-400:].strip()}\nThe attempt is kept; keep going and the Builder picks it up.", agent_id=MANAGER))
             run.append_event("revision.failed", {"number": number, "rolled_back": True})
         else:
             files = [f["path"] for f in file_set["files"]]
@@ -746,7 +746,7 @@ class ModuleBuilder:
 
     def _weakened(self, module: Path, known: dict, result: dict, fix: dict, redesign: bool = False) -> list[str]:
         """Failing criterion tests whose numbers this repair changes (see artifacts.weakened_tests)."""
-        ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}))
+        ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}), known.get("test_plan"))
         if not ids:
             return []
         stated = set().union(*(checks.statement_numbers(c.get("statement", "")) for c in known["task_spec"].get("acceptance_criteria", [])
@@ -1144,15 +1144,21 @@ class ModuleBuilder:
     # -- criterion questions ------------------------------------------------
 
     @staticmethod
-    def criterion_failures(output: str, task_spec: dict) -> list[str]:
-        """Criterion IDs behind the failing tests, or [] when any failure is a crash or an unnamed test."""
+    def criterion_failures(output: str, task_spec: dict, test_plan: dict | None = None) -> list[str]:
+        """Criterion IDs behind the failing tests, or [] when any failure is a crash or an unnamed test. A test is
+        tied to a criterion by the ID in its name (`test_ac3_...`) or by the test_plan case it is named after
+        (`test_tc_sci_21_...` -> that case's criterion_ids)."""
         failed, errored = reports.failing_tests(output)
         if errored or not failed or "failed to load as a Bokeh app" in output or "The Flask page" in output:
             return []
         ids = checks.criterion_ids(task_spec)
+        cases = [(case_test_name(c["id"]), [cid for cid in c.get("criterion_ids", []) if cid in ids])
+                 for c in (test_plan or {}).get("cases", []) if isinstance(c, dict) and c.get("id")]
         found: set[str] = set()
         for name in failed:
             matched = [cid for cid in ids if re.search(rf"(^|_){re.escape(cid.lower())}(_|$)", name.lower())]
+            if not matched:
+                matched = next((crit for stem, crit in cases if crit and (name == stem or name.startswith(stem + "_"))), [])
             if not matched:
                 return []
             found.update(matched)
@@ -1162,7 +1168,7 @@ class ModuleBuilder:
         return any(e.type == "criterion.question" for e in self.store.get(run_id).events)
 
     def _criterion_proposal(self, run_id: str, module: Path, known: dict, result: dict) -> dict | None:
-        ids = self.criterion_failures(result["output"], known["task_spec"])
+        ids = self.criterion_failures(result["output"], known["task_spec"], known.get("test_plan"))
         if not ids:
             return None
         run = self.store.get(run_id)
