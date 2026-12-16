@@ -87,10 +87,14 @@ unused (plots pushed to one side), a time-series plot too narrow to follow the t
 ends. Each tab was captured after pressing its buttons with the
 default settings (the caption says which): a plot that is still empty, or shows only a flat line, means a default or a callback is
 wrong, and that is an issue (name the default to change). A tab whose caption names no button pressed may be empty by design.
-Use verdict "fix" only for such problems, at most 6 issues, most important first; each `fix` names the file to change.
+The browser draws a file input's button and placeholder text itself: never an issue. Use verdict "fix" only for such problems, at most 6 issues, most important first; each `fix` names the file to change.
 Reply with one JSON object and nothing else:
 {"message": "at most 60 words", "question": null, "handoff_summary": "at most 30 words", "artifact": <visual_review described below>}
 """
+
+
+NATIVE_TEXT = re.compile(r"(file input|file picker|file upload|choose file|upload).{0,120}(language|locale|vietnamese|translat|english)"
+                         r"|(language|locale|vietnamese).{0,120}(file input|file picker|file upload|upload)", re.I | re.S)
 
 
 # Up to this much of the module's own source (about 25k tokens; the platform's kit files not counted), the
@@ -1133,7 +1137,9 @@ class ModuleBuilder:
         if errors:
             self._emit(run_id, "artifact.rejected", {"agent_id": "designer", "name": "visual_review", "attempt": 1, "errors": errors[:4]})
             return None
-        return artifact if artifact["verdict"] == "fix" else {"issues": []}
+        # The browser draws a file input's text in the machine's language: a live Designer asked twice to translate "Chọn tệp".
+        issues = [i for i in artifact.get("issues", []) if not NATIVE_TEXT.search(f"{i.get('where', '')} {i.get('problem', '')}")]
+        return {**artifact, "issues": issues} if artifact["verdict"] == "fix" and issues else {"issues": []}
 
     def _visual_fix(self, run_id: str, module: Path, known: dict, issues: list[dict], shots: dict | None = None) -> dict | None:
         run = self.store.get(run_id)

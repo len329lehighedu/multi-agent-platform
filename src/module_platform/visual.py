@@ -36,7 +36,8 @@ with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=True)
     except Exception:
         browser = p.chromium.launch(headless=True)
-    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    # English pages; a native file input's own text still follows the machine's language (on macOS), which no module can change.
+    page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-US")
     page.on("console", lambda m: result["console_errors"].append(m.text[:300])
             if m.type == "error" and not m.text.startswith("Failed to load resource") else None)
     page.on("response", lambda r: result["console_errors"].append(f"HTTP {r.status} {r.url[:200]}")

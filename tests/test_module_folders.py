@@ -577,6 +577,16 @@ class VisualReviewTests(Helpers):
         summary = next(m["content"] for m in reversed(run["messages"]) if "Visual review" in m["content"])
         self.assertIn("so it was undone", summary)
 
+    def test_the_browsers_own_file_input_text_is_not_an_issue(self):
+        """Live (Bayesian regression): the native file input showed the machine's language and the Designer asked to fix it twice."""
+        from module_platform import visual
+        from module_platform.build import NATIVE_TEXT, REVIEW_FORMAT
+        self.assertIn('locale="en-US"', visual.CAPTURE)
+        self.assertIn("file input", REVIEW_FORMAT)
+        self.assertTrue(NATIVE_TEXT.search("The file input shows Vietnamese button and placeholder text (Chọn tệp)"))
+        self.assertTrue(NATIVE_TEXT.search("Train tab: upload control text is in the wrong language"))
+        self.assertFalse(NATIVE_TEXT.search("The upload tab's plot has no axis labels"))
+
     def test_a_fix_is_kept_when_the_app_still_draws(self):
         from module_platform.build import ModuleBuilder
         before = {"app_rendered": True, "console_errors": [], "missing_tabs": []}
