@@ -360,7 +360,7 @@ function runFailureAction(action) {
 
 function openNote(action) {
   const agent = action.label.match(/note to the (.+)$/i)?.[1];
-  $('#failure-note-label').textContent = agent ? `Note to the ${agent}` : 'Note to the agent';
+  $('#failure-note-label').textContent = agent ? `Hint for the ${agent}` : 'Hint for the agents';
   $('#failure-note-text').value = action.prefill || '';
   $('#failure-note-count').textContent = $('#failure-note-text').value.length;
   $('#failure-note').hidden = false;
@@ -525,7 +525,7 @@ function setChat(open) {
 
 // The run bar shows a short state; screen readers hear the full sentence.
 const STATUS_SHORT = { idle: 'Ready', running: 'Working', waiting: 'Needs your answer', plan: 'Plan to approve',
-  built: 'Built', criterion: 'Decision needed', failed: 'Failed' };
+  built: 'Built', criterion: 'Decision needed', failed: 'Stopped' };
 function setRunStatus(long, short = STATUS_SHORT[state.phase] || long) {
   $('#status-short').textContent = short;
   $('#status-long').textContent = long;

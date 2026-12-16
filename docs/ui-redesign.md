@@ -121,14 +121,15 @@ The owner likes the current console, so this is an evolution, not a new look:
 
 ## Failure card slot
 
-Today a failure ends in a red line and, sometimes, Retry. The card turns it into a decision:
+Today a failure ends in a red line and, sometimes, Retry. The card turns it into a way forward; no failure
+UI sends the developer to start over (owner feedback, December 2026):
 
 ```text
 ┌ ✕  The Builder could not finish                                    ┐
 │ Plain-language reason (one or two sentences).                       │
 │ ▸ Technical detail (the raw error, folded)                          │
-│ [Retry] [Retry with a note to the Tester] [Start over, simpler goal] │
-│ Runs the step again and keeps the earlier agents' work. (hint)      │
+│ [Keep going] [Keep going with a hint]                               │
+│ Continues from the failed attempt and fixes what broke. (hint)      │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -139,8 +140,9 @@ Today a failure ends in a red line and, sometimes, Retry. The card turns it into
 - Actions, the first one primary: `retry` posts `POST /runs/{id}/retry`; a retry with `note: true` opens a
   note box under the reason (prefilled from `prefill`, at most 1,000 characters, Escape cancels, ⌘↵
   sends) and posts `{"note": ...}`; `change` puts `prefill` in the composer in "Change this module"
-  mode; `new_run` opens a blank run with `prefill` as the goal; `wait` has no button and reads as the
-  hint line. Each action's `hint` shows under the buttons for the focused or hovered one.
+  mode; `new_run` ("Plan it again", offered only when the diagnosis blames the request or plan) opens a
+  blank run with `prefill` as the goal; `wait` has no button and reads as the hint line. The run bar
+  reads "Stopped", and its long form "The agents stopped. Keep going, or give them a hint." Each action's `hint` shows under the buttons for the focused or hovered one.
 
 ## Accessibility
 
