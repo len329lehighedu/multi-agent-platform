@@ -177,6 +177,13 @@ class HealingRules(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertIn("Assign the whole `source.data = dict(...)` at once", result["output"])
 
+    def test_every_failure_is_listed_before_the_tail(self):
+        from module_platform.build import failure_digest
+        block = "=" * 70 + "\n{kind}: {name} (test_m.T.{name})\n" + "-" * 70 + "\nTraceback (most recent call last):\n  File \"/m/tabs/a.py\", line {line}, in f\n    x()\n{error}\n"
+        output = "EF\n" + block.format(kind="ERROR", name="test_a", line=3, error="KeyError: 'fit'") + block.format(kind="FAIL", name="test_b", line=9, error="AssertionError: 1 != 2")
+        self.assertEqual(failure_digest(output), "2 failing test(s):\n- ERROR test_a (test_m.T): KeyError: 'fit' [at a.py:3 in f]\n"
+                                                 "- FAIL test_b (test_m.T): AssertionError: 1 != 2 [at a.py:9 in f]")
+
     def test_a_busy_service_is_waited_for(self):
         waits = []
         healing.pause(ProviderError("Claude request failed: overloaded"), 0, sleep=waits.append)
@@ -222,6 +229,31 @@ class SelfHealingTests(Helpers):
         # the developer's own continues are still available: automatic ones do not use them up
         recovery = client.get(f"/api/v1/runs/{run_id}").get_json()
         self.assertEqual(recovery["status"], "ready_for_review")
+
+    def test_self_fixing_goes_on_while_each_round_changes_what_fails(self):
+        repairs = {"n": 0}
+        errors = ["ValueError", "TypeError", "KeyError", "IndexError", "LookupError", "ArithmeticError", "OSError", "RuntimeError"]
+
+        def repair(_text):
+            repairs["n"] += 1
+            # each repair gets past one failure and meets a new one, until the first repair of the fourth self-fix
+            if repairs["n"] >= 9:
+                return reply({ENGINE: ORIGINAL})
+            return reply({ENGINE: f"def fit_line(xs, ys):\n    raise {errors[repairs['n'] - 1]}('x')\n"})
+
+        provider = Scripted(on_build=broken_build, on_repair=repair)
+        client, run_id, plan = self.run_to_end(provider)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        run = self.wait_settled(client, run_id)
+        self.assertEqual([e["data"]["attempt"] for e in run["events"] if e["type"] == "build.continued"], [1, 2, 3, 4])
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-4:])
+
+    def test_the_same_failure_again_and_again_stops_after_two_self_fixes(self):
+        provider = Scripted(on_build=broken_build, on_repair=lambda _t: reply({ENGINE: BROKEN}))
+        client, run_id, plan = self.run_to_end(provider)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(len([e for e in run["events"] if e["type"] == "build.continued"]), 2)
 
     def test_a_repair_answer_that_never_validates_loses_one_round_not_the_build(self):
         repairs = {"n": 0}

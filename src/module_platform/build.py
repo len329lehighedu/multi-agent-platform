@@ -69,6 +69,7 @@ CONTINUE_LIMIT = 2  # times a developer can let the Builder continue from a fail
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
 GAP_LIMIT = 15  # planned test cases the Builder is asked to cover after QA, at most
 VISUAL_ROUNDS = 2  # fixes of what the browser shows before the build reports what is still wrong
+AUTO_CONTINUES_MAX = 4  # ... more while each round changes what fails
 AUTO_CONTINUES = 2  # times the Builder diagnoses a failing attempt and repairs again on its own before a run fails
 QA_FORMAT = """
 Verification mode: you cannot run anything yourself. The orchestrator already ran the module's automated tests; their real output is in your context. Reply with one JSON object and nothing else:
@@ -752,7 +753,9 @@ class ModuleBuilder:
         """Tests still failing after the repair rounds: diagnose why, then repair again with that diagnosis, up to
         AUTO_CONTINUES times, before the run is reported as failed. Stops early when the diagnosis says the request
         itself cannot be met as written (only the developer can change that)."""
-        for attempt in range(1, AUTO_CONTINUES + 1):
+        attempt, limit, seen = 0, AUTO_CONTINUES, {failing_set(result)}
+        while attempt < limit:
+            attempt += 1
             if result.get("passed") or result.get("question"):
                 break
             if allow_question and attempt == 1 and not self._asked_before(run_id):
@@ -776,6 +779,10 @@ class ModuleBuilder:
                          "what you measure now and why.")
             result, file_set = self._check_and_repair(run_id, module, known, file_set, f"{label} (self-fix {attempt})", hint=hint, result=result,
                                                       allow_question=allow_question, redesign=redesign)
+            after = failing_set(result)
+            if not result.get("passed") and after not in seen and attempt == limit and limit < AUTO_CONTINUES_MAX:
+                limit += 1  # still moving (a failure not seen before): one more diagnosis and repair
+            seen.add(after)
         return result, file_set
 
     def _call_builder(self, run_id: str, label: str, context: str, known: dict, initial: bool, existing: set[str] | None = None,
@@ -1502,14 +1509,52 @@ def _counts(tests: list[dict]) -> dict:
     return counts
 
 
+def failing_set(result: dict) -> frozenset:
+    """What fails: each failing test with its kind of error, or the first line of the output when nothing is named
+    (a timeout, a load error)."""
+    output = reports.plain(str(result.get("output", "")))
+    found = set()
+    for block in re.split(r"\n={60,}\n", output)[1:]:
+        head = re.match(r"(FAIL|ERROR): (\w+)", block)
+        if head:
+            error = re.findall(r"^(\w+(?:Error|Exception))\b", block, re.M)
+            found.add((head.group(2), error[-1] if error else head.group(1)))
+    return frozenset(found) or frozenset([output.strip()[:160]])
+
+
+def failure_digest(output: str) -> str:
+    """One line per failing test: the test, the error, and the deepest line of the module's own code in its traceback.
+    The tail alone shows only the last traceback, so repairs fixed one failure per round."""
+    lines = []
+    for block in re.split(r"\n={60,}\n", output)[1:]:
+        head = re.match(r"(FAIL|ERROR): (\w+) \(([\w.]+)\)", block)
+        if not head:
+            continue
+        body = block.split("\n" + "-" * 70, 1)[-1]
+        frames = [f for f in re.findall(r'File "([^"]+)", line (\d+), in (\w+)', body) if "site-packages" not in f[0] and "/lib/python" not in f[0]]
+        error = next((l.strip() for l in reversed(body.strip().splitlines()) if re.match(r"\s*\w+(\.\w+)*(Error|Exception|Warning)?:|\s*\w+Error\b", l)), "")
+        where = f" [at {Path(frames[-1][0]).name}:{frames[-1][1]} in {frames[-1][2]}]" if frames else ""
+        lines.append(f"- {head.group(1)} {head.group(2)} ({head.group(3).rsplit('.', 1)[0]}): {error[:200]}{where}")
+    return f"{len(lines)} failing test(s):\n" + "\n".join(lines[:20]) if len(lines) > 1 else ""
+
+
 def _tail(output: str) -> str:
-    """The end of the output, where a failure's traceback is; with -v the long list of passing tests is cut first."""
-    if len(output) <= OUTPUT_TAIL:
+    """The end of the output, where a failure's traceback is; with -v the long list of passing tests is cut first.
+    With several failures a digest of all of them comes first."""
+    digest = failure_digest(output)
+    if digest:
+        room = max(OUTPUT_TAIL - len(digest) - 2, 1200)
+        return digest + "\n\n" + _tail_only(output, room)
+    return _tail_only(output, OUTPUT_TAIL)
+
+
+def _tail_only(output: str, limit: int) -> str:
+    if len(output) <= limit:
         return output
     details = output.find("\n" + "=" * 70)
-    if 0 <= details and len(output) - details <= OUTPUT_TAIL:
+    if 0 <= details and len(output) - details <= limit:
         return "(passing tests listed above cut)" + output[details:]
-    return output[-OUTPUT_TAIL:]
+    return output[-limit:]
 
 
 def salvage_files(text: str) -> list[dict]:
