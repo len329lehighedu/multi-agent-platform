@@ -16,10 +16,10 @@ owner: builder
 - Paths come from `app_paths.py`. Debug and host settings are explicit, never implicit.
 
 **Mistakes seen in real builds, do not repeat:**
-- Name every test after the criterion it checks, e.g. `test_ac3_best_degree_in_range`; the platform uses the ID in the name to tell an unreachable criterion (it asks the user) from a bug (it repairs).
+- Name every test after the criterion it checks (`test_ac3_best_degree_in_range`): the platform reads the ID to tell an unreachable criterion from a bug.
 - Tests use the standard library `unittest` only. `pytest` is not installed, so `import pytest` fails the whole suite.
 - Never write an empty file. Give `__init__.py` a one-line docstring; an empty file is rejected. No placeholder or hidden files (`data/.gitkeep`): a folder needs none.
 - Write each file once, compactly; never repeat blocks or pad files.
-- A change request must change at least one file. If the request needs no code change, say so in `message` and still return the one file whose documentation or test records the decision.
+- A change request changes at least one file; if no code change is needed, say so and return the file that records the decision.
 - Statistical tests (best degree, recovery rate across seeds) need a margin: choose thresholds from measured behaviour on several seeds, never exactly at the edge.- Reading a Bokeh `FileInput.value` before a file is chosen raises `UnsetValueError` (a `ValueError`): catch it and treat it as no upload.
 - Tests find plot sources and widgets with `layout.select(ColumnDataSource)` (or `select(name=...)`); walking `.children` misses renderers and tab panels.

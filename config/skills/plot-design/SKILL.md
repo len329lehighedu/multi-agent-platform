@@ -5,7 +5,7 @@ owner: designer
 ---
 # Plot design
 
-**Tab layout** (sizes come from the design kit): a 320 px control column on the left (selects and sliders, then the action button, then a status line), the tab's one main plot on the right (stretch width, about 500 px high; the tab spans the page width, centered, never pushed to one side; a time-series plot is wide enough to follow the whole trajectory and its x-axis covers the full time span), then up to three diagnostic plots in one row (about 280 px, no toolbar), then a run-history table when runs can be compared. At most 5 plots per tab. Each tab opens with a two-sentence intro: what to do, what to look for.
+**Tab layout** (sizes come from the design kit): a 320 px control column on the left (selects and sliders, then the action button, then a status line), the tab's one main plot on the right (stretch width, about 500 px high; the tab spans the page width, centered, never pushed to one side; a time-series plot is wide enough to follow the whole trajectory and its x-axis covers the full time span), then up to three diagnostic plots in one row (about 280 px, no toolbar), then a run-history table when runs can be compared. At most 5 plots per tab. Each tab opens with a two-sentence intro: what to do, what to look for. Plots of a cheap action (a simulation) show the default result as soon as the tab opens.
 
 **Every plot answers one question** (`question_answered`), has axis labels with units, and says its scale (`log` when values span orders of magnitude, such as a loss). Name the series it draws.
 
