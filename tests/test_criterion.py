@@ -141,6 +141,13 @@ class CriterionFailureTests(unittest.TestCase):
         self.assertEqual(ModuleBuilder.criterion_failures("FAIL: test_tc_sci_21_ci_covers_truth (t)", self.SPEC, plan), ["AC1"])
         self.assertEqual(ModuleBuilder.criterion_failures("FAIL: test_tc_eng_01_shape (t)", self.SPEC, plan), [])
         self.assertEqual(ModuleBuilder.criterion_failures("FAIL: test_tc_sci_21_x (t)", self.SPEC), [])
+        # named neither way, but its docstring says which criterion it checks (shown by unittest -v)
+        output = ("test_tc_sci_21_covers (tests.test_b.T.test_tc_sci_21_covers)\nT21 (AC1/AC12): the interval covers the truth. ... FAIL\n"
+                  "\n======================================================================\nFAIL: test_tc_sci_21_covers (tests.test_b.T.test_tc_sci_21_covers)\n")
+        self.assertEqual(ModuleBuilder.criterion_failures(output, self.SPEC), ["AC1", "AC12"])
+        cut = "(passing tests listed above cut)\n" + output.split("\n\n", 1)[1]  # what repairs see: the -v lines cut
+        tests = [{"name": "test_tc_sci_21_covers", "doc": "T21 (AC1/AC12): the interval covers the truth.", "status": "FAIL"}]
+        self.assertEqual(ModuleBuilder.criterion_failures(cut, self.SPEC, None, tests), ["AC1", "AC12"])
 
 
 if __name__ == "__main__":

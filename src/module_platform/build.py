@@ -746,7 +746,7 @@ class ModuleBuilder:
 
     def _weakened(self, module: Path, known: dict, result: dict, fix: dict, redesign: bool = False) -> list[str]:
         """Failing criterion tests whose numbers this repair changes (see artifacts.weakened_tests)."""
-        ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}), known.get("test_plan"))
+        ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}), known.get("test_plan"), result.get("tests"))
         if not ids:
             return []
         stated = set().union(*(checks.statement_numbers(c.get("statement", "")) for c in known["task_spec"].get("acceptance_criteria", [])
@@ -1144,21 +1144,24 @@ class ModuleBuilder:
     # -- criterion questions ------------------------------------------------
 
     @staticmethod
-    def criterion_failures(output: str, task_spec: dict, test_plan: dict | None = None) -> list[str]:
+    def criterion_failures(output: str, task_spec: dict, test_plan: dict | None = None, tests: list | None = None) -> list[str]:
         """Criterion IDs behind the failing tests, or [] when any failure is a crash or an unnamed test. A test is
-        tied to a criterion by the ID in its name (`test_ac3_...`) or by the test_plan case it is named after
-        (`test_tc_sci_21_...` -> that case's criterion_ids)."""
+        tied to a criterion by the ID in its name (`test_ac3_...`), by the test_plan case it is named after
+        (`test_tc_sci_21_...` -> that case's criterion_ids), or by the IDs its docstring names."""
         failed, errored = reports.failing_tests(output)
         if errored or not failed or "failed to load as a Bokeh app" in output or "The Flask page" in output:
             return []
         ids = checks.criterion_ids(task_spec)
         cases = [(case_test_name(c["id"]), [cid for cid in c.get("criterion_ids", []) if cid in ids])
                  for c in (test_plan or {}).get("cases", []) if isinstance(c, dict) and c.get("id")]
+        docs = {t["name"]: t.get("doc", "") for t in (tests or test_results(output))}  # the tail may have cut the -v lines
         found: set[str] = set()
         for name in failed:
             matched = [cid for cid in ids if re.search(rf"(^|_){re.escape(cid.lower())}(_|$)", name.lower())]
             if not matched:
                 matched = next((crit for stem, crit in cases if crit and (name == stem or name.startswith(stem + "_"))), [])
+            if not matched:  # the criterion its docstring names: "T21 (AC2/AC3): the 95% interval covers ..."
+                matched = [cid for cid in ids if re.search(rf"\b{re.escape(cid)}\b", docs.get(name, ""))]
             if not matched:
                 return []
             found.update(matched)
@@ -1168,7 +1171,7 @@ class ModuleBuilder:
         return any(e.type == "criterion.question" for e in self.store.get(run_id).events)
 
     def _criterion_proposal(self, run_id: str, module: Path, known: dict, result: dict) -> dict | None:
-        ids = self.criterion_failures(result["output"], known["task_spec"], known.get("test_plan"))
+        ids = self.criterion_failures(result["output"], known["task_spec"], known.get("test_plan"), result.get("tests"))
         if not ids:
             return None
         run = self.store.get(run_id)
