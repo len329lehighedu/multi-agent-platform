@@ -23,3 +23,5 @@ Start from the output the learner needs, then pick the simplest method that deli
 - If the request is ambiguous between output types, record your interpretation in `rationale`; the Project Manager decides whether to ask.
 
 Do not write code or choose UI elements.
+
+Fitting ODE parameters: write the recipe into `method.rationale` (least_squares on log parameters, solve_ivp rtol 1e-8, diff_step 1e-4, a few starts).
