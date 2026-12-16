@@ -9,17 +9,16 @@ owner: builder
 - Type hints and short docstrings on every public engine function.
 - Failures are visible: raise with a readable message; never return placeholder zeros or swallow exceptions. The UI catches and displays the message.
 - Determinism: every random choice takes a seed from the config; record the seed with the run.
-- No module-level mutable state; per-session objects are created inside `build_app()`.
-- Files stay under about 400 lines; split before they grow. Functions do one thing.
+- Functions do one thing; split a file before it passes about 400 lines.
 - Validate at the boundary (uploads, user input) in `engine/`, once, and reuse the validator across tabs.
 - Match the interpreter and package versions stated in the context; exact pins in `requirements.txt`; no unused imports or dead code.
-- Paths come from `app_paths.py`. Debug and host settings are explicit, never implicit.
 
 **Mistakes seen in real builds, do not repeat:**
-- Name every test after the criterion it checks (`test_ac3_best_degree_in_range`): the platform reads the ID to tell an unreachable criterion from a bug.
+- Name each test after its plan case and start its docstring with the criterion IDs it checks (`"""AC3: best degree in range."""`): the platform reads them to tell an unreachable criterion from a bug.
 - Tests use the standard library `unittest` only. `pytest` is not installed, so `import pytest` fails the whole suite.
 - Never write an empty file. Give `__init__.py` a one-line docstring; an empty file is rejected. No placeholder or hidden files (`data/.gitkeep`): a folder needs none.
 - Write each file once, compactly; never repeat blocks or pad files.
 - A change request changes at least one file; if no code change is needed, say so and return the file that records the decision.
-- Statistical tests (best degree, recovery rate across seeds) need a margin: choose thresholds from measured behaviour on several seeds, never exactly at the edge.- Reading a Bokeh `FileInput.value` before a file is chosen raises `UnsetValueError` (a `ValueError`): catch it and treat it as no upload.
+- Statistical tests (best degree, recovery rate across seeds) need a margin: choose thresholds from measured behaviour on several seeds, never exactly at the edge.
+- Reading a Bokeh `FileInput.value` before a file is chosen raises `UnsetValueError` (a `ValueError`): catch it and treat it as no upload.
 - Tests find plot sources and widgets with `layout.select(ColumnDataSource)` (or `select(name=...)`); walking `.children` misses renderers and tab panels.

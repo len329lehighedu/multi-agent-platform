@@ -11,7 +11,6 @@
   tabs/test_tab.py     test_tab_layout(engine, storage) -> (layout, {"simulate": simulate, "refresh": refresh})
   tabs/predict_tab.py  predict_tab_layout(engine, storage) -> (layout, {"forecast": forecast, "refresh": refresh})
   app_paths.py  data/  tests/  requirements.txt (pinned)  README.md
-  (platform) flask_app.py, command.txt, templates/base.html, static/css/module.css, module_theme.py
 ```
 
 Section HTML with the kit's classes:
@@ -32,4 +31,3 @@ Patterns worth copying:
 - Later tabs refresh lazily: `Tabs.on_change('active')` calls the opened tab's `actions["refresh"]()` so model lists reflect new runs.
 - `storage` maps run_id to model, metrics, plot data, config; a history table restores any run.
 - Upload handling decodes base64 in a next-tick callback and validates before use.
-- Simulation failure raises; it never returns fake zeros.
