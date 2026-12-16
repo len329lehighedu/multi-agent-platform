@@ -354,7 +354,7 @@ scratch copy of `var/` on a second server (port 8091), never the live data.
 - **A visual fix that broke the browser** (MCMC: a colour column BokehJS could not read) passed every test and
   shipped a blank app. A visual fix's snapshot now stays until the next capture; if the app no longer draws, loses a
   tab or adds a BokehJS error, the fix is undone and the module is the one that drew.
-- **The browser's own text.** A file input's button and placeholder ("Chọn tệp") follow the machine's language, which
+- **The browser's own text.** A file input's button and placeholder follow the machine's language (Vietnamese here), which
   no module can change; the Designer is told so and such issues are dropped before they reach the Builder.
 - **A colour read from a column of numbers** (`scatter(..., color="density")`) passes every test; BokehJS then
   throws "invalid color array" and the whole app is blank, naming neither plot nor column. Loading the app during the
