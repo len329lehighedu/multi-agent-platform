@@ -337,7 +337,7 @@ class RetryTests(Helpers):
         self.assertIn("cut off", provider.file_set_requests[1].messages[0]["content"])
 
     def test_failed_build_can_be_retried_without_replanning(self):
-        client, run_id, plan = self.run_to_end(FailOnce(times=2))
+        client, run_id, plan = self.run_to_end(FailOnce(times=3))
         self.assertEqual(client.post(f"/api/v1/runs/{run_id}/approve").status_code, 202)
         run = self.wait_settled(client, run_id)
         self.assertEqual(run["status"], "failed")
@@ -404,7 +404,7 @@ class PlanningRetryTests(Helpers):
         workflow = PlanningWorkflow.__new__(PlanningWorkflow)
         self.assertFalse(workflow.can_retry(run))
         from module_platform import recovery
-        self.assertEqual([a["action"] for a in recovery.explain(run, can_retry=False)["actions"]], ["new_run"])
+        self.assertEqual([a["action"] for a in recovery.explain(run, can_retry=False)["actions"]], [])  # never "start a new run"
 
 
 class AppLoadCheckTests(unittest.TestCase):

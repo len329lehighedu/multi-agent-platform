@@ -366,7 +366,7 @@ class SelfHealingTests(Helpers):
 
         def repair(_text):
             repairs["n"] += 1
-            if repairs["n"] <= 4:  # round 1: the answer, its repair, the fresh try and its repair are all rejected
+            if repairs["n"] <= 6:  # round 1: the answer, its repair, and both fresh tries with their repairs are rejected
                 data = {"message": "Edited.", "question": None, "handoff_summary": "Edited.", "artifact": {"files": [], "notes": "x"}}
                 return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
             return reply({ENGINE: ORIGINAL})

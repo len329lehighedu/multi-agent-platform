@@ -19,13 +19,32 @@ def run_with(*events) -> RunRecord:
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_no_failure_card_sends_the_developer_to_retry_or_start_over(self):
+        """Developer (2026-12-15): an error followed by "Retry" / "Start a new run" is rage bait. The agents keep going
+        from where they stopped; only a request or plan that cannot work as written is planned again."""
+        failures = [("agent.failed", {"agent_id": "builder", "error": SINDY_ERROR}),
+                    ("agent.failed", {"agent_id": "researcher", "error": "research_brief: reply cut off at the output limit"}),
+                    ("agent.failed", {"agent_id": "tester", "error": "connection reset by peer"}),
+                    ("agent.failed", {"agent_id": "tester", "error": "KeyError: 'x'"}),
+                    ("build.failed", {"reason": "tests fail", "rolled_back": False}),
+                    ("build.failed", {"reason": "tests fail", "rolled_back": True}),
+                    ("revision.failed", {"number": 1, "rolled_back": True})]
+        for event in failures:
+            for can_retry in (True, False):
+                info = recovery.explain(run_with(event), can_retry=can_retry)
+                labels = [a["label"] for a in info["actions"]]
+                self.assertNotIn("new_run", [a["action"] for a in info["actions"]], (event, labels))
+                self.assertFalse([l for l in labels if l.startswith("Retry") or "new run" in l.lower() or "start over" in l.lower()], labels)
+                if can_retry and event[0] != "revision.failed" and "budget" not in info["kind"]:
+                    self.assertEqual(labels[0], "Keep going", (event, labels))
+
     def test_rejected_artifact_offers_retry_and_a_note_with_the_first_problem(self):
         run = run_with(("agent.failed", {"agent_id": "builder", "error": SINDY_ERROR}))
         info = recovery.explain(run, can_retry=True)
         self.assertEqual(info["kind"], "invalid_artifact")
         self.assertIn("Builder could not get the code design right", info["title"])
         actions = [a["label"] for a in info["actions"]]
-        self.assertEqual(actions[:2], ["Retry", "Retry with a note to the Builder"])
+        self.assertEqual(actions[:2], ["Keep going", "Keep going with a hint to the Builder"])
         self.assertIn("tab 'train' has no file", info["actions"][1]["prefill"])
         self.assertTrue(info["actions"][1]["note"])
 

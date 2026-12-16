@@ -369,7 +369,7 @@ class ExternalFolderTests(Helpers):
         self.assertTrue(detail["can_retry"])
         self.assertEqual(detail["recovery"]["kind"], "feature_rolled_back")
         self.assertIn("fit_line returns zeros", detail["recovery"]["reason"])
-        self.assertEqual(detail["recovery"]["actions"][0]["label"], "Continue and fix it")
+        self.assertEqual(detail["recovery"]["actions"][0]["label"], "Keep going")
 
         provider.fixed = good + "\n# fixed after the diagnosis\n"
         self.assertEqual(client.post(f"/api/v1/runs/{run_id}/retry", json={"note": "Use numpy.polyfit."}).status_code, 202)

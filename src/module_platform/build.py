@@ -69,7 +69,7 @@ CONTINUE_LIMIT = 2  # times a developer can let the Builder continue from a fail
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
 GAP_LIMIT = 15  # planned test cases the Builder is asked to cover after QA, at most
 VISUAL_ROUNDS = 2  # fixes of what the browser shows before the build reports what is still wrong
-AUTO_CONTINUES_MAX = 4  # ... more while each round changes what fails
+AUTO_CONTINUES_MAX = 6  # ... more while each round changes what fails
 AUTO_CONTINUES = 2  # times the Builder diagnoses a failing attempt and repairs again on its own before a run fails
 QA_FORMAT = """
 Verification mode: you cannot run anything yourself. The orchestrator already ran the module's automated tests; their real output is in your context. Reply with one JSON object and nothing else:

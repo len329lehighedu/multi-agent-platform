@@ -52,37 +52,34 @@ def explain(run: RunRecord, can_retry: bool = False) -> dict | None:
                                         "The limit is set by CLAUDE_MODULE_BUDGET_USD (per project) and CLAUDE_BUDGET_USD (total).")]}
         if "output limit" in error:
             return {"kind": "too_long", "title": f"The {agent} ran out of room while writing",
-                    "reason": "The answer was longer than the model may write at once. Retrying usually works; if it fails again, ask for less in one step.",
+                    "reason": "The answer was longer than the model may write at once, even after the platform kept what was complete and asked for the rest.",
                     "detail": error,
-                    "actions": [_action("retry", "Retry", "Runs the same step again; everything accepted before it is kept."),
-                                _action("new_run", "Start with a smaller goal", "Build the core first, then add the rest as features.",
-                                        prefill=_smaller(run))] if can_retry else []}
+                    "actions": [_action("retry", "Keep going", "The agent picks up this step; everything accepted before it is kept."),
+                                _action("retry", "Keep going with a hint", "For example: write it more compactly, or leave out a tab for now.",
+                                        note=True, prefill="Write it more compactly.")] if can_retry else []}
         if TRANSIENT.search(error) and "rejected" not in error:
             return {"kind": "service", "title": "The model service did not answer",
                     "reason": "This is a temporary problem with the connection or the model service, not with your request.",
                     "detail": error,
-                    "actions": [_action("retry", "Retry", "Runs the same step again; nothing is lost.")] if can_retry else []}
+                    "actions": [_action("retry", "Keep going", "The agent picks up this step when the service answers; nothing is lost.")] if can_retry else []}
         if "rejected after repair" in error:
             name = error.split(" rejected", 1)[0].strip()
             what = ARTIFACTS.get(name, name)
             first = error.split(":", 1)[1].split(";")[0].strip() if ":" in error else error
             return {"kind": "invalid_artifact", "title": f"The {agent} could not get {what} right in two tries",
                     "reason": (f"The platform checks every agent's work before the next step. {what[:1].upper() + what[1:]} still had a "
-                               f"problem after one repair: {first}. Retrying often works; a short note to the {agent} works better."),
+                               f"problem after its repairs and a fresh try: {first}. A short hint to the {agent} usually gets it past this."),
                     "detail": error,
-                    "actions": ([_action("retry", "Retry", "Runs the step again and keeps the earlier agents' work."),
-                                 _action("retry", f"Retry with a note to the {agent}",
-                                         "Your note is added to the agent's instructions for this step.", note=True,
-                                         prefill=f"Fix this: {first}")] if can_retry else [])
-                               + [_action("new_run", "Start over with a simpler goal",
-                                          "Fewer tabs or criteria in one build are easier; add the rest later as features.",
-                                          prefill=_smaller(run))]}
+                    "actions": [_action("retry", "Keep going", "The agent picks up this step and keeps the earlier agents' work."),
+                                _action("retry", f"Keep going with a hint to the {agent}",
+                                        "Your hint is added to the agent's instructions for this step.", note=True,
+                                        prefill=f"Fix this: {first}")] if can_retry else []}
         return {"kind": "error", "title": f"The {agent} stopped with an error",
-                "reason": "Something unexpected went wrong in this step. Retrying is safe: work accepted before it is kept.",
+                "reason": "Something unexpected went wrong in this step. Work accepted before it is kept.",
                 "detail": error,
-                "actions": [_action("retry", "Retry", "Runs the same step again."),
-                            _action("retry", "Retry with a note", "Tell the agent what to do differently.", note=True)]
-                           if can_retry else [_action("new_run", "Start a new run", "Start again from the goal.", prefill=run.goal)]}
+                "actions": [_action("retry", "Keep going", "The agent picks up this step."),
+                            _action("retry", "Keep going with a hint", "Tell the agent what to do differently.", note=True)]
+                           if can_retry else []}
 
     if failure.type in ("build.failed", "revision.failed"):
         return _after_tests(run, failure, data, can_retry)
@@ -109,7 +106,7 @@ def _after_tests(run: RunRecord, failure, data: dict, can_retry: bool) -> dict:
         kind, title = "feature_rolled_back", "The new feature could not pass the tests, so the module was put back"
         state = "Your module is exactly as it was before this feature; the attempt is kept, so nothing is lost."
     else:
-        kind, title = "tests_fail", "The module was built, but some tests still fail"
+        kind, title = "tests_fail", "The module is built; a few tests still fail"
         state = "All the files were written and kept."
     if diagnosis:
         reason = f"{state} The Builder looked into it: {diagnosis['cause']} {FAULT.get(diagnosis.get('at_fault'), '')}".strip()
@@ -118,10 +115,10 @@ def _after_tests(run: RunRecord, failure, data: dict, can_retry: bool) -> dict:
     fix = diagnosis.get("fix", "") if diagnosis else ""
     actions = []
     if can_retry:
-        actions.append(_action("retry", "Continue and fix it" if fix else "Continue fixing",
+        actions.append(_action("retry", "Keep going",
                                ("The Builder picks up the attempt and applies: " + fix) if fix
                                else "The Builder picks up the attempt and runs two more repair rounds."))
-        actions.append(_action("retry", "Continue with a note to the Builder", "Your note is added to the diagnosis for this try.",
+        actions.append(_action("retry", "Keep going with a hint", "Your hint is added to the Builder's diagnosis for this try.",
                                note=True, prefill=f"Fix: {fix}" if fix else ""))
     if diagnosis and diagnosis.get("at_fault") == "request":
         actions.insert(0, _action("change" if revision else "new_run", "Change the request",
@@ -131,11 +128,7 @@ def _after_tests(run: RunRecord, failure, data: dict, can_retry: bool) -> dict:
         actions.insert(0, _action("change" if revision else "new_run", "Plan it again with this finding",
                                   "The team plans the feature again knowing why this plan could not work; you approve the new plan.",
                                   prefill=f"{run.goal}\n\nAn earlier plan for this could not work: {diagnosis['cause']} Plan it so that: {fix}"))
-    if revision:
-        actions.append(_action("change", "Try a smaller change", "Describe one change at a time, naming the tab and the control or plot."))
-    elif rolled_back:
-        actions.append(_action("new_run", "Describe the feature differently", "Start a new feature with a narrower description.", prefill=run.goal))
-    else:
+    if not actions and not revision and not rolled_back:
         actions.append(_action("change", "Ask the Builder to fix it", "Sends a change request with the failing tests named.",
                                prefill="Make the failing tests pass without loosening them: " + (", ".join(failing[:4]) or "see the last test output") + "."))
     return {"kind": kind, "title": title, "reason": reason, "detail": str(data.get("reason", "")) or fix,
@@ -147,11 +140,6 @@ def _failing_tests(run: RunRecord) -> list[str]:
     output = str((checks.data or {}).get("output", "")) if checks else ""
     output = re.sub(r"\x1b\[[0-9;]*m", "", output)
     return list(dict.fromkeys(re.findall(r"(?:FAIL|ERROR): (test\w+)", output)))
-
-
-def _smaller(run: RunRecord) -> str:
-    first = re.split(r"(?<=[.!?])\s", run.goal.strip(), maxsplit=1)[0]
-    return first + " Start with the core tabs only; I will add the rest as features."
 
 
 def retry_note(run: RunRecord, step: int) -> str:

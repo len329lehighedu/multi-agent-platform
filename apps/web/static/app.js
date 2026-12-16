@@ -316,7 +316,7 @@ function setFailure(failure) {
   state.pendingFailure = failure;
 }
 
-const ACTION_LABEL = { retry: 'Retry', change: 'Describe the problem', new_run: 'Start a new run' };
+const ACTION_LABEL = { retry: 'Keep going', change: 'Describe the problem', new_run: 'Plan it again' };
 
 function renderFailure() {
   const failure = state.failure;
@@ -418,7 +418,7 @@ async function loadRecovery() {
   state.canRetry = Boolean(run.can_retry);
   if (run.recovery) state.failure = run.recovery;
   renderFailure();
-  if (state.phase === 'failed') setRunStatus(state.canRetry ? 'Run failed. Retry the step, or start a new run.' : 'Run failed. Start a new run.');
+  if (state.phase === 'failed') setRunStatus(state.canRetry ? 'The agents stopped. Keep going, or give them a hint.' : 'The agents stopped.');
 }
 
 function setPhase(phase, hint = '') {
@@ -433,7 +433,7 @@ function setPhase(phase, hint = '') {
   if (phase !== 'failed') state.canRetry = false;
   // Without a card (a run reopened mid-failure, an older event), Retry still gets one.
   if (phase === 'failed' && !state.failure) {
-    state.failure = { title: 'The run stopped', reason: hint || 'Start a new run.', actions: [{ action: 'retry' }, { action: 'new_run' }] };
+    state.failure = { title: 'The run stopped', reason: hint || 'The agents pick up where they stopped.', actions: [{ action: 'retry' }] };
     hint = '';
   }
   renderFailure();
@@ -451,7 +451,7 @@ function setPhase(phase, hint = '') {
     plan: 'Plan ready. Approve it to start the build.',
     built: 'Module built. Describe a change, or start a new run.',
     criterion: 'A threshold needs your decision.',
-    failed: state.canRetry ? 'Run failed. Retry the step, or start a new run.' : 'Run failed. Start a new run.',
+    failed: state.canRetry ? 'The agents stopped. Keep going, or give them a hint.' : 'The agents stopped.',
   };
   setRunStatus(text[phase]);
   $('#hint').hidden = !hint;
@@ -1213,13 +1213,13 @@ function handle(event) {
       state.built = !data.rolled_back;
       if (data.rolled_back) {
         setFailure({ title: 'The feature was rolled back', detail: data.reason,
-          reason: 'It could not pass the tests, so the module was put back exactly as it was. Plan it again with a more specific description.',
-          actions: [{ action: 'new_run', label: 'Plan the feature again' }] });
+          reason: 'It could not pass the tests yet, so the module was put back exactly as it was; the attempt is kept.',
+          actions: [{ action: 'retry', label: 'Keep going' }] });
         setPhase('failed');
       } else {
         setFailure({ title: 'The build did not pass its tests', detail: data.reason,
-          reason: 'The files are kept. Describe what is wrong and the Builder repairs it with the tests running again, or start over.',
-          actions: [{ action: 'change' }, { action: 'new_run' }] });
+          reason: 'The files are kept. The Builder can keep going from here, or you describe what is wrong.',
+          actions: [{ action: 'retry', label: 'Keep going' }, { action: 'change' }] });
         setPhase('built');
       }
       scheduleRecovery();
@@ -1300,12 +1300,12 @@ function handle(event) {
     case 'agent.failed':
       // The server decides whether a retry is possible; the console offers it for a failed build or planning step.
       state.canRetry = !state.built;
-      state.retryHint = state.approved ? 'The plan is approved and kept. Retry the build without planning again.'
-        : `Retry runs the ${NAMES[data.agent_id] || 'failed'} step again and keeps the work accepted before it.`;
+      state.retryHint = state.approved ? 'The plan is approved and kept; the build picks up without planning again.'
+        : `The ${NAMES[data.agent_id] || 'failed'} step picks up again and keeps the work accepted before it.`;
       // A module already exists: a failed change must not lock the chat, the developer can try again.
       setFailure({ title: `${NAMES[data.agent_id] || 'An agent'} could not finish`, detail: data.error,
         reason: `${plainReason(data.error)} ${state.built ? 'The module is unchanged.' : state.retryHint}`,
-        actions: state.built ? [{ action: 'change', label: 'Try the change again' }] : [{ action: 'retry' }, { action: 'new_run' }] });
+        actions: state.built ? [{ action: 'change', label: 'Try the change again' }] : [{ action: 'retry' }] });
       setPhase(state.built ? 'built' : 'failed');
       setNode(data.agent_id, 'failed');
       setEdge(data.agent_id, '');

@@ -12,7 +12,7 @@ import time
 
 from .providers.base import ProviderError
 
-AUTO_RETRIES = 1  # fresh attempts of one agent step after its own repair round was rejected or the call failed
+AUTO_RETRIES = 2  # fresh attempts of one agent step after its own repair round was rejected or the call failed
 TRANSIENT_DELAYS = (8.0, 30.0)  # seconds to wait before retrying a busy or unreachable model service
 
 TRANSIENT = re.compile(r"overloaded|rate.?limit|timed? ?out|timeout|connection|temporar|529|503|502|500|internal server", re.I)
