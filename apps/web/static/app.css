@@ -385,11 +385,16 @@ option { background: var(--panel); }
 .edge.back { stroke: var(--green); animation-direction: reverse; }
 .edge.done { stroke: #aeb9c8; }
 @keyframes flow { to { stroke-dashoffset: -24; } }
-.node rect { fill: var(--panel); stroke: var(--line); stroke-width: 1; filter: drop-shadow(0 1px 2px rgba(15, 23, 34, .05)) drop-shadow(0 4px 12px rgba(15, 23, 34, .05)); }
-.node.running rect { stroke: var(--blue); stroke-width: 2; animation: pulse 1.4s ease-in-out infinite; }
-.node.waiting rect { stroke: var(--amber); stroke-width: 2; }
-.node.failed rect { stroke: var(--red); stroke-width: 2; }
+.node .box { fill: var(--panel); stroke: var(--line); stroke-width: 1; filter: drop-shadow(0 1px 2px rgba(15, 23, 34, .05)) drop-shadow(0 4px 12px rgba(15, 23, 34, .05)); }
+.node.running .box { stroke: var(--blue); stroke-width: 2; animation: pulse 1.4s ease-in-out infinite; }
+.node.waiting .box { stroke: var(--amber); stroke-width: 2; }
+.node.failed .box { stroke: var(--red); stroke-width: 2; }
 @keyframes pulse { 50% { stroke-opacity: .35; } }
+/* Working: a blue bar runs around the border on a faint blue track (pathLength 100 on the ring). */
+.node .ring { fill: none; stroke: none; pointer-events: none; }
+.node.working .box { stroke: var(--blue); stroke-width: 2; stroke-opacity: .22; animation: none; }
+.node.working .ring { stroke: var(--blue); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 24 76; animation: orbit 2.4s linear infinite; }
+@keyframes orbit { to { stroke-dashoffset: -100; } }
 .node .agent-dot { fill: var(--agent, var(--idle)); stroke: rgba(15, 23, 34, .1); stroke-width: 1; }
 .node .name { font: 650 14px var(--sans); fill: var(--ink); }
 .node .role { font: 11.5px var(--sans); fill: var(--muted); }
@@ -554,4 +559,5 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  .node.working .ring { stroke-dasharray: none; } /* a still, full blue border instead of the moving bar */
 }

@@ -70,7 +70,9 @@ function buildGraph() {
   const nodeLayer = svg('g', {}, graph);
   const makeNode = (agent, box, badge) => {
     const group = svg('g', { class: 'node idle', 'data-agent': agent.id }, nodeLayer);
-    svg('rect', { x: box.x, y: box.y, width: box.w, height: box.h, rx: 12 }, group);
+    svg('rect', { class: 'box', x: box.x, y: box.y, width: box.w, height: box.h, rx: 12 }, group);
+    // A blue bar runs around the border while this agent's model call is open (see setWorking).
+    svg('rect', { class: 'ring', x: box.x, y: box.y, width: box.w, height: box.h, rx: 12, pathLength: 100, 'aria-hidden': 'true' }, group);
     svg('circle', { class: 'agent-dot', cx: box.x + 21, cy: box.y + 21, r: 5 }, group);
     svg('text', { class: 'name', x: box.x + 33, y: box.y + 26 }, group).textContent = agent.name;
     svg('text', { class: 'role', x: box.x + 16, y: box.y + 43 }, group).textContent = agent.role;
@@ -98,8 +100,19 @@ function buildGraph() {
 function setNode(id, status, text) {
   const node = state.nodes[id];
   if (!node) return;
-  node.group.setAttribute('class', `node ${status}`);
+  node.group.setAttribute('class', `node ${status}${node.working ? ' working' : ''}`);
   node.label.textContent = text || LABELS[status];
+}
+
+// Working: between the agent's agent.started and its agent.completed or agent.failed. A briefed or
+// resumed agent is "running" but not working until its call starts. id null clears every card.
+function setWorking(id, on) {
+  const nodes = id ? [state.nodes[id]] : Object.values(state.nodes);
+  for (const node of nodes) {
+    if (!node) continue;
+    node.working = on;
+    node.group.classList.toggle('working', on);
+  }
 }
 
 function setEdge(id, mode) {
@@ -423,6 +436,7 @@ async function loadRecovery() {
 
 function setPhase(phase, hint = '') {
   state.phase = phase;
+  if (phase !== 'running') setWorking(null, false); // nobody works while the run waits, stops or is done
   state.failure = state.pendingFailure;
   state.pendingFailure = null;
   const locked = phase === 'running' || phase === 'plan' || phase === 'failed' || phase === 'criterion';
@@ -1134,10 +1148,12 @@ function handle(event) {
     case 'agent.started': {
       const label = data.agent_id === hub ? (data.step === 0 ? 'Scoping' : 'Writing plan') : 'Working';
       setNode(data.agent_id, 'running', label);
+      setWorking(data.agent_id, true);
       addTimeline(`${NAMES[data.agent_id]} loaded ${data.skills.length} skills`, '', `${data.skills.join(', ')} · ~${data.prompt_tokens_est} prompt tokens`);
       break;
     }
     case 'agent.completed': {
+      setWorking(data.agent_id, false);
       const seconds = (data.latency_ms / 1000).toFixed(1);
       const tokens = (data.usage?.input_tokens ?? 0) + (data.usage?.output_tokens ?? 0);
       const retry = data.attempts > 1 ? ` · ${data.attempts} attempts` : '';
@@ -1307,6 +1323,7 @@ function handle(event) {
         reason: `${plainReason(data.error)} ${state.built ? 'The module is unchanged.' : state.retryHint}`,
         actions: state.built ? [{ action: 'change', label: 'Try the change again' }] : [{ action: 'retry' }] });
       setPhase(state.built ? 'built' : 'failed');
+      setWorking(data.agent_id, false);
       setNode(data.agent_id, 'failed');
       setEdge(data.agent_id, '');
       addTimeline(`${NAMES[data.agent_id] || data.agent_id} failed`, 'red', data.error);
