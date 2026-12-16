@@ -156,6 +156,27 @@ class HealingRules(unittest.TestCase):
         self.assertEqual([(t["name"], t.get("doc"), t["status"]) for t in result["tests"]],
                          [("test_ac1_fit", "AC1: the fit is close.", "ok"), ("test_edge_nan", None, "ok")])
 
+    def test_a_suite_that_runs_out_of_time_names_the_slow_test(self):
+        import subprocess
+        from module_platform.build import _timeout_report
+        error = subprocess.TimeoutExpired("python", 180, output=b"", stderr=b"test_fast (test_m.T.test_fast) ... ok\ntest_slow_fit (test_m.T.test_slow_fit) ... ")
+        report = _timeout_report(error)
+        self.assertIn("while running test_slow_fit (test_m.T.test_slow_fit)", report)
+        self.assertIn("1 test(s) had finished", report)
+
+    def test_uneven_plot_columns_fail_the_checks(self):
+        import tempfile
+        from pathlib import Path
+        from module_platform.build import ModuleBuilder
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "tests" / "test_x.py").write_text(
+                "import unittest\nfrom bokeh.models import ColumnDataSource\nclass T(unittest.TestCase):\n    def test_x(self):\n"
+                "        s = ColumnDataSource(data=dict(x=[1, 2], y=[1, 2]))\n        s.data['x'] = [1, 2, 3]\n")
+            result = ModuleBuilder._run_checks(Path(folder))
+        self.assertFalse(result["passed"])
+        self.assertIn("Assign the whole `source.data = dict(...)` at once", result["output"])
+
     def test_a_busy_service_is_waited_for(self):
         waits = []
         healing.pause(ProviderError("Claude request failed: overloaded"), 0, sleep=waits.append)

@@ -1438,6 +1438,12 @@ class ModuleBuilder:
             done = subprocess.run(command, cwd=module, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
             output, passed = (done.stdout + done.stderr), done.returncode == 0
             tests = test_results(output)
+            if passed and UNEVEN_SOURCE in output:
+                # Bokeh only warns, but the browser then draws nothing or garbage for that plot.
+                where = re.search(r"Current lengths: [^\n]*", output)
+                output, passed = output + (f"\n\nFAILED: a ColumnDataSource got columns of different lengths ({where.group(0) if where else 'see the warning above'}). "
+                                           "The plot that uses it will not draw correctly in the browser. Assign the whole `source.data = dict(...)` at once "
+                                           "with columns of equal length, never one column at a time."), False
             entry = layout.find_entry(module)
             if passed and entry:
                 # Unit tests cannot see Bokeh's own checks (callback signatures, bad properties) or a broken page:
@@ -1447,8 +1453,8 @@ class ModuleBuilder:
                 shown += f" + load {entry} as a Bokeh app" + (" + render the Flask pages" if (module / "flask_app.py").is_file() else "")
                 if loaded.returncode != 0:
                     output, passed = (output + "\n" + loaded.stdout + loaded.stderr), False
-        except subprocess.TimeoutExpired:
-            output, passed, tests = f"tests timed out after {CHECK_TIMEOUT}s", False, []
+        except subprocess.TimeoutExpired as error:
+            output, passed, tests = _timeout_report(error), False, []
         return {"passed": passed, "command": shown, "output": _tail(reports.plain(output).strip()), "tests": tests, "duration_ms": int((time.monotonic() - started) * 1000)}
 
 
@@ -1472,6 +1478,21 @@ def test_results(output: str) -> list[dict]:
     """Every test of a `unittest -v` run: name, module.Class, first docstring line and result."""
     return [{"name": m.group(1), "where": m.group(2).rsplit(".", 1)[0], **({"doc": m.group(3).strip()[:160]} if m.group(3) else {}),
              "status": m.group(4)} for m in VERBOSE_LINE.finditer(reports.plain(output))][:400]
+
+
+UNEVEN_SOURCE = "ColumnDataSource's columns must be of the same length"
+
+
+def _timeout_report(error: subprocess.TimeoutExpired) -> str:
+    """A suite that ran out of time: which test was running when it stopped and which had finished (from the -v output so far)."""
+    partial = "".join(part.decode("utf-8", "replace") if isinstance(part, bytes) else (part or "") for part in (error.stdout, error.stderr))
+    partial = reports.plain(partial)
+    done = test_results(partial)
+    started = re.findall(r"^(test\w*) \(([\w.]+)\)", partial, re.M)
+    running = next((f"{name} ({where})" for name, where in reversed(started) if name not in {t["name"] for t in done}), None)
+    return (f"tests timed out after {CHECK_TIMEOUT}s" + (f" while running {running}" if running else "") + f"; {len(done)} test(s) had finished. "
+            "Every test must finish in seconds: make the slow test and the code it calls fast (fewer iterations, a smaller grid or "
+            "sample, a cached result), without weakening what it asserts.\n\n" + partial[-2500:])
 
 
 def _counts(tests: list[dict]) -> dict:
