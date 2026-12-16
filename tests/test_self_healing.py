@@ -226,6 +226,18 @@ class HealingRules(unittest.TestCase):
         events[-1] = E(type="visual.fixed", data={"passed": False})
         self.assertIn("treat these as open", ModuleBuilder._browser_evidence(E(events=events)))
 
+    def test_an_error_shown_among_passing_tests_reaches_the_repair(self):
+        from module_platform.build import _tail
+        hook = ("\n[platform check hook] the app showed this error in a status text: Error: value not set\n"
+                "Traceback (most recent call last):\n  File \"tabs/train_tab.py\", line 69, in _read_upload\n"
+                "    if not upload.value:\nUnsetValueError: FileInput.value doesn't have a value set\n")
+        output = ("test_a (t.T.test_a) ... " + hook + "FAIL\n" + "".join(f"test_p{i} (t.T.test_p{i}) ... ok\n" for i in range(400))
+                  + hook + "\n" + "=" * 70 + "\nFAIL: test_a (t.T.test_a)\nAssertionError: 0 != 1\n\nRan 401 tests\nFAILED (failures=1)\n")
+        text = _tail(output)
+        self.assertEqual(1, text.count("UnsetValueError: FileInput.value"))
+        self.assertIn("train_tab.py\", line 69", text)
+        self.assertIn("AssertionError: 0 != 1", text)
+
     def test_what_a_test_prints_does_not_hide_its_result(self):
         from module_platform.build import test_results
         output = ("test_a (tests.test_x.T.test_a) ... loading data\nok, 3 rows\nok\n"

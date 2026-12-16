@@ -1556,11 +1556,41 @@ def failure_digest(output: str) -> str:
 def _tail(output: str) -> str:
     """The end of the output, where a failure's traceback is; with -v the long list of passing tests is cut first.
     With several failures a digest of all of them comes first."""
-    digest = failure_digest(output)
+    digest = "\n\n".join(part for part in (failure_digest(output), hook_reports(output)) if part)
     if digest:
         room = max(OUTPUT_TAIL - len(digest) - 2, 1200)
         return digest + "\n\n" + _tail_only(output, room)
     return _tail_only(output, OUTPUT_TAIL)
+
+
+HOOK_LINE = "[platform check hook]"
+
+
+def hook_reports(output: str, limit: int = 1800) -> str:
+    """Errors the app showed in a status text while the tests ran (printed by check_hooks), each once, with the end of
+    its traceback. They sit among the passing tests, which the tail cuts, so they are lifted out here."""
+    blocks, seen = [], set()
+    lines = output.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith(HOOK_LINE):
+            continue
+        message = line[len(HOOK_LINE):].strip()
+        if message in seen:
+            continue
+        seen.add(message)
+        block, rest = [message], lines[index + 1:index + 40]
+        if rest and rest[0].startswith("Traceback"):
+            frames = []
+            for follow in rest[1:]:
+                frames.append(follow)
+                if not follow.startswith(" "):
+                    break
+            block += frames[-5:]
+        blocks.append("\n".join(block))
+    if not blocks:
+        return ""
+    return ("Errors the app caught and showed in a status text while the tests ran (printed by the platform):\n"
+            + "\n\n".join(blocks))[:limit]
 
 
 def _tail_only(output: str, limit: int) -> str:
