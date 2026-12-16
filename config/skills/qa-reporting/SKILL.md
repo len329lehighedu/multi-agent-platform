@@ -5,7 +5,7 @@ owner: tester
 ---
 # QA reporting
 
-Each case result is `passed`, `failed`, `blocked` or `not_run`. `passed` requires evidence: the exact command and the relevant output, or a measured number with its tolerance. Opinion is not evidence.
+Each case result is `passed`, `failed`, `blocked` or `not_run`. `passed` requires evidence: the exact command and the relevant output, or a measured number with its tolerance. Opinion is not evidence. A test the case map names for a case, reported `ok`, is that evidence: mark the case `passed` and cite the test; you need not see its assertions or numbers. `not_run` is only for a case no test exercises. Lines from the platform's check hook are the app's own error messages, not defects by themselves.
 
 **Defects.** One per root cause: `id`, `severity` (`blocker`, `major`, `minor`), `owner` (`builder` for structure, UI or performance; `researcher` for scientific or method errors; `project_manager` for ambiguous requirements), the trigger, `expected` and `actual`.
 

@@ -992,6 +992,7 @@ class ModuleBuilder:
             return checks_result, ""
         ui = known.get("ui_spec") or {}
         fixed: list[str] = []
+        designer_issues: list[dict] = []
         for round_number in range(1, VISUAL_ROUNDS + 2):
             try:
                 shots = self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [t["title"] for t in ui.get("tabs", [])])
@@ -1008,10 +1009,18 @@ class ModuleBuilder:
                 if found:
                     return checks_result, (f"Visual review: after {len(fixed)} fix(es) the app still has problems in the browser: "
                                            + "; ".join(i["problem"] for i in found[:3]))
+                if designer_issues:  # the last fix's look is checked once more, with nothing left to fix it
+                    still = (self._designer_review(run_id, shots, ui, found, earlier=designer_issues) or {}).get("issues", [])
+                    self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if still else "looks_right", "issues": still})
+                    if still:
+                        return checks_result, (f"Visual review: after {len(fixed)} fix(es) the Designer still sees: "
+                                               + "; ".join(str(i.get("problem", "")) for i in still[:3]))
                 break
-            # The Designer judges the look once; later rounds only confirm what code can see.
-            review = self._designer_review(run_id, shots, ui, found) if round_number == 1 else None
-            issues = (found + (review or {}).get("issues", []))[:8]
+            # The Designer judges the look; after a fix of what it found it looks again at those issues only.
+            review = (self._designer_review(run_id, shots, ui, found) if round_number == 1 else
+                      self._designer_review(run_id, shots, ui, found, earlier=designer_issues) if designer_issues else None)
+            designer_issues = (review or {}).get("issues", [])
+            issues = (found + designer_issues)[:8]
             self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if issues else "looks_right", "issues": issues})
             if not issues:
                 break
@@ -1020,8 +1029,6 @@ class ModuleBuilder:
                 return checks_result, "Visual review: issues found but the fix did not pass the checks, so it was undone: " + "; ".join(i["problem"] for i in issues[:3])
             checks_result = result
             fixed += [i["problem"] for i in issues]
-            if not found:
-                break  # presentation fixes only: nothing code can confirm
         if not fixed:
             return checks_result, "Visual review: the page and every tab look as designed."
         return checks_result, f"Visual review: {len(fixed)} issue(s) found and fixed (" + "; ".join(fixed[:3]) + ")."
@@ -1053,14 +1060,21 @@ class ModuleBuilder:
         for error in shots.get("server_errors", []):
             found.append({"where": "app callback", "problem": f"Using the app raised an error on the server: {error}",
                           "fix": "Fix the callback or engine function named in the error so the button works with the default settings."})
+        found += layout_problems(shots.get("layout") or {})
         return found
 
-    def _designer_review(self, run_id: str, shots: dict, ui: dict, found: list[dict]) -> dict | None:
+    def _designer_review(self, run_id: str, shots: dict, ui: dict, found: list[dict], earlier: list[dict] | None = None) -> dict | None:
+        """The Designer's look at the screenshots. With `earlier` (issues it found before the Builder's fix) it reports
+        only those still visible, and nothing new unless it makes a plot unreadable, so the loop ends."""
         run = self.store.get(run_id)
         agent = self.w.orchestrator.agents.get("designer")
         composed = self.w.skills.compose(agent, ())
         system = f"{composed.text}\n\n{REVIEW_FORMAT}\nThe `artifact` has these fields (`?` = optional):\n{self.w.schemas.describe('visual_review')}\n"
         notes = [f"ui_spec (condensed):\n{json.dumps(condense('ui_spec', ui), separators=(',', ':'))}" if ui else "No ui_spec (an uploaded module)."]
+        if earlier:
+            notes.insert(0, "These screenshots were taken after the Builder fixed the issues you found before:\n"
+                         + "\n".join(f"- {i.get('where', '')}: {i.get('problem', '')}" for i in earlier)
+                         + "\nReport only those still visible (verdict looks_right if none is), plus a new issue only if it makes a plot or control unreadable.")
         if found:
             notes.append("Already found by code (do not repeat):\n" + "\n".join(f"- {i['problem']}" for i in found))
         if shots["console_errors"]:
@@ -1581,6 +1595,31 @@ def _tail(output: str) -> str:
         room = max(OUTPUT_TAIL - len(digest) - 2, 1200)
         return digest + "\n\n" + _tail_only(output, room)
     return _tail_only(output, OUTPUT_TAIL)
+
+
+SQUEEZED = 0.3  # the widest plot of a tab under this share of the app's width: the layout does not stretch
+
+
+def layout_problems(measured: dict) -> list[dict]:
+    """Layout faults the browser measured (visual.capture's `layout`): plots squeezed into a sliver of the page,
+    or pushed past its right edge. A Designer may miss them; code does not."""
+    found = []
+    for title, m in measured.items():
+        if not isinstance(m, dict) or not m.get("plots"):
+            continue
+        app, widest = m.get("app_width") or 0, m.get("widest_plot") or 0
+        where = f"tab {title}" if title else "Bokeh app"
+        if app and widest < SQUEEZED * app:
+            root = f" (the app's tabs are {m['root_width']}px wide)" if m.get("root_width") else ""
+            found.append({"where": where, "problem": f"The plots are squeezed: the widest is {widest}px of the {app}px the app has{root}.",
+                          "fix": "Give every container from the root down to the figures sizing_mode=\"stretch_width\": "
+                                 "Tabs(..., sizing_mode=\"stretch_width\"), the tab's row and its plot column, and each figure; "
+                                 "only the controls column keeps width=CONTROL_WIDTH."})
+        if m.get("past_right_edge"):
+            found.append({"where": where, "problem": f"{m['past_right_edge']} plot(s) run past the right edge of the app.",
+                          "fix": "Fixed widths add up to more than the page: give plots sizing_mode=\"stretch_width\" instead of width=..., "
+                                 "or put diagnostics in a column instead of a row."})
+    return found
 
 
 TRIED_NOTE = ("Earlier diagnoses in this build; their fixes were applied and these tests still fail, so the cause is "

@@ -90,6 +90,18 @@ with sync_playwright() as p:
                 pressed.append(label)
             except Exception:
                 pass
+        # How much of the app's width the plots get: a root without sizing_mode="stretch_width" squeezes every plot.
+        try:
+            box = app.bounding_box() or {"x": 0, "width": 1280}
+            plots = [bb for c in app.locator("canvas:visible").all()[:60] for bb in [c.bounding_box()] if bb and bb["height"] > 40]
+            roots = app.locator(".bk-Tabs")
+            root = roots.first.bounding_box() if roots.count() else None
+            result.setdefault("layout", {})[title] = {
+                "app_width": round(box["width"]), "root_width": round(root["width"]) if root else None, "plots": len(plots),
+                "widest_plot": round(max((bb["width"] for bb in plots), default=0)),
+                "past_right_edge": sum(1 for bb in plots if bb["x"] + bb["width"] > box["x"] + box["width"] + 8)}
+        except Exception:
+            pass
         name = f"tab-{index + 1}.jpg"
         app.screenshot(path=str(out / name), type="jpeg", quality=70)
         after = f", after pressing {', '.join(pressed)}" if pressed else ""
@@ -144,7 +156,8 @@ def server_errors(log_text: str, limit: int = 4) -> list[str]:
 def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
     """Screenshots of the page and each tab, after pressing each tab's action buttons.
 
-    Returns {"shots", "console_errors", "app_rendered", "missing_tabs", "pressed"} or {"error"}."""
+    Returns {"shots", "console_errors", "app_rendered", "missing_tabs", "pressed", "layout"} or {"error"}; `layout`
+    per tab: app_width, root_width (the Tabs), plots, widest_plot, past_right_edge (pixels and counts)."""
     titles = list(tab_titles[:MAX_TABS]) or [""]
     try:
         done = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles)],

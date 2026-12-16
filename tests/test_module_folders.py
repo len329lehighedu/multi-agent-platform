@@ -468,7 +468,12 @@ class VisualReviewTests(Helpers):
         class Fake(Scripted):
             def generate(inner, request):
                 if request.metadata.get("key") == "visual_review":
-                    inner.review = request.messages[0]["content"]
+                    content = request.messages[0]["content"]
+                    if "after the Builder fixed" in content[0]["text"]:  # the look after the fix: it is gone
+                        inner.relook = content[0]["text"]
+                        data = {"message": "Fixed.", "question": None, "handoff_summary": "fixed", "artifact": {"verdict": "looks_right", "issues": []}}
+                        return ModelResponse(text=_json.dumps(data), structured_output=data, usage={})
+                    inner.review = content
                     data = {"message": "One issue.", "question": None, "handoff_summary": "1 issue", "artifact": {"verdict": "fix", "issues": [
                         {"where": "page", "problem": "The storyline title is cut off.", "fix": "templates/fragment/storyline.html: shorten the title"}]}}
                     return ModelResponse(text=_json.dumps(data), structured_output=data, usage={})
@@ -491,14 +496,46 @@ class VisualReviewTests(Helpers):
         project = client.post("/api/v1/projects", json={"name": "Visual"}).get_json()
         run = self.finish(client, self.start(client, project["id"], "Build the module"))
         self.assertEqual(run["status"], "ready_for_review", run["events"][-4:])
-        self.assertEqual(captured, [["Train & Validate", "Test", "Predict"]])
+        # looked at again after the fix, by the Designer, told what it had found
+        self.assertEqual(captured, [["Train & Validate", "Test", "Predict"]] * 2)
+        self.assertIn("The storyline title is cut off.", provider.relook)
+        self.assertEqual([e["data"]["verdict"] for e in run["events"] if e["type"] == "visual.reviewed"], ["fix", "looks_right"])
         events = {e["type"]: e["data"] for e in run["events"]}
-        self.assertEqual(events["visual.reviewed"]["verdict"], "fix")
         self.assertTrue(events["visual.fixed"]["passed"])
         self.assertEqual((Path(project["module_dir"]) / "templates/fragment/storyline.html").read_text(), fixed_story)
         self.assertTrue(any(block.get("type") == "image" for block in provider.review))
         summary = [m["content"] for m in run["messages"] if m["role"] == "agent"][-1]
         self.assertIn("Visual review: 1 issue(s) found and fixed", summary)
+
+    def test_squeezed_plots_are_measured_fixed_and_measured_again(self):
+        """Live (damped pendulum, 2026-12-15): the root Tabs did not stretch, so every plot was 80-160px wide in a
+        1280px app; the Designer's fix was never looked at again and the module shipped that way."""
+        provider = Scripted()
+        provider.handlers["visual"] = lambda content: reply({"templates/fragment/storyline.html": "<div>fixed</div>\n"})
+        client = self.make_client({"fake": provider})
+        builder = client.application.extensions["module_foundry"]["builder"]
+        squeezed = {"app_width": 1280, "root_width": 480, "plots": 3, "widest_plot": 160, "past_right_edge": 0}
+        wide = {"app_width": 1280, "root_width": 1240, "plots": 3, "widest_plot": 880, "past_right_edge": 0}
+        looks = iter([{"shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": [], "layout": {"Simulate": squeezed}},
+                      {"shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": [], "layout": {"Simulate": wide}}])
+        builder.screenshots = lambda run, out_dir, titles: next(looks)
+        project = client.post("/api/v1/projects", json={"name": "Squeezed"}).get_json()
+        run = self.finish(client, self.start(client, project["id"], "Build the module"))
+        self.assertEqual(len([e for e in run["events"] if e["type"] == "visual.captured"]), 2)
+        fix_request = [r for r in provider.requests if r.metadata.get("key") == "file_set:visual"][0]
+        self.assertIn("widest is 160px of the 1280px", fix_request.messages[0]["content"])
+        self.assertIn('Tabs(..., sizing_mode=\"stretch_width\")', fix_request.messages[0]["content"])
+
+    def test_the_design_kit_stretches_the_root_tabs(self):
+        from bokeh.document import Document
+        from bokeh.models import Div, TabPanel, Tabs
+        from module_platform.design_kit import MODULE_THEME
+        space: dict = {}
+        exec(MODULE_THEME, space)
+        doc, tabs = Document(), Tabs(tabs=[TabPanel(child=Div(text="x"), title="A")])
+        doc.theme = space["THEME"]
+        doc.add_root(tabs)
+        self.assertEqual(tabs.sizing_mode, "stretch_width")
 
     def test_an_app_that_does_not_draw_is_fixed_and_looked_at_again(self):
         provider = Scripted()

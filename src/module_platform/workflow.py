@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import json
 import time
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Condition, Thread
 
 from . import artifacts as checks
 from . import healing
@@ -32,6 +32,7 @@ from .layout import entry_stem
 from .workspaces import file_index, module_files, provided_files, provided_files_note
 
 MANAGER = "project_manager"
+RELEASE_WAIT = 3.0  # seconds a request waits for a run that is finishing
 
 REPLY_FORMAT = """
 Plan-only mode: do not write code, use tools, or claim anything was built, tested or run.
@@ -136,7 +137,7 @@ class PlanningWorkflow:
         self.default_provider = default_provider
         self.skills = skills
         self.schemas = schemas
-        self._lock = Lock()
+        self._lock = Condition()  # also signalled when a run is released
         self._active: set[str] = set()
 
     # -- entry point -------------------------------------------------------
@@ -146,7 +147,7 @@ class PlanningWorkflow:
         if not content.strip():
             raise ValueError("content is required")
         with self._lock:
-            if run_id in self._active:
+            if not self._lock.wait_for(lambda: run_id not in self._active, timeout=RELEASE_WAIT):
                 raise ValueError("this run is already working")
             run = self.orchestrator.store.get(run_id)
             paused = self._pending_pause(run)
@@ -172,6 +173,7 @@ class PlanningWorkflow:
         except Exception:
             with self._lock:
                 self._active.discard(run_id)
+                self._lock.notify_all()
             raise
         return run
 
@@ -190,7 +192,7 @@ class PlanningWorkflow:
     def retry(self, run_id: str, note: str = "") -> RunRecord:
         """`note` is the developer's guidance for the failed step's agent (shown to it on this retry only)."""
         with self._lock:
-            if run_id in self._active:
+            if not self._lock.wait_for(lambda: run_id not in self._active, timeout=RELEASE_WAIT):
                 raise ValueError("this run is already working")
             run = self.orchestrator.store.get(run_id)
             if not self.can_retry(run):
@@ -207,18 +209,21 @@ class PlanningWorkflow:
         except Exception:
             with self._lock:
                 self._active.discard(run_id)
+                self._lock.notify_all()
             raise
         return run
 
     def claim(self, run_id: str) -> None:
         with self._lock:
-            if run_id in self._active:
+            # A run that has just settled is released a moment after its last event: wait for that, not refuse.
+            if not self._lock.wait_for(lambda: run_id not in self._active, timeout=RELEASE_WAIT):
                 raise ValueError("this run is already working")
             self._active.add(run_id)
 
     def release(self, run_id: str) -> None:
         with self._lock:
             self._active.discard(run_id)
+            self._lock.notify_all()
 
     def artifacts(self, run: RunRecord) -> dict[str, dict]:
         return {e.data["name"]: e.data["artifact"] for e in run.events if e.type == "artifact.accepted"}
@@ -244,6 +249,7 @@ class PlanningWorkflow:
         finally:
             with self._lock:
                 self._active.discard(run_id)
+                self._lock.notify_all()
 
     def _run_healing(self, run_id: str, index: int, step: Step) -> bool:
         """Run a step; when its answer is rejected even after its repair, or the call fails in a way a new try can get past,

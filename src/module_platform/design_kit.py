@@ -194,6 +194,8 @@ THEME = Theme(json={
         "Grid": {"grid_line_color": "#eef1f4"},
         "Legend": {"label_text_font_size": "12px", "background_fill_alpha": 0.85, "border_line_color": "#e2e6ea",
                    "location": "top_right", "click_policy": "hide"},
+        # Tabs is the app's root: without this every stretch_width plot inside it is squeezed to a sliver.
+        "Tabs": {"sizing_mode": "stretch_width"},
     }
 })
 
