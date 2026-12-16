@@ -1090,7 +1090,8 @@ class ModuleBuilder:
             if errors:
                 found.append({"where": "Bokeh app", "problem": "The app does not draw in the browser; BokehJS reported: " + " | ".join(errors),
                               "fix": "Find the glyph or data source column the error names and fix the Python that fills it with the default "
-                                     "settings (an image glyph takes a list of 2-D arrays; every column of one source has the same length; no None or NaN-only columns)."})
+                                     "settings (an image glyph takes a list of 2-D arrays; every column of one source has the same length; no None or NaN-only columns; "
+                                     "'invalid color array' means a colour reads a column of numbers: use linear_cmap(column, palette, low, high))."})
             else:
                 found.append({"where": "page", "problem": "The Bokeh app does not appear on the page.",
                               "fix": "The entry must build every tab without errors at import time." if extends else

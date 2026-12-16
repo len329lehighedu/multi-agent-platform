@@ -229,11 +229,33 @@ if entry == "main.py":
 else:
     from bokeh.application.handlers.script import ScriptHandler
     handler = ScriptHandler(filename=str(module / entry))
-Application(handler).create_document()
+doc = Application(handler).create_document()
 if handler.failed:
     print(f"The module's {entry} failed to load as a Bokeh app: " + str(handler.error))
     print((handler.error_detail or "")[-1500:])
     sys.exit(1)
+
+# A colour read from a column of numbers (`color="density"`) passes every test, then BokehJS throws "invalid color
+# array" and the whole app stays blank, naming neither the plot nor the column (a live MCMC module shipped that way).
+from numbers import Number
+from bokeh.core.property.vectorization import Field, Unspecified
+from bokeh.models import ColumnDataSource, GlyphRenderer, Plot
+for renderer in doc.select({"type": GlyphRenderer}):
+    glyph, source = renderer.glyph, renderer.data_source
+    if not isinstance(source, ColumnDataSource):
+        continue
+    for name, value in sorted(glyph.properties_with_values(include_defaults=True).items()):
+        if not name.endswith("color") or not isinstance(value, Field) or value.transform is not Unspecified:
+            continue
+        first = next((x for x in list(source.data.get(value.field, []))[:50] if x is not None), None)
+        if isinstance(first, Number) and not isinstance(first, bool):
+            plot = next((p for p in doc.select({"type": Plot}) if renderer in p.renderers), None)
+            title = getattr(getattr(plot, "title", None), "text", "") or "untitled"
+            print(f"The module's {entry} failed to load as a Bokeh app: the {type(glyph).__name__} in the plot '{title}' takes its "
+                  f"{name} from column '{value.field}', which holds numbers ({first!r}); BokehJS then reports 'invalid color array' "
+                  f"and the app does not draw. A colour column needs CSS colour strings; to colour by a number use "
+                  f"`color=linear_cmap('{value.field}', palette, low, high)` from bokeh.transform.")
+            sys.exit(1)
 
 if (module / "flask_app.py").is_file():
     os.environ.setdefault("BOKEH_URL", "http://127.0.0.1:5006/" + Path(entry).stem)

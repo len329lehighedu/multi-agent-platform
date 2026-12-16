@@ -273,6 +273,34 @@ class HealingRules(unittest.TestCase):
         self.assertIn("Where the time was going", result["output"])
         self.assertRegex(result["output"], r"engine.py:4 in refit_once\n.*engine.py:6 in bootstrap")
 
+    def test_a_colour_read_from_a_column_of_numbers_fails_the_checks(self):
+        """Live (MCMC, 2026-12-16): `scatter(..., color="density")` passed every test, then BokehJS threw "invalid color
+        array" and the app stayed blank; three visual fixes guessed in the wrong file because the error names nothing."""
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        from module_platform import layout
+        head = ("from bokeh.io import curdoc\nfrom bokeh.models import ColumnDataSource\nfrom bokeh.plotting import figure\n"
+                "from bokeh.transform import linear_cmap\n"
+                "src = ColumnDataSource(dict(x=[1, 2], y=[1, 2], density=[0.1, 0.9], c=['#000000', '#ff0000']))\n")
+        cases = {"bad": "p = figure(title='Density')\np.scatter('x', 'y', source=src, color='density')\n",
+                 "good": "p = figure(title='Density')\np.scatter('x', 'y', source=src, color=linear_cmap('density', 'Viridis256', 0, 1))\n"
+                         "p.line('x', 'y', source=src, color='#123456')\np.scatter('x', 'y', source=src, color='c')\n"}
+        out = {}
+        for name, body in cases.items():
+            with tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "App.py").write_text(head + body + "curdoc().add_root(p)\n")
+                done = subprocess.run([sys.executable, "-c", layout.APP_LOAD_CHECK, folder, "App.py"], cwd=folder,
+                                      capture_output=True, text=True, timeout=120)
+                out[name] = (done.returncode, done.stdout)
+        self.assertEqual(out["good"][0], 0, out["good"][1])
+        self.assertEqual(out["bad"][0], 1)
+        self.assertIn("failed to load as a Bokeh app", out["bad"][1])
+        self.assertIn("plot 'Density'", out["bad"][1])
+        self.assertIn("column 'density', which holds numbers", out["bad"][1])
+        self.assertIn("linear_cmap('density'", out["bad"][1])
+
     def test_what_a_test_prints_does_not_hide_its_result(self):
         from module_platform.build import test_results
         output = ("test_a (tests.test_x.T.test_a) ... loading data\nok, 3 rows\nok\n"
