@@ -404,6 +404,9 @@ def _number(node, constants: dict):
     return None
 
 
+LAYOUT_LISTS = {"children", "tabs", "renderers", "select_tools", "tools"}
+
+
 def _test_facts(source: str, names: set[str]) -> dict[str, dict]:
     """For each named test function: the seeds it uses and every number it uses, directly or through module-level
     constants. Unparsable source gives {}."""
@@ -423,9 +426,12 @@ def _test_facts(source: str, names: set[str]) -> dict[str, dict]:
         if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names):
             continue
         numbers, seeds = [], []
+        # A position in the layout (`children[0]`) says where a widget is, never what is measured; a slice of data does.
+        places = {id(n) for sub in ast.walk(node) if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Attribute)
+                  and sub.value.attr in LAYOUT_LISTS and not isinstance(sub.slice, ast.Slice) for n in ast.walk(sub.slice)}
         for inner in ast.walk(node):
             value = _number(inner, constants)
-            if value is not None and not isinstance(inner, ast.UnaryOp):
+            if value is not None and not isinstance(inner, ast.UnaryOp) and id(inner) not in places:
                 numbers.append(value)
             if isinstance(inner, ast.Name) and inner.id in constants and SEED_NAMES.search(inner.id):
                 seeds.append(constants[inner.id])

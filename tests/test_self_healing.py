@@ -318,6 +318,18 @@ class HealingRules(unittest.TestCase):
         self.assertIn('`btn = Button(text="Go")`', second)
         self.assertNotIn("wrong widget", second)
 
+    def test_finding_a_widget_another_way_is_not_a_weaker_test(self):
+        """Live A/B (logistic map, 2026-12-22): the criterion said "outside the valid range 0 to 4", so the 0 in `children[0]`
+        counted as its threshold and the right repair (look the status Div up by type) was refused three runs in a row."""
+        from module_platform import artifacts
+        stated = artifacts.statement_numbers("r outside the valid range 0 to 4 shows a visible error")
+        before = ("def test_u7(self):\n    r = layout.children[0].children[2]\n    r.value = 4.5\n"
+                  "    status = layout.children[0].children[-1]\n    self.assertIn('r', status.text)\n    self.assertLess(x[:4].max(), 4)\n")
+        after = before.replace("layout.children[0].children[-1]", "list(layout.select({'type': Div}))[-1]")
+        self.assertEqual(artifacts.weakened_tests(before, after, {"test_u7"}, stated), [])
+        for weaker in (("x[:4]", "x[:2]"), ("max(), 4)", "max(), 9)")):  # data and thresholds are still protected
+            self.assertEqual(artifacts.weakened_tests(before, before.replace(*weaker), {"test_u7"}, stated), ["test_u7"])
+
     def test_no_criterion_question_while_other_tests_crash(self):
         """The output's tail showed one FAIL; four crashes were cut from it, and the developer was asked about a threshold."""
         from module_platform.build import ModuleBuilder
