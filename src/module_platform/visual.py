@@ -70,7 +70,9 @@ with sync_playwright() as p:
         page.wait_for_timeout(400)
 
     for index, title in enumerate(titles):
-        if index:
+        # Open every listed tab, the first one too: a feature's plan lists only its new tab, and a capture that
+        # assumed it was already open shot (and approved) the module's first tab instead (live pendulum feature).
+        if title and app.locator(".bk-tab").count():
             try:
                 # Only Bokeh's own tab headers: the same word often appears in the page text above the app.
                 header = app.locator(".bk-tab").filter(has_text=re.compile("^" + re.escape(title) + "$"))

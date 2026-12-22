@@ -617,6 +617,13 @@ class VisualReviewTests(Helpers):
         self.assertEqual(sorted(after), sorted(before))
         self.assertEqual([k for k in before if before[k] != after[k]], [])
 
+    def test_the_capture_opens_the_first_listed_tab_too(self):
+        """Live (pendulum feature, 2026-12-16): a feature's plan lists only its new tab; the capture skipped clicking the
+        first listed tab, so it shot the module's Simulate tab twice and the Designer approved a tab it never saw."""
+        from module_platform import visual
+        loop = visual.CAPTURE[visual.CAPTURE.index("for index, title in enumerate(titles):"):]
+        self.assertNotIn("if index:", loop[:loop.index("header.first.click")])
+
     def test_the_capture_hears_the_bokeh_server_from_the_start(self):
         """Live (logistic map, 2026-12-16): the reply listener was added after the page had opened Bokeh's websocket, so
         it heard nothing and every button waited the full 45 s: 190 s a capture instead of about 17 s."""
