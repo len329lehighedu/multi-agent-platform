@@ -81,6 +81,7 @@ the intended effect; "request" when what was asked cannot be done with this data
 a scientific check.
 """
 CONTINUE_LIMIT = 4  # times a developer can let the Builder continue from a failed attempt in one run
+SECOND_OPINIONS = 2  # strong-model readings of a criterion per run; after that the developer is asked
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
 GAP_LIMIT = 15  # planned test cases the Builder is asked to cover after QA, at most
 VISUAL_ROUNDS = 2  # fixes of what the browser shows before the build reports what is still wrong
@@ -1040,6 +1041,8 @@ class ModuleBuilder:
                        + self._repair_files(module, existing, result["output"], {f["path"] for f in file_set["files"]})
                        + self._same_failure_note(run_id, result["output"])
                        + (f"\n\n{hint}" if hint else "")
+                       + (f"\n\nA stronger reader checked whether the criterion can be met as written, and says it can: {advice}"
+                          if (advice := self._criterion_advice(run_id)[0]) else "")
                        + "\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, or checks the result of an action it never performs (asserts that a model was trained without calling the Train handler), fix the test so it performs the action; never weaken what it asserts about the science, and never change a criterion test's seed, threshold, sample size or inputs to make it pass. Reply with the JSON object described in your instructions.")
             try:
                 fix = self._builder(run_id, f"{label} repair {round_number + 1}", context, known, initial=False, existing=existing, kind="repair")
@@ -1309,7 +1312,12 @@ class ModuleBuilder:
     def _asked_before(self, run_id: str) -> bool:
         return any(e.type == "criterion.question" for e in self.store.get(run_id).events)
 
-    def _criterion_proposal(self, run_id: str, module: Path, known: dict, result: dict) -> dict | None:
+    def _criterion_proposal(self, run_id: str, module: Path, known: dict, result: dict, first: dict | None = None) -> dict | None:
+        """A question for the developer when a criterion, not the code, is the problem; None to keep repairing.
+
+        A fast model gives up on a threshold too soon (live A/B, 2026-12-22: it called one unreachable in half its runs; a
+        better estimator met it). So before the developer is interrupted the strong model reads the same evidence
+        (`first`: the fast model's proposal); when it disagrees, its reason goes to the next repair instead."""
         ids = self.criterion_failures(result["output"], known["task_spec"], known.get("test_plan"), result.get("tests"))
         if not ids:
             return None
@@ -1323,30 +1331,46 @@ class ModuleBuilder:
             "Failing acceptance criteria:\n" + "\n".join(f"- {cid}: {statements.get(cid, '')}" for cid in ids),
             f"Real test output (tail):\n{result['output']}",
             "Relevant files:\n" + self._repair_files(module, existing, result["output"], set()),
+            *([f"A first reader answered: threshold, because {first['reason']} (proposed: {first.get('proposed', '')}). Do not take its word. Can the "
+               "module meet the criterion as written with a better estimator, a finer default setting or another algorithm? Then the "
+               "verdict is code_bug, and `reason` says exactly what to change and where. Answer threshold only if nothing in the module can."] if first else []),
             "Reply with the JSON object described in your instructions.",
         ])
-        self._emit(run_id, "agent.started", {"agent_id": "builder", "step": "criterion check", "skills": list(composed.skills),
+        step = "criterion second opinion" if first else "criterion check"
+        self._emit(run_id, "agent.started", {"agent_id": "builder", "step": step, "skills": list(composed.skills),
                                              "references": list(composed.references), "prompt_tokens_est": composed.tokens_est})
         started = time.monotonic()
         try:
             response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
                 run_id, "builder", system, ({"role": "user", "content": context},),
-                metadata={"json": True, "tier": agent.tier, "purpose": "diagnosis", "key": "criterion_proposal", "project_id": run.project_id}))
+                metadata={"json": True, "tier": "strong" if first else agent.tier, "purpose": "diagnosis", "key": "criterion_proposal", "project_id": run.project_id}))
             reply = parse_agent_reply(response)
         except Exception as error:  # a failed proposal only means: keep repairing as before
             self._emit(run_id, "criterion.checked", {"verdict": "unavailable", "error": str(error)[:200]})
-            return None
-        self._emit(run_id, "agent.completed", {"agent_id": "builder", "step": "criterion check", "usage": response.usage,
+            return first  # no second opinion to be had: the developer decides
+        self._emit(run_id, "agent.completed", {"agent_id": "builder", "step": step, "usage": response.usage,
                                                "latency_ms": int((time.monotonic() - started) * 1000), "attempts": 1})
         proposal = reply.get("artifact")
         errors = ["artifact: an object is required"] if not isinstance(proposal, dict) else self.w.schemas.validate("criterion_proposal", proposal)
         if not errors:
             errors = checks.check_criterion_proposal(proposal, ids, result["output"])
         verdict = proposal.get("verdict") if isinstance(proposal, dict) else None
-        self._emit(run_id, "criterion.checked", {"verdict": verdict, "errors": errors[:4], "criteria": ids})
-        if errors or verdict != "threshold":
+        reachable = bool(first and verdict == "code_bug" and str(proposal.get("reason", "")).strip())
+        self._emit(run_id, "criterion.checked", {"verdict": verdict, "errors": errors[:4], "criteria": ids,
+                                                 **({"second_opinion": True} if first else {}), **({"advice": proposal["reason"][:600]} if reachable else {})})
+        if reachable:
             return None
-        return {**proposal, "statement": statements.get(proposal["criterion_id"], "")}
+        if errors or verdict != "threshold":
+            return first
+        proposal = {**proposal, "statement": statements.get(proposal["criterion_id"], "")}
+        if first or agent.tier == "strong" or self._criterion_advice(run_id)[1] >= SECOND_OPINIONS:
+            return proposal
+        return self._criterion_proposal(run_id, module, known, result, first=proposal)
+
+    def _criterion_advice(self, run_id: str) -> tuple[str, int]:
+        """What the strong model said would meet the criterion, and how many times it was asked in this run."""
+        seen = [e.data for e in self.store.get(run_id).events if e.type == "criterion.checked" and e.data.get("second_opinion")]
+        return next((d["advice"] for d in reversed(seen) if d.get("advice")), ""), len(seen)
 
     def _ask_criterion(self, run_id: str, proposal: dict, label: str) -> None:
         run = self.store.get(run_id)

@@ -24,10 +24,10 @@ def build_with_strict_test(_text):
     return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
 
 
-def proposal(verdict="threshold", measured="best degree 8", criterion="AC1"):
+def proposal(verdict="threshold", measured="best degree 8", criterion="AC1", reason="With 30 noisy points the best degree is 7 or 8 on most seeds."):
     data = {"message": "Checked.", "question": None, "handoff_summary": "Checked.",
             "artifact": {"verdict": verdict, "criterion_id": criterion, "measured": measured, "current": "3 to 6",
-                         "proposed": "3 to 9", "reason": "With 30 noisy points the best degree is 7 or 8 on most seeds."}}
+                         "proposed": "3 to 9", "reason": reason}}
     return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
 
 
@@ -100,8 +100,29 @@ class CriterionQuestionTests(Helpers):
         run = self.wait_settled(client, run_id)
         self.assertIn("criterion.kept", self.types(run))
         self.assertEqual(run["status"], "needs_review")
-        self.assertEqual(provider.proposals, 1, "only one question per build")
+        self.assertEqual(self.types(run).count("criterion.question"), 1, "only one question per build")
+        self.assertEqual(provider.proposals, 2, "the fast model's reading and the strong model's, once each")
         self.assertGreater(provider.builder_calls.count("repair"), 1)
+
+    def test_a_second_opinion_that_disagrees_goes_to_the_builder_not_the_developer(self):
+        """Live A/B (logistic map, 2026-12-22): the fast model called a reachable criterion unreachable in half its runs."""
+        answers, repairs = [], []
+
+        def answer():
+            answers.append(1)
+            return proposal() if len(answers) % 2 else proposal(verdict="code_bug", reason="Fit the slope from the first step instead.")
+
+        def repair(text):
+            repairs.append(text)
+            return reply({CRITERION_TEST: criterion_test(6)}, "kept the criterion")
+
+        client, run_id, run = self.build(self.provider(on_proposal=answer, on_repair=repair))
+        checked = [e["data"] for e in run["events"] if e["type"] == "criterion.checked"]
+        self.assertEqual([(c["verdict"], c.get("second_opinion", False)) for c in checked[:2]], [("threshold", False), ("code_bug", True)])
+        self.assertNotIn("Fit the slope from the first step", repairs[0])
+        self.assertIn("Fit the slope from the first step", repairs[1])
+        # Two disagreements are the limit: then the developer is asked rather than the build going round in circles.
+        self.assertLessEqual(sum(bool(c.get("second_opinion")) for c in checked), 2)
 
     def test_code_bug_verdict_does_not_ask(self):
         client, run_id, run = self.build(self.provider(on_proposal=lambda: proposal(verdict="code_bug")))
