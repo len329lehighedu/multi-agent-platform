@@ -371,7 +371,7 @@ class ModuleBuilder:
         try:
             response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
                 run_id, "builder", f"{composed.text}\n\n{DIAGNOSE_FORMAT}", ({"role": "user", "content": context},),
-                metadata={"json": True, "tier": agent.tier, "key": "diagnosis", "project_id": run.project_id}))
+                metadata={"json": True, "tier": agent.tier, "purpose": "repair", "key": "diagnosis", "project_id": run.project_id}))
             artifact = parse_agent_reply(response).get("artifact")
         except Exception as error:
             self._emit(run_id, "build.diagnosed", {"label": label, "available": False, "error": str(error)[:200]})
@@ -758,12 +758,12 @@ class ModuleBuilder:
 
     def _weakened(self, module: Path, known: dict, result: dict, fix: dict, redesign: bool = False) -> list[str]:
         """Failing criterion tests whose numbers this repair changes (see artifacts.weakened_tests)."""
-        ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}), known.get("test_plan"), result.get("tests"))
+        ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}), known.get("test_plan"), result.get("tests"), partial=True)
         if not ids:
             return []
         stated = set().union(*(checks.statement_numbers(c.get("statement", "")) for c in known["task_spec"].get("acceptance_criteria", [])
                                if c.get("id") in ids))
-        failing = set(reports.failing_tests(result.get("output", ""))[0])
+        failing = set(reports.failing_tests(result.get("output", ""))[0]) | {t["name"] for t in result.get("tests") or [] if t.get("status") == "FAIL"}
         found: list[str] = []
         for item in fix.get("files", []):
             path = module / item["path"]
@@ -841,7 +841,7 @@ class ModuleBuilder:
             attempt += 1
             try:
                 response = self.w.providers[self.w._provider_id(run)].generate(
-                    ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, "key": f"file_set:{kind}", "project_id": run.project_id}))
+                    ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, **({"purpose": "repair"} if kind in ("repair", "visual") else {}), "key": f"file_set:{kind}", "project_id": run.project_id}))
             except ProviderError as error:
                 # Cut off at the output limit: keep every file that came through complete and ask only for the rest.
                 salvaged = salvage_files(error.partial) if healing.CUT_OFF.search(str(error)) else []
@@ -977,9 +977,13 @@ class ModuleBuilder:
             if weakened:
                 # Moving a criterion test's seed or threshold until it passes is not a fix (a live SEIR run swapped seed 42
                 # for 0): refuse it, and let the developer decide on the threshold when the Builder thinks it is the problem.
+                # Only the test files that do so are refused: the rest of the repair (a crash fixed in a tab) is kept.
+                kept = [f for f in fix["files"] if not self._weakened(module, known, result, {"files": [f]}, redesign)]
+                kept = kept if any(not f["path"].startswith("tests/") for f in kept) else []
                 self._emit(run_id, "build.repair_refused", {"label": label, "round": round_number + 1, "tests": weakened,
-                                                            "reason": "changed the numbers of a failing criterion test"})
-                if allow_question and not asked and not self._asked_before(run_id):
+                                                            "reason": "changed the numbers of a failing criterion test",
+                                                            **({"kept": [f["path"] for f in kept]} if kept else {})})
+                if not kept and allow_question and not asked and not self._asked_before(run_id):
                     asked = True
                     proposal = self._criterion_proposal(run_id, module, known, result)
                     if proposal:
@@ -987,7 +991,9 @@ class ModuleBuilder:
                 hint = (hint + "\n\n" if hint else "") + (
                     f"Your earlier repair changed the seed, threshold or inputs of {', '.join(weakened)} and was refused: that changes "
                     "what the criterion measures. Make the code meet the criterion as written.")
-                continue
+                if not kept:
+                    continue
+                fix = {**fix, "files": kept}
             self._apply(run_id, module, fix, f"{label} repair {round_number + 1}")
             self._stage(run_id, RunStage.QA, f"{label}: re-running tests")
             result = self._run_checks(module)
@@ -1190,12 +1196,18 @@ class ModuleBuilder:
     # -- criterion questions ------------------------------------------------
 
     @staticmethod
-    def criterion_failures(output: str, task_spec: dict, test_plan: dict | None = None, tests: list | None = None) -> list[str]:
+    def criterion_failures(output: str, task_spec: dict, test_plan: dict | None = None, tests: list | None = None,
+                           partial: bool = False) -> list[str]:
         """Criterion IDs behind the failing tests, or [] when any failure is a crash or an unnamed test. A test is
         tied to a criterion by the ID in its name (`test_ac3_...`), by the test_plan case it is named after
-        (`test_tc_sci_21_...` -> that case's criterion_ids), or by the IDs its docstring names."""
-        failed, errored = reports.failing_tests(output)
-        if errored or not failed or "failed to load as a Bokeh app" in output or "The Flask page" in output:
+        (`test_tc_sci_21_...` -> that case's criterion_ids), or by the IDs its docstring names.
+        `partial`: the criteria of the failing tests that name one, whatever else fails."""
+        failed, errored = (list(found) for found in reports.failing_tests(output))
+        for test in tests or []:  # the tail may have cut a crash's block: a live build asked about a threshold with 4 tests crashing
+            bucket = {"FAIL": failed, "ERROR": errored}.get(test.get("status"))
+            if bucket is not None and test["name"] not in bucket:
+                bucket.append(test["name"])
+        if not failed or (not partial and (errored or "failed to load as a Bokeh app" in output or "The Flask page" in output)):
             return []
         ids = checks.criterion_ids(task_spec)
         cases = [(case_test_name(c["id"]), [cid for cid in c.get("criterion_ids", []) if cid in ids])
@@ -1208,7 +1220,7 @@ class ModuleBuilder:
                 matched = next((crit for stem, crit in cases if crit and (name == stem or name.startswith(stem + "_"))), [])
             if not matched:  # the criterion its docstring names: "T21 (AC2/AC3): the 95% interval covers ..."
                 matched = [cid for cid in ids if re.search(rf"\b{re.escape(cid)}\b", docs.get(name, ""))]
-            if not matched:
+            if not matched and not partial:
                 return []
             found.update(matched)
         return sorted(found)
@@ -1238,7 +1250,7 @@ class ModuleBuilder:
         try:
             response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
                 run_id, "builder", system, ({"role": "user", "content": context},),
-                metadata={"json": True, "tier": agent.tier, "key": "criterion_proposal", "project_id": run.project_id}))
+                metadata={"json": True, "tier": agent.tier, "purpose": "repair", "key": "criterion_proposal", "project_id": run.project_id}))
             reply = parse_agent_reply(response)
         except Exception as error:  # a failed proposal only means: keep repairing as before
             self._emit(run_id, "criterion.checked", {"verdict": "unavailable", "error": str(error)[:200]})
@@ -1654,9 +1666,18 @@ def failure_digest(output: str) -> str:
         if not head:
             continue
         body = block.split("\n" + "-" * 70, 1)[-1]
-        frames = [f for f in re.findall(r'File "([^"]+)", line (\d+), in (\w+)', body) if "site-packages" not in f[0] and "/lib/python" not in f[0]]
+        frames = [f for f in re.findall(r'File "([^"]+)", line (\d+), in (\w+)(?:\n    (?!File ")\s*(\S[^\n]*))?', body)
+                  if "site-packages" not in f[0] and "/lib/python" not in f[0]]
         error = next((l.strip() for l in reversed(body.strip().splitlines()) if re.match(r"\s*\w+(\.\w+)*(Error|Exception|Warning)?:|\s*\w+Error\b", l)), "")
         where = f" [at {Path(frames[-1][0]).name}:{frames[-1][1]} in {frames[-1][2]}]" if frames else ""
+        code = frames[-1][3][:160] if frames else ""
+        if code:
+            where += f" at the line `{code}`"
+        # "unexpected attribute 'text' to Button" reads like Button(text=...), but on a line that only reads `.text` it is
+        # the wrong object (a live Haiku build rewrote the tab's buttons six times; the test had picked the wrong child).
+        wrong = re.search(r"unexpected attribute '(\w+)' to (\w+)", error)
+        if wrong and code and f"{wrong.group(2)}(" not in code and f".{wrong.group(1)}" in code:
+            where += f" (this line reads .{wrong.group(1)} on a {wrong.group(2)}: it holds the wrong widget, so fix how it is looked up)"
         lines.append(f"- {head.group(1)} {head.group(2)} ({head.group(3).rsplit('.', 1)[0]}): {error[:200]}{where}")
     return f"{len(lines)} failing test(s):\n" + "\n".join(lines[:20]) if len(lines) > 1 else ""
 

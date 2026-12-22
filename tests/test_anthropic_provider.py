@@ -1,9 +1,11 @@
 """Offline tests for the Claude adapter: a fake client stands in for the API (no spend)."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from module_platform.providers import AnthropicProvider, ModelRequest, ProviderError
 from module_platform.providers.anthropic_provider import cost_usd
@@ -104,6 +106,25 @@ class AnthropicProviderTests(unittest.TestCase):
         provider.generate(request("strong"))
         self.assertEqual(client.calls[0]["thinking"], {"type": "disabled"})
         self.assertNotIn("thinking", client.calls[1])
+
+    def test_repairs_can_use_their_own_model_and_effort(self):
+        def repair():
+            return ModelRequest("r1", "builder", "system", ({"role": "user", "content": "hi"},),
+                                metadata={"json": True, "tier": "fast", "purpose": "repair", "key": "file_set:repair"})
+        client = FakeClient()
+        provider = self.provider(client)
+        with mock.patch.dict(os.environ):
+            for name in ("CLAUDE_MODEL_REPAIR", "CLAUDE_EFFORT_REPAIR"):
+                os.environ.pop(name, None)
+            provider.generate(repair())
+            os.environ["CLAUDE_MODEL_REPAIR"] = "claude-sonnet-5-5"
+            provider.generate(repair())
+            provider.generate(request("fast"))
+        same, sonnet, build = client.calls
+        self.assertEqual((same["model"], same["output_config"]["effort"]), ("claude-haiku-5-5", "medium"))
+        self.assertEqual((sonnet["model"], sonnet["output_config"]["effort"]), ("claude-sonnet-5-5", "low"))
+        self.assertNotIn("thinking", sonnet)  # Sonnet 5.5 answers 400 to disabled thinking
+        self.assertEqual(build["model"], "claude-haiku-5-5")
 
     def test_truncated_reply_is_saved_for_diagnosis(self):
         debug = self.dir / "debug"

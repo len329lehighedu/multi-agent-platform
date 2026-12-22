@@ -181,8 +181,8 @@ class HealingRules(unittest.TestCase):
         from module_platform.build import failure_digest
         block = "=" * 70 + "\n{kind}: {name} (test_m.T.{name})\n" + "-" * 70 + "\nTraceback (most recent call last):\n  File \"/m/tabs/a.py\", line {line}, in f\n    x()\n{error}\n"
         output = "EF\n" + block.format(kind="ERROR", name="test_a", line=3, error="KeyError: 'fit'") + block.format(kind="FAIL", name="test_b", line=9, error="AssertionError: 1 != 2")
-        self.assertEqual(failure_digest(output), "2 failing test(s):\n- ERROR test_a (test_m.T): KeyError: 'fit' [at a.py:3 in f]\n"
-                                                 "- FAIL test_b (test_m.T): AssertionError: 1 != 2 [at a.py:9 in f]")
+        self.assertEqual(failure_digest(output), "2 failing test(s):\n- ERROR test_a (test_m.T): KeyError: 'fit' [at a.py:3 in f] at the line `x()`\n"
+                                                 "- FAIL test_b (test_m.T): AssertionError: 1 != 2 [at a.py:9 in f] at the line `x()`")
 
     def test_an_error_a_handler_hides_in_its_status_reaches_the_test_output(self):
         import tempfile
@@ -301,6 +301,33 @@ class HealingRules(unittest.TestCase):
         self.assertIn("column 'density', which holds numbers", out["bad"][1])
         self.assertIn("linear_cmap('density'", out["bad"][1])
 
+    def test_the_digest_shows_the_line_and_names_a_wrong_widget(self):
+        """Live A/B (logistic map, 2026-12-22): the test read `.text` on a Button it had picked by position; the digest said
+        only "unexpected attribute 'text' to Button" and six repairs rewrote Button(...) calls that were right."""
+        from module_platform.build import failure_digest
+        bar, dash = "=" * 70, "-" * 70
+        def block(name, line, error):
+            return (f"\n{bar}\nERROR: {name} (test_ui.T.{name})\n{dash}\nTraceback (most recent call last):\n"
+                    f'  File "/m/tests/test_ui.py", line 46, in {name}\n    {line}\n      ^^^^\n'
+                    f'  File "/v/site-packages/bokeh/core/has_props.py", line 370, in __getattr__\n    raise AttributeError(x)\n{error}\n')
+        error = "AttributeError: unexpected attribute 'text' to Button, possible attributes are align, label"
+        digest = failure_digest(block("test_a", 'self.assertIn("r_hat", status.text)', error) + block("test_b", 'btn = Button(text="Go")', error))
+        first, second = digest.splitlines()[1:3]
+        self.assertIn('`self.assertIn("r_hat", status.text)`', first)
+        self.assertIn("holds the wrong widget", first)
+        self.assertIn('`btn = Button(text="Go")`', second)
+        self.assertNotIn("wrong widget", second)
+
+    def test_no_criterion_question_while_other_tests_crash(self):
+        """The output's tail showed one FAIL; four crashes were cut from it, and the developer was asked about a threshold."""
+        from module_platform.build import ModuleBuilder
+        spec = {"acceptance_criteria": [{"id": "AC5", "statement": "slope within 0.15"}]}
+        output = "FAIL: test_ac5_slope (test_m.T.test_ac5_slope)\nAssertionError: 0.4 not less than 0.15"
+        tests = [{"name": "test_ac5_slope", "status": "FAIL"}, {"name": "test_u3", "status": "ERROR"}]
+        self.assertEqual(ModuleBuilder.criterion_failures(output, spec, None, tests[:1]), ["AC5"])
+        self.assertEqual(ModuleBuilder.criterion_failures(output, spec, None, tests), [])
+        self.assertEqual(ModuleBuilder.criterion_failures(output, spec, None, tests, partial=True), ["AC5"])
+
     def test_what_a_test_prints_does_not_hide_its_result(self):
         from module_platform.build import test_results
         output = ("test_a (tests.test_x.T.test_a) ... loading data\nok, 3 rows\nok\n"
@@ -408,6 +435,26 @@ class SelfHealingTests(Helpers):
         self.assertEqual([e["data"]["attempt"] for e in run["events"] if e["type"] == "build.continued"], [1, 2, 3])
         self.assertNotIn("Earlier diagnoses", provider.diagnoses[0])
         self.assertIn("fit_line returns zeros", provider.diagnoses[2].split("Earlier diagnoses", 1)[1])
+
+    def test_a_refused_test_edit_does_not_throw_away_the_rest_of_the_repair(self):
+        """Live A/B (logistic map, 2026-12-22): the first repair fixed code and also changed a protected test; all of it was dropped."""
+        client = self.make_client({"replay": Tweaked()})
+        run_id = client.post("/api/v1/runs", json={"goal": "x"}).get_json()["id"]
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "x"})
+        self.wait_settled(client, run_id)
+        builder = client.application.extensions["module_foundry"]["builder"]
+        run = builder.store.get(run_id)
+        fix = {"files": [{"path": "engine/a.py", "content": "x = 1\n"}, {"path": "tests/test_a.py", "content": "y"}], "notes": ""}
+        applied, failing = [], {"passed": False, "output": "FAIL: test_a", "tests": []}
+        with mock.patch.multiple(builder, _stage=mock.DEFAULT, _builder=mock.Mock(return_value=fix), _design_context=mock.Mock(return_value=""),
+                                 _repair_files=mock.Mock(return_value=""), _run_checks=mock.Mock(return_value={"passed": True, "output": "", "tests": []}),
+                                 _apply=lambda _run, _module, change, _label: applied.append([f["path"] for f in change["files"]]),
+                                 _weakened=lambda _m, _k, _r, change, _d=False: ["test_a"] if any(f["path"].startswith("tests/") for f in change["files"]) else []):
+            result, _ = builder._check_and_repair(run_id, builder.module_dir(run), {}, {"files": [], "notes": ""}, "build", result=failing)
+        self.assertTrue(result["passed"])
+        self.assertEqual(applied, [["engine/a.py"]])
+        refused = [e.data for e in builder.store.get(run_id).events if e.type == "build.repair_refused"]
+        self.assertEqual((refused[0]["tests"], refused[0]["kept"]), (["test_a"], ["engine/a.py"]))
 
     def test_a_repair_answer_that_never_validates_loses_one_round_not_the_build(self):
         repairs = {"n": 0}

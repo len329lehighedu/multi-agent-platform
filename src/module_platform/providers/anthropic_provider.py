@@ -3,6 +3,8 @@
 Models by tier: the agent manifest marks each agent "fast" or "strong".
   fast   -> CLAUDE_MODEL_FAST   (default claude-haiku-5-5)
   strong -> CLAUDE_MODEL_STRONG, else CLAUDE_MODEL (default claude-sonnet-5-5)
+Repairs (request metadata `purpose: "repair"`) use the agent's own tier unless CLAUDE_MODEL_REPAIR names a
+model for them, at CLAUDE_EFFORT_REPAIR (default low).
 
 Every call is priced from its real usage and added to a persistent ledger. Calls stop with a
 clear error once the ledger reaches the total budget (CLAUDE_BUDGET_USD, default 90) or one
@@ -145,17 +147,22 @@ class AnthropicProvider:
         tier = request.metadata.get("tier")
         tier = tier if tier in DEFAULTS else "strong"
         model = self._model_for(tier)
+        effort = os.getenv(f"CLAUDE_EFFORT_{tier.upper()}", EFFORT[tier])
+        repair_model = os.getenv("CLAUDE_MODEL_REPAIR") if request.metadata.get("purpose") == "repair" else None
+        if repair_model:
+            model, effort = repair_model, os.getenv("CLAUDE_EFFORT_REPAIR", "low")
         big = str(request.metadata.get("key", "")).startswith("file_set")
         params = dict(
             model=model,
             max_tokens=32000 if big else 16000,
             system=[{"type": "text", "text": request.system_prompt, "cache_control": {"type": "ephemeral"}}],
             messages=[{"role": m["role"], "content": m["content"]} for m in request.messages],
-            output_config={"effort": os.getenv(f"CLAUDE_EFFORT_{tier.upper()}", EFFORT[tier])},
+            output_config={"effort": effort},
             cache_control={"type": "ephemeral"},
         )
         # Fast-tier models write JSON files directly; hidden thinking only burns the output budget.
-        if tier == "fast" and os.getenv("CLAUDE_THINKING_FAST", "off") == "off":
+        # Only Haiku: Sonnet 5.5 and Opus 5.5 refuse disabled thinking.
+        if tier == "fast" and "haiku" in model and os.getenv("CLAUDE_THINKING_FAST", "off") == "off":
             params["thinking"] = {"type": "disabled"}
         try:
             with self._get_client().messages.stream(**params) as stream:
