@@ -371,7 +371,7 @@ class ModuleBuilder:
         try:
             response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
                 run_id, "builder", f"{composed.text}\n\n{DIAGNOSE_FORMAT}", ({"role": "user", "content": context},),
-                metadata={"json": True, "tier": agent.tier, "purpose": "repair", "key": "diagnosis", "project_id": run.project_id}))
+                metadata={"json": True, "tier": agent.tier, "purpose": "diagnosis", "key": "diagnosis", "project_id": run.project_id}))
             artifact = parse_agent_reply(response).get("artifact")
         except Exception as error:
             self._emit(run_id, "build.diagnosed", {"label": label, "available": False, "error": str(error)[:200]})
@@ -841,7 +841,7 @@ class ModuleBuilder:
             attempt += 1
             try:
                 response = self.w.providers[self.w._provider_id(run)].generate(
-                    ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, **({"purpose": "repair"} if kind in ("repair", "visual") else {}), "key": f"file_set:{kind}", "project_id": run.project_id}))
+                    ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, **({"purpose": repair_purpose(label)} if kind in ("repair", "visual") else {}), "key": f"file_set:{kind}", "project_id": run.project_id}))
             except ProviderError as error:
                 # Cut off at the output limit: keep every file that came through complete and ask only for the rest.
                 salvaged = salvage_files(error.partial) if healing.CUT_OFF.search(str(error)) else []
@@ -1250,7 +1250,7 @@ class ModuleBuilder:
         try:
             response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
                 run_id, "builder", system, ({"role": "user", "content": context},),
-                metadata={"json": True, "tier": agent.tier, "purpose": "repair", "key": "criterion_proposal", "project_id": run.project_id}))
+                metadata={"json": True, "tier": agent.tier, "purpose": "diagnosis", "key": "criterion_proposal", "project_id": run.project_id}))
             reply = parse_agent_reply(response)
         except Exception as error:  # a failed proposal only means: keep repairing as before
             self._emit(run_id, "criterion.checked", {"verdict": "unavailable", "error": str(error)[:200]})
@@ -1655,6 +1655,11 @@ def failing_set(result: dict) -> frozenset:
             error = re.findall(r"^(\w+(?:Error|Exception))\b", block, re.M)
             found.add((head.group(2), error[-1] if error else head.group(1)))
     return frozenset(found) or frozenset([output.strip()[:160]])
+
+
+def repair_purpose(label: str) -> str:
+    """The first repairs of a failure are ordinary; those of the self-fix loop or a continue follow repairs that did not help."""
+    return "hard_repair" if "(self-fix" in label or "(continued" in label else "repair"
 
 
 def failure_digest(output: str) -> str:

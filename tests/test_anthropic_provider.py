@@ -108,19 +108,24 @@ class AnthropicProviderTests(unittest.TestCase):
         self.assertNotIn("thinking", client.calls[1])
 
     def test_repairs_can_use_their_own_model_and_effort(self):
-        def repair():
+        def repair(purpose="repair"):
             return ModelRequest("r1", "builder", "system", ({"role": "user", "content": "hi"},),
-                                metadata={"json": True, "tier": "fast", "purpose": "repair", "key": "file_set:repair"})
+                                metadata={"json": True, "tier": "fast", "purpose": purpose, "key": "file_set:repair"})
         client = FakeClient()
         provider = self.provider(client)
         with mock.patch.dict(os.environ):
-            for name in ("CLAUDE_MODEL_REPAIR", "CLAUDE_EFFORT_REPAIR"):
+            for name in ("CLAUDE_MODEL_REPAIR", "CLAUDE_EFFORT_REPAIR", "CLAUDE_MODEL_DIAGNOSIS", "CLAUDE_MODEL_HARD_REPAIR"):
                 os.environ.pop(name, None)
             provider.generate(repair())
             os.environ["CLAUDE_MODEL_REPAIR"] = "claude-sonnet-5-5"
             provider.generate(repair())
             provider.generate(request("fast"))
-        same, sonnet, build = client.calls
+            del os.environ["CLAUDE_MODEL_REPAIR"]
+            os.environ["CLAUDE_MODEL_DIAGNOSIS"] = "claude-sonnet-5-5"  # only the thinking moves to the stronger model
+            for purpose in ("diagnosis", "repair", "hard_repair"):
+                provider.generate(repair(purpose))
+        same, sonnet, build = client.calls[:3]
+        self.assertEqual([c["model"].split("-")[1] for c in client.calls[3:]], ["sonnet", "haiku", "haiku"])
         self.assertEqual((same["model"], same["output_config"]["effort"]), ("claude-haiku-5-5", "medium"))
         self.assertEqual((sonnet["model"], sonnet["output_config"]["effort"]), ("claude-sonnet-5-5", "low"))
         self.assertNotIn("thinking", sonnet)  # Sonnet 5.5 answers 400 to disabled thinking
