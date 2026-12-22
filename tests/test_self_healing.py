@@ -347,7 +347,7 @@ class HealingRules(unittest.TestCase):
         """Live A/B (HMM and Ising, 2026-12-22): `width=CONTROL_WIDTH * 3` twice in a row made the page 1920px wide."""
         from module_platform import artifacts
         tab = ('# \u00e9 before the call\ntitle = "\u03b8"; a = figure(height=260, width=CONTROL_WIDTH * 3, title="\u03b8")\nimg = figure(width=340, height=340)\n'
-               'b = figure(width=700, sizing_mode="fixed")\nlayout = row(column(slider, width=320),\n    column(row(a, img),\n    ))\nc = df.column("x")\n')
+               'b = figure(width=700, sizing_mode="fixed")\nlayout = row(column(slider, width=320),\n    column(row(a, img),\n    ))\nc = df.column("x")\nleft = column(slider, button, width=CONTROL_WIDTH)\n')
         files = {"files": [{"path": "tabs/t.py", "content": tab}, {"path": "engine/e.py", "content": tab}, {"path": "tabs/bad.py", "content": "row(a"}]}
         self.assertEqual(artifacts.stretch_layout(files), ["tabs/t.py"])
         out = files["files"][0]["content"]
@@ -357,6 +357,7 @@ class HealingRules(unittest.TestCase):
         self.assertIn('row(a, img, sizing_mode="stretch_width")', out)
         self.assertIn('column(slider, width=320)', out)
         self.assertIn('c = df.column("x")', out)
+        self.assertIn("left = column(slider, button, width=CONTROL_WIDTH + 20)", out)  # its widgets' right edge was cut off
         compile(out, "t.py", "exec")
         self.assertEqual(artifacts.stretch_layout(files), [])  # nothing left to change
         self.assertEqual(files["files"][1]["content"], tab)

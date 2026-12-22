@@ -396,7 +396,7 @@ SMALL_PLOT = 450  # px: a plot this narrow (a square lattice, an image) keeps th
 
 def stretch_layout(file_set: dict) -> list[str]:
     """Let a new module's plots fill the page: in `tabs/`, a wide fixed-width figure becomes stretch_width, and so does a
-    row or column that sets no size. Two 960px plots in a row pushed whole apps past the right edge (live HMM, 2026-12-22),
+    row or column that sets no size; the controls column gets room for its widgets' margins. Two 960px plots in a row pushed whole apps past the right edge (live HMM, 2026-12-22),
     which cost a visual round to fix each time. Returns the files changed."""
     changed = []
     for item in file_set.get("files", []):
@@ -421,6 +421,10 @@ def stretch_layout(file_set: dict) -> list[str]:
                 width = keywords["width"]
                 if not (isinstance(width.value, ast.Constant) and isinstance(width.value.value, int) and width.value.value <= SMALL_PLOT):
                     edits.append((starts[width.lineno - 1] + width.col_offset, starts[width.end_lineno - 1] + width.end_col_offset, b'sizing_mode="stretch_width"'))
+            elif name == "column" and "width" in keywords and isinstance(keywords["width"].value, ast.Name) and keywords["width"].value.id == "CONTROL_WIDTH":
+                # Controls as wide as their column lost their right edge under its margins in every module.
+                width = keywords["width"].value
+                edits.append((starts[width.end_lineno - 1] + width.end_col_offset,) * 2 + (b" + 20",))
             elif name in ("row", "column") and isinstance(call.func, ast.Name) and call.args and "width" not in keywords:
                 end = starts[call.end_lineno - 1] + call.end_col_offset - 1  # before the closing bracket
                 comma = b"" if data[:end].rstrip().endswith(b",") else b", "

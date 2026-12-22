@@ -408,3 +408,81 @@ and the criterion question never came because the test was named after a plan ca
 
 Still for the developer by design: approving the plan, a criterion question (a threshold the Builder thinks is
 unreachable), and manual checks such as reading the page text.
+
+## Who should fix a broken build? (2026-12-22, budget $5)
+
+Question from the developer: would Sonnet 5.5 at low effort fix builds faster than Haiku 5.5, and is it worth its price
+(20 times Haiku's per token)? Two full builds from one prompt differ mostly by luck in the plan and the first draft, so
+each topic was planned and built **once**, frozen when its tests failed, and every model repaired an identical copy.
+
+### "Passed" was not the same as "fixed"
+
+The first tally had Haiku passing nearly everything for 2 to 4 cents. Comparing each passing copy's tests with the frozen
+ones showed how: it had loosened the failing test.
+
+| Module | Haiku, before the referee | Sonnet for every repair |
+| --- | --- | --- |
+| Logistic map | 0 honest passes: a tolerance of 0.15 became 0.45 or 0.5, or the run was made longer | 2 of 2 honest, $0.17 and $0.36 |
+| Double pendulum | 1 of 2 honest (it lowered the module's own default step); the other lowered it in the test only | stopped with a criterion question, $0.24 |
+| Ising | fair: the test's own number was wrong (theory gives -0.395, the test said below -0.5), $0.004 | fair, $0.08 |
+| Hidden Markov model | honest, no test touched, $0.02 | honest, $0.47 |
+
+The guard against this knew only the numbers a criterion states; these tolerances came from the test plan. The same thing
+happened in a live build on 2026-12-16 (logistic map: "the horizon tolerance is widened from 5 to 10 steps", written only
+in a repair's notes).
+
+### What changed
+
+- **The Tester rules on test changes.** When a repair takes a number or an assertion away from a failing test, the Tester on
+  the strong model sees that change, the criteria, the real failure and the engine code, and rules fair or not. Unfair edits
+  are dropped, the rest of the repair is kept, and the advice goes to the next repair. On 9 real edits with a known answer
+  it was right 8 times, for about $0.02 each. The ninth lowered the module's own default step, which a rule added since
+  allows; it now accepts that case for RK4 and still questions the midpoint method, where the test's constant is not tied
+  to the slider. Fair changes are listed in the build summary.
+- **A second opinion before the developer is asked.** Haiku called a reachable criterion unreachable in half its runs. The
+  strong model now reads the same evidence first; if it disagrees, its reason goes to the Builder (at most twice a run).
+- **Repairs see the line that crashed.** The digest said "unexpected attribute 'text' to Button" without the source line; six
+  repairs rewrote `Button(...)` calls while the test was reading `.text` on a widget it had picked by position.
+- **A refused test edit no longer drops the whole repair,** a widget's position (`children[0]`) no longer counts as a
+  criterion's number, and no criterion question is asked while other tests crash.
+
+With these, Haiku repaired the logistic map honestly in **3 of 3** runs, for $0.035 to $0.068 and 65 to 83 s, with no
+question to the developer: as fast as Sonnet for every repair, at about a fifth of the price. So Haiku stays the Builder,
+and the strong model is used where judgment decides. `CLAUDE_MODEL_REPAIR`, `CLAUDE_MODEL_HARD_REPAIR` and
+`CLAUDE_MODEL_DIAGNOSIS` can name another model for those steps; all are off by default.
+
+### Also found
+
+- **A fresh clone was missing half the platform.** scipy, scikit-learn and Playwright were in no requirements file, so a
+  clone had no ODE fits, no classifiers and no browser check, without a word. The lock now pins everything, there is an
+  `.env.example`, and the server says at startup what is missing.
+- **A feature's new tab was never looked at.** The capture skipped clicking the first listed tab, and a feature's plan lists
+  only its new one: the Designer approved a picture of another tab.
+- **Plots off the page.** Two plots of `width=CONTROL_WIDTH * 3` in a row pushed the whole app past the right edge (HMM, Ising).
+  Code now makes wide figures and unsized rows and columns in new modules stretch, so no visual round is spent on it.
+- **Right shape, wrong size.** The Ising module plotted a susceptibility N² = 65,536 times too large and passed all 20 tests,
+  which checked only its sign and peak position. The Tester now plans one case per plotted quantity that pins its magnitude.
+- **A false layout alarm.** A tab whose controls are all sliders read as 344px of empty space, and a repair was spent on it.
+- **A missing last brace** threw away a correct ruling; up to three closing brackets forgotten at the very end are now added.
+- **Prompt caching** saves less than expected: repairs re-send about 26,000 tokens each, but dropping the cache-write
+  surcharge would save only 12 %. Not changed.
+
+### Two full builds on the final code
+
+| Module | Result | Cost | Time |
+| --- | --- | --- | --- |
+| A/B testing and power (new topic) | built, 21 tests, every tab draws; 3,841 visitors per arm for 10 % to 12 % at 80 % power and 13.6 % false positives with five looks, both as the theory says | $0.13 | 6.2 min |
+| Ising (again) | stopped with one criterion question, and a right one: the plan's energy limit at T=6 contradicts the exact value (-0.354); the susceptibility formula is correct this time | $0.17 | 5.3 min to the question |
+
+The A/B-testing build ended `needs_repair` only for the false layout alarm above, fixed afterwards.
+
+### Still open
+
+- **Magnitudes.** The Ising plan checks energy and magnetization against exact values but still has no such case for heat
+  capacity or susceptibility: the rule is followed in part. A check by code (every plotted quantity named in a case with a
+  number) would be surer.
+- **Older modules.** Builds before this round may hold tests that a repair loosened. The build summary now lists such
+  changes; earlier ones can only be found in the repairs' notes.
+- **Small numbers.** Two or three runs per module and model show the pattern, not a rate.
+
+Spent: $4.22 of $5.
