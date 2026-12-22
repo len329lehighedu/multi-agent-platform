@@ -3,3 +3,12 @@ openai
 python-dotenv
 anthropic
 bokeh
+
+# What generated modules may import (environment.py offers the agents only what is installed)
+numpy
+scipy
+pandas
+scikit-learn
+
+# The browser check after a build (Google Chrome, or `playwright install chromium`)
+playwright

@@ -38,16 +38,25 @@ See [architecture.md](docs/architecture.md), [product-vision.md](docs/product-vi
 
 ## Run locally
 
-The first API adapter uses the already verified Flask dependency. The domain and orchestration packages do not depend on Flask.
+Needs Python 3.11 or newer and, for the browser check after each build, Google Chrome.
 
 ```bash
+git clone https://github.com/len329lehighedu/multi-agent-platform.git
+cd multi-agent-platform
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock.txt
 .venv/bin/python -m pip install -r requirements-modules.txt   # optional: PyTorch for modules such as PINNs
+.venv/bin/python -m playwright install chromium               # only without Google Chrome
+cp .env.example .env                                          # then put your API key in .env
 PYTHONPATH=src .venv/bin/python -m module_platform
 ```
 
-The API listens on `http://127.0.0.1:8080` by default. Open it to use the console.
+Open `http://127.0.0.1:8080` to use the console. Without a key, set `MODULE_FOUNDRY_PROVIDER=replay` in `.env`
+to see a recorded run for free. At startup the server says which provider it uses and whether the browser
+check is on; without it a module that passes its tests can still be blank in the browser.
+
+Your modules and your spending record stay in `var/` on your computer. The budget stops count only this
+copy's calls, so developers should each have their own API key, with its own limit in the Claude Console.
 
 Providers (the server picks one with `MODULE_FOUNDRY_PROVIDER`; the default is `replay`):
 

@@ -1,3 +1,4 @@
+import threading
 import unittest
 from pathlib import Path
 
@@ -118,13 +119,22 @@ class ProjectTests(Helpers):
         self.assertEqual([p["id"] for p in client.get("/api/v1/projects").get_json()["items"]], [other["id"]])
 
     def test_cannot_delete_a_project_while_a_run_is_working(self):
-        client = self.make_client({"replay": Tweaked()})
+        gate = threading.Event()  # the agents answer only once the delete was tried, however busy the machine is
+
+        class Waiting(Tweaked):
+            def generate(inner, request):
+                gate.wait(30)
+                return super().generate(request)
+
+        client = self.make_client({"replay": Waiting()})
+        self.addCleanup(gate.set)
         project = self.project(client)
         run = client.post("/api/v1/runs", json={"goal": "x", "project_id": project["id"]}).get_json()
         client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": "x"})
         response = client.delete(f"/api/v1/projects/{project['id']}")
         self.assertEqual(response.status_code, 400)
         self.assertIn("still working", response.get_json()["error"]["message"])
+        gate.set()
         self.wait_settled(client, run["id"])
 
 

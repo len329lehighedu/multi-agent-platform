@@ -28,6 +28,7 @@ from .artifacts import ArtifactSchemas
 from .build import ModuleBuilder
 from .preview import PreviewManager
 from . import visual
+from .environment import available_packages
 from . import reports
 from . import board
 
@@ -414,6 +415,24 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     return app
 
 
+def startup_notes(provider: str, wanted: str | None, browser: bool, packages: dict) -> list[str]:
+    """What a developer must know before the first run; each of these used to degrade silently on a fresh clone."""
+    notes = [f"Agents: {provider}" + (" (a free recorded run; set MODULE_FOUNDRY_PROVIDER=claude for live agents)" if provider == "replay" and not wanted else "")]
+    if wanted and wanted != provider:
+        notes.append(f"WARNING: MODULE_FOUNDRY_PROVIDER={wanted} is not available (is its API key in .env?), so runs use {provider}.")
+    notes.append("Browser check after a build: on" if browser else
+                 "WARNING: the browser check is off, so a module can pass its tests and still be blank. Install Google Chrome, "
+                 "or run: python -m playwright install chromium")
+    missing = [name for name in ("numpy", "scipy", "pandas", "scikit-learn") if name not in packages]
+    if missing:
+        notes.append(f"WARNING: agents cannot use {', '.join(missing)} (not installed). Run: python -m pip install -r requirements.lock.txt")
+    return notes
+
+
 def main() -> None:
     port = int(os.environ.get("PORT", "8080"))
-    create_app().run(host="127.0.0.1", port=port, debug=False)
+    app = create_app()
+    for note in startup_notes(app.extensions["module_foundry"]["workflow"].default_provider, os.environ.get("MODULE_FOUNDRY_PROVIDER"),
+                              visual.available(), available_packages()):
+        print(note, flush=True)
+    app.run(host="127.0.0.1", port=port, debug=False)
