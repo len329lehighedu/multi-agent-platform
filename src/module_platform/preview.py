@@ -38,21 +38,24 @@ class PreviewManager:
         self._starting: dict[str, Lock] = {}
         atexit.register(self.stop_all)
         if current_thread() is main_thread():
-            self._chain_sigterm()
+            for name in ("SIGTERM", "SIGHUP"):  # SIGHUP: the terminal window the platform runs in was closed
+                if hasattr(signal, name):
+                    self._chain(getattr(signal, name))
 
-    def _chain_sigterm(self) -> None:
-        """atexit does not run on SIGTERM, which would orphan the module processes: stop them first."""
-        previous = signal.getsignal(signal.SIGTERM)
+    def _chain(self, number: int) -> None:
+        """atexit does not run on these signals, which would orphan the module processes: stop them first."""
+        previous = signal.getsignal(number)
 
         def handler(signum, frame):
             self.stop_all()
             if callable(previous):
                 previous(signum, frame)
             else:
-                signal.signal(signal.SIGTERM, signal.SIG_DFL)
-                os.kill(os.getpid(), signal.SIGTERM)
+                signal.signal(number, signal.SIG_DFL)
+                os.kill(os.getpid(), number)
 
-        signal.signal(signal.SIGTERM, handler)
+        if previous != signal.SIG_IGN:  # started with nohup: closing the terminal must not stop it
+            signal.signal(number, handler)
 
     # -- public --------------------------------------------------------------
 
