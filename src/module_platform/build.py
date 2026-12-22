@@ -588,6 +588,9 @@ class ModuleBuilder:
         amended = self._amendments(run)
         if amended:
             text += "\n\nCriteria you changed during this build:\n" + "\n".join(f"- {a['criterion_id']}: {a['current']} -> {a['proposed']} (measured {a['measured']})" for a in amended)
+        fair = {name: why for e in run.events if e.type == "tests.judged" for name, why in (e.data.get("fair") or {}).items()}
+        if fair:  # the developer sees every expectation a repair changed (a live build widened one and said so only in a note)
+            text += "\n\nTests whose expected value a repair corrected (approved by the Tester):\n" + "\n".join(f"- {name}: {why}" for name, why in fair.items())
         run.append_message(Message.create("agent", text, agent_id=MANAGER))
         if run.stage != RunStage.REVIEW:
             run.transition(RunStage.REVIEW, "build verified")
@@ -844,7 +847,8 @@ class ModuleBuilder:
         unfair = [name for name in names if verdicts.get(name, {}).get("fair") is not True]
         reason = "; ".join(f"{name}: {str(verdicts.get(name, {}).get('reason') or 'no ruling, so the original stands')[:300]}" for name in (unfair or names))
         ruling = {"unfair": unfair, "paths": sorted({c["path"] for c in changes if c["test"] in unfair}), "reason": reason,
-                  "advice": str(artifact.get("advice") or "")[:500] if unfair else ""}
+                  "advice": str(artifact.get("advice") or "")[:500] if unfair else "",
+                  "fair": {name: str(verdicts[name].get("reason") or "")[:300] for name in names if name not in unfair}}
         self._emit(run_id, "tests.judged", {"tests": names, **ruling})
         return ruling
 

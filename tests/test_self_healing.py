@@ -544,6 +544,7 @@ class SelfHealingTests(Helpers):
     def test_a_fair_change_to_a_wrong_test_is_applied(self):
         _, applied, _, judged = self.judged({"verdicts": [{"test": "test_slope", "fair": True, "reason": "Theory gives 0.4."}]})
         self.assertEqual((applied[0], judged[0]["unfair"]), (["engine/a.py", "tests/test_a.py"], []))
+        self.assertEqual(judged[0]["fair"], {"test_slope": "Theory gives 0.4."})  # shown in the build summary
 
     def test_without_a_ruling_the_original_test_stands(self):
         for broken in (ProviderError("busy"), {"verdicts": []}, "not an object"):
