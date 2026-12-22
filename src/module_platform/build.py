@@ -887,6 +887,10 @@ class ModuleBuilder:
                 continue
             msgs += [{"role": "assistant", "content": response.text},
                      {"role": "user", "content": "The file_set failed these checks. Return the full corrected JSON object.\n- " + "\n- ".join(errors[:8])}]
+        if run.kind == "module" and kind != "revision":  # a change request may ask for a fixed size; an uploaded module keeps its style
+            widened = checks.stretch_layout(reply["artifact"])
+            if widened:
+                self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: plots fill the page width" for path in widened]})
         run = self.store.get(run_id)
         run.append_message(Message.create("agent", reply["message"], agent_id="builder"))
         run.append_event("agent.completed", {"agent_id": "builder", "step": label, "latency_ms": int((time.monotonic() - started) * 1000),

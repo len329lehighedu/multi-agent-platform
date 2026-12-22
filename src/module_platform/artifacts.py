@@ -390,6 +390,53 @@ def check_kit_usage(file_set: dict) -> list[str]:
     return errors
 
 
+SMALL_PLOT = 450  # px: a plot this narrow (a square lattice, an image) keeps the size the Builder chose
+
+
+def stretch_layout(file_set: dict) -> list[str]:
+    """Let a new module's plots fill the page: in `tabs/`, a wide fixed-width figure becomes stretch_width, and so does a
+    row or column that sets no size. Two 960px plots in a row pushed whole apps past the right edge (live HMM, 2026-12-22),
+    which cost a visual round to fix each time. Returns the files changed."""
+    changed = []
+    for item in file_set.get("files", []):
+        text = item.get("content") or ""
+        if not (item["path"].startswith("tabs/") and item["path"].endswith(".py")):
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        data, starts = text.encode("utf-8"), [0]
+        for line in text.encode("utf-8").split(b"\n"):
+            starts.append(starts[-1] + len(line) + 1)
+        edits = []  # (start, end, replacement) in bytes, which is what ast's col_offset counts
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call) or any(k.arg is None for k in call.keywords):
+                continue
+            name, keywords = getattr(call.func, "id", getattr(call.func, "attr", "")), {k.arg: k for k in call.keywords}
+            if "sizing_mode" in keywords:
+                continue
+            if name == "figure" and "width" in keywords:
+                width = keywords["width"]
+                if not (isinstance(width.value, ast.Constant) and isinstance(width.value.value, int) and width.value.value <= SMALL_PLOT):
+                    edits.append((starts[width.lineno - 1] + width.col_offset, starts[width.end_lineno - 1] + width.end_col_offset, b'sizing_mode="stretch_width"'))
+            elif name in ("row", "column") and isinstance(call.func, ast.Name) and call.args and "width" not in keywords:
+                end = starts[call.end_lineno - 1] + call.end_col_offset - 1  # before the closing bracket
+                comma = b"" if data[:end].rstrip().endswith(b",") else b", "
+                edits.append((end, end, comma + b'sizing_mode="stretch_width"'))
+        if not edits:
+            continue
+        for start, end, new in sorted(edits, reverse=True):
+            data = data[:start] + new + data[end:]
+        try:
+            ast.parse(data)
+        except SyntaxError:  # never trade a working file for a wider plot
+            continue
+        item["content"] = data.decode("utf-8")
+        changed.append(item["path"])
+    return changed
+
+
 SEED_NAMES = re.compile(r"seed|random_state", re.I)
 
 

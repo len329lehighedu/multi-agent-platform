@@ -318,6 +318,24 @@ class HealingRules(unittest.TestCase):
         self.assertIn('`btn = Button(text="Go")`', second)
         self.assertNotIn("wrong widget", second)
 
+    def test_wide_plots_and_their_containers_fill_the_page(self):
+        """Live A/B (HMM and Ising, 2026-12-22): `width=CONTROL_WIDTH * 3` twice in a row made the page 1920px wide."""
+        from module_platform import artifacts
+        tab = ('# \u00e9 before the call\ntitle = "\u03b8"; a = figure(height=260, width=CONTROL_WIDTH * 3, title="\u03b8")\nimg = figure(width=340, height=340)\n'
+               'b = figure(width=700, sizing_mode="fixed")\nlayout = row(column(slider, width=320),\n    column(row(a, img),\n    ))\nc = df.column("x")\n')
+        files = {"files": [{"path": "tabs/t.py", "content": tab}, {"path": "engine/e.py", "content": tab}, {"path": "tabs/bad.py", "content": "row(a"}]}
+        self.assertEqual(artifacts.stretch_layout(files), ["tabs/t.py"])
+        out = files["files"][0]["content"]
+        self.assertIn('a = figure(height=260, sizing_mode="stretch_width", title="\u03b8")', out)
+        self.assertIn('img = figure(width=340, height=340)', out)
+        self.assertIn('b = figure(width=700, sizing_mode="fixed")', out)
+        self.assertIn('row(a, img, sizing_mode="stretch_width")', out)
+        self.assertIn('column(slider, width=320)', out)
+        self.assertIn('c = df.column("x")', out)
+        compile(out, "t.py", "exec")
+        self.assertEqual(artifacts.stretch_layout(files), [])  # nothing left to change
+        self.assertEqual(files["files"][1]["content"], tab)
+
     def test_finding_a_widget_another_way_is_not_a_weaker_test(self):
         """Live A/B (logistic map, 2026-12-22): the criterion said "outside the valid range 0 to 4", so the 0 in `children[0]`
         counted as its threshold and the right repair (look the status Div up by type) was refused three runs in a row."""
