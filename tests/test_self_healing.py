@@ -244,6 +244,16 @@ class HealingRules(unittest.TestCase):
         self.assertEqual({"artifact": {"covers": ["AC1"]}}, loads_lenient('{"artifact": {"covers": ["AC1"]}}}'))
         self.assertEqual({"a": 1}, loads_lenient('Here it is: {"a": 1}\nThanks!}'))
 
+    def test_a_forgotten_last_brace_is_added(self):
+        """Live (2026-12-22): the Tester's ruling was right and complete but for its last brace, and was thrown away."""
+        from module_platform.providers.base import loads_lenient
+        whole = {"message": "a } in \" text", "artifact": {"verdicts": [{"test": "t", "fair": True}], "advice": "x"}}
+        text = json.dumps(whole)
+        self.assertEqual(loads_lenient(text[:-1]), whole)
+        self.assertEqual(loads_lenient("Here it is: " + text[:-2]), whole)
+        self.assertIsNone(loads_lenient(text[:-4]))  # stopped inside a string: cut off, not finished
+        self.assertIsNone(loads_lenient('{"files": [{"a": [{"b": 1'))  # too much missing to guess
+
     def test_layout_pushed_to_one_side_or_squeezed_is_reported_by_code(self):
         from module_platform.build import layout_problems
         pushed = {"app_width": 1280, "plots": 2, "widest_plot": 600, "past_right_edge": 0, "left_gap": 20, "right_gap": 640}

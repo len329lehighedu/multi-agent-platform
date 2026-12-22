@@ -15,6 +15,8 @@ Map every case to criterion IDs: each case lists at least one (an edge case list
 
 **Defaults work.** One `ui_contract` case per tab: with the default settings, pressing the tab's action fills its main plot with data that is not constant (a flat line at an equilibrium is a failure) and leaves no error in the status. The platform also opens the built app in a browser, presses each tab's buttons and fails the review on any server error.
 
+**Magnitudes.** Every quantity a tab plots gets one case that pins its value at a known point: a closed form, a limit, or an order of magnitude with units (susceptibility per spin of a 16x16 lattice peaks near 5 to 20, not 400,000). Shape, sign and peak position are not enough: a live Ising module plotted a curve 65,000 times too large and passed all 20 tests.
+
 **UI edge cases.** Test or predict with no trained model; double click on train; delete the selected run; switch tabs before any run; two sessions do not share state; upload then clear.
 
 Include at least one edge case per layer used. Write failing-condition assertions, not only happy paths. Determinism: fix every seed.

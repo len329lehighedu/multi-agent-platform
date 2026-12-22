@@ -56,7 +56,8 @@ JUDGE_FORMAT = """
 You review changes to failing tests in a science teaching module. The Builder, who must make these tests pass, edited them. Decide
 for each test whether the change is fair, from the mathematics and the real output, not from the Builder's explanation.
 Fair: the old number was wrong for the case tested and the new one follows from theory you can state; or the test still checks the
-same claim, at least as strictly, another way.
+same claim, at least as strictly, another way; or the same repair changes the module's own default (see "Changes to the module") and
+the test follows it, so what a student sees by default now meets the same limit.
 Not fair: a wider tolerance, a longer or shorter run, a smaller step, another seed, input or sample size, or a dropped assertion that
 makes the check easier while the module itself still behaves as before; a test "at the defaults" that no longer uses the module's defaults.
 A measured value just outside the old limit is no reason by itself. When unsure, it is not fair.
@@ -823,10 +824,12 @@ class ModuleBuilder:
             if not item["path"].startswith("tests/") and (module / item["path"]).is_file():
                 before = (module / item["path"]).read_text(encoding="utf-8", errors="replace")
                 others.append("\n".join(difflib.unified_diff(before.splitlines(), item["content"].splitlines(), item["path"], item["path"], lineterm="", n=1))[:3000])
+        advised = self._criterion_advice(run_id)[0]
         context = "\n\n".join(part for part in [
             f"Acceptance criteria:\n{criteria}", "Real failures before the change:\n" + "\n".join(digest[:12]),
             *(f"Test {c['test']} BEFORE:\n{c['before'][:3000]}\n\nAFTER:\n{c['after'][:3000]}" for c in changes),
             f"The Builder's explanation: {str(fix.get('notes', ''))[:900]}", f"Diagnosis it was given: {hint[:900]}" if hint else "",
+            f"An earlier check of the criterion advised: {advised}" if advised else "",
             "Changes to the module in the same repair:\n" + ("\n".join(others) or "(none)"),
             "Code under test (before the change):\n" + "\n".join(code) if code else "", "Reply with the JSON object described in your instructions."] if part)
         self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "test change review", "skills": [], "references": [],

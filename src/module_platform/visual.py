@@ -100,7 +100,8 @@ with sync_playwright() as p:
         try:
             box = app.bounding_box() or {"x": 0, "width": 1280}
             plots = [bb for c in app.locator("canvas:visible").all()[:60] for bb in [c.bounding_box()] if bb and bb["height"] > 40]
-            parts = plots + [bb for c in app.locator(".bk-btn:visible, .bk-input:visible").all()[:30] for bb in [c.bounding_box()] if bb]
+            # Sliders count too: a tab with nothing else on its left read as 344px of empty space (live A/B-testing module).
+            parts = plots + [bb for c in app.locator(".bk-btn:visible, .bk-input:visible, .bk-input-group:visible, .noUi-target:visible").all()[:30] for bb in [c.bounding_box()] if bb]
             roots = app.locator(".bk-Tabs")
             root = roots.first.bounding_box() if roots.count() else None
             result.setdefault("layout", {})[title] = {

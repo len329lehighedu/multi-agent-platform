@@ -617,6 +617,11 @@ class VisualReviewTests(Helpers):
         self.assertEqual(sorted(after), sorted(before))
         self.assertEqual([k for k in before if before[k] != after[k]], [])
 
+    def test_sliders_count_as_content_when_centering_is_measured(self):
+        """Live (A/B testing module, 2026-12-22): four sliders on the left read as empty space, and a fix was asked for."""
+        from module_platform import visual
+        self.assertIn(".noUi-target:visible", visual.CAPTURE)
+
     def test_the_capture_opens_the_first_listed_tab_too(self):
         """Live (pendulum feature, 2026-12-16): a feature's plan lists only its new tab; the capture skipped clicking the
         first listed tab, so it shot the module's Simulate tab twice and the Designer approved a tab it never saw."""

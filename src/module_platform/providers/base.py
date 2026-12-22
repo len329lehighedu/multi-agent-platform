@@ -60,7 +60,8 @@ def loads_lenient(text: str):
     """json.loads for model output: raw control characters inside strings are allowed, and a backslash that starts no
     valid JSON escape (`\\d` in a regex written into a file's content) is read as a literal backslash.
     Tries the whole text, then its outermost {...}, then the first complete object with whatever follows it ignored
-    (a stray closing brace after the object was the commonest unreadable reply). Returns None when nothing parses."""
+    (a stray closing brace after the object was the commonest unreadable reply), then the text with its last one to three
+    closing brackets added (a live ruling was lost for one missing brace). Returns None when nothing parses."""
     text = (text or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     candidates = [text]
     if "{" in text:
@@ -78,4 +79,28 @@ def loads_lenient(text: str):
                 return decoder.raw_decode(attempt, attempt.find("{"))[0]
             except (json.JSONDecodeError, ValueError):
                 continue
+        missing = _missing_brackets(text[text.find("{"):])
+        if missing:
+            for attempt in (text, _fix_escapes(text)):
+                try:
+                    return json.loads(attempt[attempt.find("{"):] + missing, strict=False)
+                except (json.JSONDecodeError, ValueError):
+                    continue
     return None
+
+
+def _missing_brackets(text: str, most: int = 3) -> str:
+    """The closing brackets a reply forgot at its very end; "" when it stops inside a string (it was cut off, not finished)
+    or more than `most` are open."""
+    open_, in_string, escaped = [], False, False
+    for char in text:
+        if in_string:
+            in_string, escaped = (escaped or char != '"'), (char == "\\" and not escaped)
+        elif char == '"':
+            in_string = True
+        elif char in "{[":
+            open_.append("}" if char == "{" else "]")
+        elif char in "}]":
+            if not open_ or open_.pop() != char:
+                return ""
+    return "" if in_string or len(open_) > most else "".join(reversed(open_))
