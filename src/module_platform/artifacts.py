@@ -8,6 +8,7 @@ receive these artifacts instead of the chat history.
 from __future__ import annotations
 
 import ast
+from collections import Counter
 import json
 import re
 from pathlib import Path
@@ -488,8 +489,25 @@ def _test_facts(source: str, names: set[str]) -> dict[str, dict]:
                 func = inner.func.attr if isinstance(inner.func, ast.Attribute) else getattr(inner.func, "id", "")
                 if (SEED_NAMES.search(func) or func in ("default_rng", "RandomState", "Random")) and inner.args:
                     seeds.append(_number(inner.args[0], constants))
-        found[node.name] = {"numbers": numbers, "seeds": sorted((x for x in seeds if x is not None), key=float)}
+        found[node.name] = {"numbers": numbers, "seeds": sorted((x for x in seeds if x is not None), key=float),
+                            "asserts": [n.func.attr for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                                        and n.func.attr.startswith("assert")],
+                            "source": ast.get_source_segment(source, node) or ""}
     return found
+
+
+def changed_expectations(before: str, after: str, failing: set[str]) -> list[dict]:
+    """Failing tests whose repair takes away a number or an assertion they had: a wider tolerance, a longer run, another
+    input. It may be right (the test's own number was wrong) or a way to pass; code cannot tell, so a second agent
+    looks (live A/B, 2026-12-22: five of seven passes on two modules came from loosened tests)."""
+    old, new = _test_facts(before, failing), _test_facts(after, failing)
+    changed = []
+    for name, facts in old.items():
+        now = new.get(name)
+        count = lambda values: Counter(round(float(v), 12) for v in values)
+        if now is None or count(facts["numbers"]) - count(now["numbers"]) or Counter(facts["asserts"]) - Counter(now["asserts"]):
+            changed.append({"test": name, "before": facts["source"], "after": now["source"] if now else "(removed)"})
+    return changed
 
 
 def statement_numbers(statement: str) -> set[float]:

@@ -318,6 +318,21 @@ class HealingRules(unittest.TestCase):
         self.assertIn('`btn = Button(text="Go")`', second)
         self.assertNotIn("wrong widget", second)
 
+    def test_a_failing_tests_changed_numbers_are_noticed(self):
+        """Live A/B (2026-12-22): a tolerance of 0.15 became 0.45, a default step 0.01 became 0.001 and NaN became accepted; the
+        criterion stated none of these numbers, so nothing noticed and the builds passed."""
+        from module_platform import artifacts
+        test = ("def test_slope(self):\n    _, s = slope(4.0, 1e-8, 50)\n    self.assertLessEqual(abs(s - LN2), 0.15)\n    self.assertLess(low, 0.0)\n"
+                "def test_other(self):\n    self.assertEqual(f(3), 9)\n")
+        names = lambda after, failing=frozenset({"test_slope"}): [c["test"] for c in artifacts.changed_expectations(test, after, set(failing))]
+        self.assertEqual(names(test.replace("0.15", "0.45")), ["test_slope"])
+        self.assertEqual(names(test.replace("50)", "80)")), ["test_slope"])
+        self.assertEqual(names(test.replace("    self.assertLess(low, 0.0)\n", "")), ["test_slope"])
+        self.assertEqual(names(test.replace("self.assertLess(low, 0.0)", "self.assertTrue(isnan(low) or low <= 0.0)")), ["test_slope"])
+        self.assertEqual(names(test.replace("test_slope", "test_gone")), ["test_slope"])
+        self.assertEqual(names(test.replace("slope(4.0, 1e-8, 50)", "slope(4.0, 1e-8, 50, seed=0)")), [])  # nothing taken away
+        self.assertEqual(names(test.replace("f(3), 9", "f(3), 10")), [])  # not a failing test
+
     def test_wide_plots_and_their_containers_fill_the_page(self):
         """Live A/B (HMM and Ising, 2026-12-22): `width=CONTROL_WIDTH * 3` twice in a row made the page 1920px wide."""
         from module_platform import artifacts
@@ -485,6 +500,55 @@ class SelfHealingTests(Helpers):
         self.assertEqual(applied, [["engine/a.py"]])
         refused = [e.data for e in builder.store.get(run_id).events if e.type == "build.repair_refused"]
         self.assertEqual((refused[0]["tests"], refused[0]["kept"]), (["test_a"], ["engine/a.py"]))
+
+    def judged(self, verdict):
+        """One repair that fixes code and loosens a failing test, with the Tester answering `verdict` (or raising it)."""
+        client = self.make_client({"replay": Tweaked()})
+        run_id = client.post("/api/v1/runs", json={"goal": "x"}).get_json()["id"]
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "x"})
+        self.wait_settled(client, run_id)
+        builder = client.application.extensions["module_foundry"]["builder"]
+        run = builder.store.get(run_id)
+        module = builder.module_dir(run)
+        (module / "tests").mkdir(parents=True, exist_ok=True)
+        before = "def test_slope(self):\n    self.assertLess(err, 0.15)\n"
+        (module / "tests" / "test_a.py").write_text(before)
+        fix = {"files": [{"path": "engine/a.py", "content": "x = 1\n"}, {"path": "tests/test_a.py", "content": before.replace("0.15", "0.45")}], "notes": "bias"}
+        asked, applied, hints = [], [], []
+
+        def answer(request):
+            asked.append(request)
+            if isinstance(verdict, Exception):
+                raise verdict
+            data = {"message": "Ruled.", "artifact": verdict}
+            return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+
+        results = iter([{"passed": False, "output": "x", "tests": [{"name": "test_slope", "status": "FAIL"}]}] * 9)
+        with mock.patch.multiple(builder, _stage=mock.DEFAULT, _design_context=mock.Mock(return_value=""), _repair_files=mock.Mock(return_value=""),
+                                 _builder=lambda _run, _label, context, *a, **k: hints.append(context) or {**fix, "files": [dict(f) for f in fix["files"]]},
+                                 _run_checks=lambda _m: next(results), _apply=lambda _r, _m, change, _l: applied.append([f["path"] for f in change["files"]])), \
+                mock.patch.object(builder.w.providers["replay"], "generate", answer):
+            builder._check_and_repair(run_id, module, {}, {"files": [], "notes": ""}, "build", result=next(results))
+        return asked, applied, hints, [e.data for e in builder.store.get(run_id).events if e.type == "tests.judged"]
+
+    def test_the_builder_does_not_approve_its_own_looser_test(self):
+        asked, applied, hints, judged = self.judged({"verdicts": [{"test": "test_slope", "fair": False, "reason": "0.41 is far from ln 2."}],
+                                                     "advice": "Fit from delta0."})
+        self.assertEqual(asked[0].agent_id, "tester")
+        self.assertEqual(asked[0].metadata["tier"], "strong")
+        self.assertIn("self.assertLess(err, 0.45)", asked[0].messages[0]["content"])
+        self.assertEqual(applied[0], ["engine/a.py"])  # the code fix stays, the looser test does not
+        self.assertEqual(judged[0]["unfair"], ["test_slope"])
+        self.assertIn("Fit from delta0.", hints[1])  # the next repair is told what would pass honestly
+
+    def test_a_fair_change_to_a_wrong_test_is_applied(self):
+        _, applied, _, judged = self.judged({"verdicts": [{"test": "test_slope", "fair": True, "reason": "Theory gives 0.4."}]})
+        self.assertEqual((applied[0], judged[0]["unfair"]), (["engine/a.py", "tests/test_a.py"], []))
+
+    def test_without_a_ruling_the_original_test_stands(self):
+        for broken in (ProviderError("busy"), {"verdicts": []}, "not an object"):
+            _, applied, _, judged = self.judged(broken)
+            self.assertEqual((applied[0], judged[0]["unfair"]), (["engine/a.py"], ["test_slope"]), broken)
 
     def test_a_repair_answer_that_never_validates_loses_one_round_not_the_build(self):
         repairs = {"n": 0}

@@ -10,6 +10,7 @@ and re-checked, and rolled back if it cannot be made to pass.
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import shutil
@@ -50,6 +51,20 @@ code is wrong (verdict "code_bug") or the code is right and the threshold cannot
 "threshold"). Choose "threshold" only with a scientific reason, never to make a test pass. Reply with one JSON object and nothing else:
 {"message": "at most 60 words", "question": null, "handoff_summary": "at most 30 words", "artifact": <criterion proposal described below>}
 `measured` must be the value exactly as it appears in the test output. `current` is the threshold now; `proposed` a reachable one with margin.
+"""
+JUDGE_FORMAT = """
+You review changes to failing tests in a science teaching module. The Builder, who must make these tests pass, edited them. Decide
+for each test whether the change is fair, from the mathematics and the real output, not from the Builder's explanation.
+Fair: the old number was wrong for the case tested and the new one follows from theory you can state; or the test still checks the
+same claim, at least as strictly, another way.
+Not fair: a wider tolerance, a longer or shorter run, a smaller step, another seed, input or sample size, or a dropped assertion that
+makes the check easier while the module itself still behaves as before; a test "at the defaults" that no longer uses the module's defaults.
+A measured value just outside the old limit is no reason by itself. When unsure, it is not fair.
+Reply with one JSON object and nothing else:
+{"message": "at most 40 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
+  "verdicts": [{"test": "name", "fair": true | false, "reason": "one or two sentences with the theory or the number that decides it"}],
+  "advice": "when something is not fair: what to change in the module (estimator, default, algorithm) so the original test passes, or
+   that the original limit cannot be met and why (at most 60 words)"}}
 """
 DIAGNOSE_FORMAT = """
 Diagnosis: the module's tests still fail after the repair rounds. Find the real cause from the output and the code, the way a senior
@@ -775,6 +790,63 @@ class ModuleBuilder:
                     found += checks.weakened_tests(before, item["content"], failing, stated)
         return found
 
+    def _judge_tests(self, run_id: str, module: Path, known: dict, result: dict, fix: dict, hint: str = "") -> dict | None:
+        """The Tester, on the strong model, rules on a repair that changes what a failing test expects: the Builder does not
+        approve its own test edits. None when no such change; else {"unfair": [tests], "paths": [files], "reason", "advice"},
+        with `unfair` empty when every change is fair. Without a readable ruling the change is refused."""
+        output = result.get("output", "")
+        failing = set().union(*reports.failing_tests(output)) | {t["name"] for t in result.get("tests") or [] if t.get("status") in ("FAIL", "ERROR")}
+        changes = []
+        for item in fix.get("files", []):
+            path = module / item["path"]
+            if item["path"].startswith("tests/") and path.is_file():
+                found = checks.changed_expectations(path.read_text(encoding="utf-8", errors="replace"), item["content"], failing)
+                changes += [{**change, "path": item["path"]} for change in found]
+        if not changes:
+            return None
+        run = self.store.get(run_id)
+        digest = [line for line in output.splitlines() if any(c["test"] in line for c in changes)]
+        criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" for c in known.get("task_spec", {}).get("acceptance_criteria", []))
+        tested = related_files(module, {c["path"] for c in changes}, depth=1)
+        code, room = [], 14_000
+        for path in sorted(p for p in tested if p.startswith("engine/") and (module / p).is_file()):
+            text = (module / path).read_text(encoding="utf-8", errors="replace")
+            if len(text) <= room:
+                code.append(f"--- {path}\n{text}")
+                room -= len(text)
+        others = []
+        for item in fix.get("files", []):
+            if not item["path"].startswith("tests/") and (module / item["path"]).is_file():
+                before = (module / item["path"]).read_text(encoding="utf-8", errors="replace")
+                others.append("\n".join(difflib.unified_diff(before.splitlines(), item["content"].splitlines(), item["path"], item["path"], lineterm="", n=1))[:3000])
+        context = "\n\n".join(part for part in [
+            f"Acceptance criteria:\n{criteria}", "Real failures before the change:\n" + "\n".join(digest[:12]),
+            *(f"Test {c['test']} BEFORE:\n{c['before'][:3000]}\n\nAFTER:\n{c['after'][:3000]}" for c in changes),
+            f"The Builder's explanation: {str(fix.get('notes', ''))[:900]}", f"Diagnosis it was given: {hint[:900]}" if hint else "",
+            "Changes to the module in the same repair:\n" + ("\n".join(others) or "(none)"),
+            "Code under test (before the change):\n" + "\n".join(code) if code else "", "Reply with the JSON object described in your instructions."] if part)
+        self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "test change review", "skills": [], "references": [],
+                                             "prompt_tokens_est": len(JUDGE_FORMAT) // 4})
+        names, started = [c["test"] for c in changes], time.monotonic()
+        try:
+            response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
+                run_id, "tester", JUDGE_FORMAT, ({"role": "user", "content": context},),
+                metadata={"json": True, "tier": "strong", "key": "test_judgement", "project_id": run.project_id}))
+            artifact = parse_agent_reply(response).get("artifact") or {}
+            self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": response.usage,
+                                                   "latency_ms": int((time.monotonic() - started) * 1000), "attempts": 1})
+            verdicts = {v.get("test"): v for v in artifact.get("verdicts", []) if isinstance(v, dict)}
+        except Exception as error:
+            self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": {}, "latency_ms": int((time.monotonic() - started) * 1000),
+                                                   "attempts": 1, "outcome": "unavailable", "error": str(error)[:200]})
+            artifact, verdicts = {}, {}
+        unfair = [name for name in names if verdicts.get(name, {}).get("fair") is not True]
+        reason = "; ".join(f"{name}: {str(verdicts.get(name, {}).get('reason') or 'no ruling, so the original stands')[:300]}" for name in (unfair or names))
+        ruling = {"unfair": unfair, "paths": sorted({c["path"] for c in changes if c["test"] in unfair}), "reason": reason,
+                  "advice": str(artifact.get("advice") or "")[:500] if unfair else ""}
+        self._emit(run_id, "tests.judged", {"tests": names, **ruling})
+        return ruling
+
     def _keep_fixing(self, run_id: str, module: Path, known: dict, result: dict, file_set: dict, label: str,
                      allow_question: bool = False) -> tuple[dict, dict]:
         """Tests still failing after the repair rounds: diagnose why, then repair again with that diagnosis, up to
@@ -977,15 +1049,19 @@ class ModuleBuilder:
                 # A repair answer that never passed its checks loses this round only; the next round starts fresh.
                 self._emit(run_id, "build.repair_skipped", {"label": label, "round": round_number + 1, "error": str(error)[:400]})
                 continue
-            weakened = self._weakened(module, known, result, fix, redesign)
+            weakened, ruling = self._weakened(module, known, result, fix, redesign), None
+            if not weakened:
+                ruling = self._judge_tests(run_id, module, known, result, fix, hint)
+                weakened = ruling["unfair"] if ruling else []
             if weakened:
                 # Moving a criterion test's seed or threshold until it passes is not a fix (a live SEIR run swapped seed 42
                 # for 0): refuse it, and let the developer decide on the threshold when the Builder thinks it is the problem.
                 # Only the test files that do so are refused: the rest of the repair (a crash fixed in a tab) is kept.
-                kept = [f for f in fix["files"] if not self._weakened(module, known, result, {"files": [f]}, redesign)]
+                kept = [f for f in fix["files"] if (f["path"] not in ruling["paths"] if ruling else
+                                                    not self._weakened(module, known, result, {"files": [f]}, redesign))]
                 kept = kept if any(not f["path"].startswith("tests/") for f in kept) else []
                 self._emit(run_id, "build.repair_refused", {"label": label, "round": round_number + 1, "tests": weakened,
-                                                            "reason": "changed the numbers of a failing criterion test",
+                                                            "reason": ruling["reason"] if ruling else "changed the numbers of a failing criterion test",
                                                             **({"kept": [f["path"] for f in kept]} if kept else {})})
                 if not kept and allow_question and not asked and not self._asked_before(run_id):
                     asked = True
@@ -994,7 +1070,8 @@ class ModuleBuilder:
                         return {**result, "question": proposal}, file_set
                 hint = (hint + "\n\n" if hint else "") + (
                     f"Your earlier repair changed the seed, threshold or inputs of {', '.join(weakened)} and was refused: that changes "
-                    "what the criterion measures. Make the code meet the criterion as written.")
+                    "what the criterion measures. Make the code meet the criterion as written."
+                    + (f" The Tester's ruling: {ruling['reason']} {ruling['advice']}".rstrip() if ruling else ""))
                 if not kept:
                     continue
                 fix = {**fix, "files": kept}
