@@ -57,6 +57,8 @@ async function api(path, options = {}) {
   if (!response.ok) {
     const error = new Error(body.error?.message || 'Request failed');
     error.status = response.status;
+    error.code = body.error?.code;
+    error.data = body.error || {};
     throw error;
   }
   return body;
@@ -1837,11 +1839,11 @@ function openBrief() {
 // The loop: Get latest, prompt, open a pull request, review, merge on GitHub. GET /projects/{id}/team says
 // where the folder stands and which buttons may run (actions: {ok, why}); it is checked when a project opens
 // and on the button, never in a loop. Plain words first; git terms only under Details.
-const team = { state: null, busy: null, folders: [], branches: null, review: null, draft: null };
+const team = { state: null, busy: null, folders: [], branches: null, review: null, draft: null, result: null };
 const CHANGE_WORD = { modified: 'Changed', added: 'New', untracked: 'New', deleted: 'Deleted', renamed: 'Renamed' };
 
 // A refusal (409) means the platform did nothing, so it is safe to say so; any other error, it is not.
-const refused = (error, text) => (error.status === 409 ? text : '');
+const refused = (error, text) => (error.status === 409 && !/nothing (in your folder )?was changed/i.test(error.message) ? text : '');
 
 function githubWeb(remote) {
   if (!remote) return null;
@@ -1914,12 +1916,19 @@ function renderTeam() {
     } else {
       const pr = t.pull_request;
       const unshared = shareable(t);
+      // Both changed the same lines: git cannot combine them, the agents can (in a copy; the folder changes only if it works).
+      const clash = t.mergeable === false && t.behind > 0 && t.ahead > 0 && !pr?.merged && !t.in_progress;
       if (pr?.merged) {
         text.textContent = 'Your pull request was merged. Get latest to carry on from the team\u2019s version, which now has your work.';
         strip.dataset.tone = 'green';
       } else if (t.in_progress) {
         text.textContent = `A ${t.in_progress} was started in this folder and is not finished, so the team buttons wait. Your files are safe.`;
         strip.dataset.tone = 'red';
+      } else if (clash) {
+        const files = t.conflicts || [];
+        const where = files.length ? ` in ${files.length > 2 ? plural(files.length, 'file') : files.join(' and ')}` : '';
+        text.textContent = t.work_branch && pr ? `A teammate changed the same lines as your pull request${where}`
+          : `You and a teammate changed the same lines${where}`;
       } else if (t.work_branch && pr && pr.pushed === false) {
         text.textContent = 'Your changes are saved on this computer but not sent to GitHub yet.';
       } else if (t.work_branch && pr) {
@@ -1949,16 +1958,20 @@ function renderTeam() {
         whys.push(`Could not reach GitHub, so this may be out of date. Your files are safe. ${t.fetch_error}`);
         strip.dataset.tone = 'amber';
       }
-      if (t.conflicts?.length) strip.dataset.tone = 'red';
+      if (t.conflicts?.length) strip.dataset.tone = clash ? 'amber' : 'red';
+      if (clash && actions.resolve?.ok) {
+        teamButton('resolve', 'Let the agents combine them', 'merge', true);
+        whys.push('They work on a copy. Your folder changes only if both parts work together.');
+      } else if (clash && blocked('resolve')) whys.push(blocked('resolve'));
       if (actions.pull?.ok) teamButton('pull', 'Get latest', 'download', true);
       if (actions.combine?.ok) {
         teamButton('combine', t.work_branch ? 'Bring it in' : 'Combine', 'merge', !actions.pull?.ok);
         whys.push(t.work_branch ? 'Teammates changed the shared version (main) since you started. Bring it in so your pull request stays up to date; the checks run again.'
           : 'You and the team both changed the module. Combine puts the two together and runs the checks.');
       }
-      if (actions.share?.ok) teamButton('share', t.work_branch && pr ? 'Update the pull request' : 'Open a pull request', 'up', !actions.pull?.ok && !actions.combine?.ok);
+      if (actions.share?.ok) teamButton('share', t.work_branch && pr ? 'Update the pull request' : 'Open a pull request', 'up', !actions.pull?.ok && !actions.combine?.ok && !(clash && actions.resolve?.ok));
       if (t.behind && !t.diverged && !t.work_branch && blocked('pull')) whys.push(blocked('pull'));
-      if (t.diverged && blocked('combine')) whys.push(blocked('combine'));
+      if (t.diverged && !clash && blocked('combine')) whys.push(blocked('combine'));
       if (unshared && !t.behind && blocked('share')) whys.push(blocked('share'));
     }
     const step = loopStep(t);
@@ -1969,7 +1982,39 @@ function renderTeam() {
   }
   if (team.busy) whys.splice(0, whys.length, team.busy);
   $('#team-why').textContent = [...new Set(whys)].join(' ');
+  strip.setAttribute('aria-busy', String(!!team.busy));
+  renderTeamResult();
   renderBranches();
+}
+
+// What the agents' combination did, kept until it is read: a toast would go before the student looked at the choices.
+function renderTeamResult() {
+  const box = $('#team-result');
+  const result = team.result;
+  box.hidden = !result;
+  if (!result) return;
+  box.dataset.tone = result.failed ? 'red' : 'green';
+  $('#team-result-title').textContent = result.failed ? 'The agents could not combine them' : 'Both versions are combined';
+  $('#team-result-text').textContent = result.message || '';
+  const choices = result.choices || [];
+  $('#team-result-choices-label').hidden = !choices.length;
+  $('#team-result-choices').hidden = !choices.length;
+  $('#team-result-choices').replaceChildren(...choices.map((choice) => el('li', '', choice)));
+  const output = result.checks && !result.checks.passed ? result.checks.output || '' : '';
+  $('#team-result-more').hidden = !output;
+  $('#team-result-output').textContent = output.slice(-4000);
+  $('#team-result-next').textContent = result.failed ? ''
+    : team.state?.work_branch && team.state?.pull_request ? 'Try the module in the Module tab before you update the pull request.'
+    : 'Try the module in the Module tab before you share it.';
+  // The backend's message already says to try the module before sharing; the line is for a message that does not.
+  $('#team-result-next').hidden = !!result.failed || /try the module/i.test(result.message || '');
+  $('#team-result-try').hidden = !!result.failed;
+}
+
+function closeTeamResult() {
+  team.result = null;
+  renderTeamResult();
+  $('#team-text').focus?.();
 }
 
 // quiet: a background refresh hides the strip if the team endpoint is not there; a button press says why.
@@ -2054,21 +2099,32 @@ function toggleMates() {
   $('#team-mates-toggle').setAttribute('aria-expanded', String(open));
 }
 
-const TEAM_BUSY = { pull: 'Getting the newest version from GitHub\u2026', combine: 'Bringing the team\u2019s changes in and running the checks\u2026' };
-const TEAM_DONE = { pull: 'You have the newest version', combine: 'The team\u2019s changes are in. The checks passed.' };
+const TEAM_BUSY = { pull: 'Getting the newest version from GitHub\u2026', combine: 'Bringing the team\u2019s changes in and running the checks\u2026',
+  resolve: 'The agents are combining both versions in a copy and running the checks. This can take a few minutes; your folder stays as it is until they finish.' };
+const TEAM_DONE = { pull: 'You have the newest version', combine: 'The team\u2019s changes are in. The checks passed.', resolve: 'The agents combined both versions.' };
 
 async function runTeamAction(action) {
   if (action === 'share') return openShare();
   if (action === 'publish') return openPublish();
   team.busy = TEAM_BUSY[action];
+  team.result = null;
   renderTeam();
   try {
     const result = await api(`/api/v1/projects/${state.projectId}/team/${action}`, { method: 'POST' });
     team.busy = null;
-    notice(result.done?.message || TEAM_DONE[action]);
+    if (action === 'resolve') team.result = { ...result.done, message: result.done?.message || TEAM_DONE.resolve };
+    else notice(result.done?.message || TEAM_DONE[action]);
     afterTeamChange(result);
+    if (action === 'resolve') $('#team-result-title').focus();
   } catch (error) {
     team.busy = null;
+    if (action === 'resolve' && error.status === 409) {
+      // The message says nothing was changed and how to do it by hand; it stays until it is read.
+      team.result = { failed: true, message: error.message, checks: error.data?.checks };
+      renderTeam();
+      $('#team-result-title').focus();
+      return;
+    }
     renderTeam();
     $('#team-why').textContent = `${error.message}${refused(error, ' Nothing in your folder was changed.')}`;
     $('#team-strip').dataset.tone = 'red';
@@ -3062,6 +3118,8 @@ async function init() {
     $('#project-submit').textContent = 'Open';
   });
   $('#team-check').addEventListener('click', () => loadTeam(true, false));
+  $('#team-result-close').addEventListener('click', closeTeamResult);
+  $('#team-result-try').addEventListener('click', () => showTab('module'));
   $('#share-form').addEventListener('submit', submitShare);
   $('#share-list').addEventListener('change', syncShareCount);
   $('#share-all').addEventListener('click', () => {
