@@ -105,6 +105,14 @@ class PartsTests(unittest.TestCase):
         again = artifacts.register_parts(made, ui([], [("cv", "Cross-validation")]), self.module)
         self.assertEqual(again, [])
 
+    def test_the_kit_is_nobodys_to_change(self):
+        self.first_version()
+        made = files(items={"module_tabs.py": "changed", "tabs/cv_tab.py": tab("cv"), "module_theme.py": "changed"})
+        self.assertEqual(sorted(artifacts.drop_kit_files(made, self.module)), ["module_tabs.py", "module_theme.py"])
+        self.assertEqual([f["path"] for f in made["files"]], ["tabs/cv_tab.py"])
+        (self.module / "module_theme.py").write_text("# the developer's own theme\n")
+        self.assertEqual(artifacts.drop_kit_files(files(items={"module_theme.py": "changed", "a.py": ""}), self.module), [])
+
     def test_a_long_row_of_tab_titles_wraps(self):
         """Live PCA module (2026-12-27): ten titles in one row made the page wider than the screen; two visual fixes changed the plots."""
         self.first_version()

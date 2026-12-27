@@ -798,7 +798,7 @@ class ModuleBuilder:
             must = planned | importers(module, planned & existing) | ({entry} if entry else set())
             context += "\n\nExisting module files (extend them; every existing test must keep passing):\n" + self._read_for(
                 run_id, module, existing, known, "Add this feature: " + run.goal, must=must)
-            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. Reply with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. Reply with the JSON object described in your instructions."
         else:
             context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply with the JSON object described in your instructions."
         # A feature's design lists existing files it builds on: they need not be rewritten.
@@ -1301,6 +1301,10 @@ class ModuleBuilder:
             checks.strip_folder_prefix(reply["artifact"], Path(run.module_path).name if run.module_path else None)
             if kept is not None and isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list):
                 reply["artifact"] = self._merge_file_sets(kept, reply["artifact"])
+            if isinstance(reply["artifact"], dict) and existing is not None and isinstance(reply["artifact"].get("files"), list) and len(reply["artifact"]["files"]) > 1:
+                dropped = checks.drop_kit_files(reply["artifact"], self.module_dir(run))
+                if dropped:
+                    self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: the platform's own file, left as it is" for path in dropped]})
             errors = self._validate_file_set(reply["artifact"], design, existing)
             if not errors and run.kind == "module":
                 errors = checks.check_kit_usage(reply["artifact"])

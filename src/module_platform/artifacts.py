@@ -483,6 +483,16 @@ def check_kit_usage(file_set: dict) -> list[str]:
     return errors
 
 
+def drop_kit_files(file_set: dict, module: Path) -> list[str]:
+    """Take the platform's own files (the kit every module shares) out of what the Builder wrote: a feature once returned
+    `module_tabs.py`, and two teammates with different copies of it would conflict in a file neither of them needs to know."""
+    ours = [f["path"] for f in file_set.get("files", []) if isinstance(f, dict) and f.get("path") in PLATFORM_FILES
+            and (Path(module) / f["path"]).is_file() and "Module Foundry" in (Path(module) / f["path"]).read_text(encoding="utf-8", errors="replace")[:4_000]]
+    if ours:
+        file_set["files"] = [f for f in file_set["files"] if f["path"] not in ours]
+    return ours
+
+
 TAB_LINE = re.compile(r"^TAB\s*=\s*\{", re.M)
 SECTION_LINE = re.compile(r'\s*\{#\s*section:\s*order=(\d+)')
 SECTION_LIST = re.compile(r"(\{%-?\s*set\s+sections\s*=\s*\[)(.*?)(\]\s*-?%\})", re.S)
