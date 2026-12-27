@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 from threading import Lock, current_thread, main_thread
 
-from .layout import LEGACY_ENTRY, find_entry, python_for
+from .layout import LEGACY_ENTRY, entry_stem, find_entry, python_for, servable
 
 LOG_TAIL = 3000
 
@@ -89,6 +89,12 @@ class PreviewManager:
         if not entry:
             return self._no_entry()
         self.stop(project_id)
+        app_name = module_dir.name if entry == LEGACY_ENTRY else Path(entry).stem
+        if not servable(app_name):
+            what = "module folder" if entry == LEGACY_ENTRY else f"entry file {entry}"
+            better = entry_stem(app_name) + ("" if entry == LEGACY_ENTRY else ".py")
+            return {"state": "failed", "message": f"Bokeh cannot serve the {what}: its name may only have plain letters, digits, - and _. "
+                                                  f"Rename it, for example to {better}.", "url": None, "log": "", "mode": None}
         log_dir = log_dir or module_dir.parent
         log_dir.mkdir(parents=True, exist_ok=True)
         page = entry != LEGACY_ENTRY and (module_dir / "flask_app.py").is_file()
@@ -99,7 +105,6 @@ class PreviewManager:
                 oldest = min(self._items, key=lambda key: self._items[key]["started"])
                 self._terminate(self._items.pop(oldest))
             bokeh_port, page_port = self._free_port(), (self._free_port() if page else None)
-            app_name = module_dir.name if entry == LEGACY_ENTRY else Path(entry).stem
             target = str(module_dir) if entry == LEGACY_ENTRY else entry
             viewer = page_port or bokeh_port
             command = [python, "-m", "bokeh", "serve", target, "--address", "127.0.0.1", "--port", str(bokeh_port)]

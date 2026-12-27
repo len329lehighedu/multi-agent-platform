@@ -15,17 +15,35 @@ A module is a folder that runs on its own with `python3 flask_app.py` (see its `
 
 from __future__ import annotations
 
+import keyword
+import os
 import re
+import sys
+import unicodedata
 from pathlib import Path
 
 NOT_ENTRY = {"flask_app.py", "app_paths.py", "setup.py", "__init__.py", "conftest.py"}
 LEGACY_ENTRY = "main.py"  # earlier platform modules: a Bokeh directory app
 
 
+# Letters that do not decompose into a base letter and an accent.
+_LATIN = str.maketrans({"đ": "d", "Đ": "D", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ı": "i"})
+_WINDOWS_DEVICE = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)", re.I)  # Windows refuses files and folders with these names
+
+
 def entry_stem(folder_name: str) -> str:
-    """The Bokeh entry file name for a new module: the folder name as a Python identifier ("Gas Laws" -> Gas_Laws)."""
-    stem = re.sub(r"\W+", "_", folder_name).strip("_") or "module"
-    return f"m_{stem}" if stem[0].isdigit() else stem
+    """The folder and Bokeh entry file name for a new module: the project's name as a plain ASCII Python identifier
+    ("Gas Laws" -> Gas_Laws, "Nhiệt động học" -> Nhiet_dong_hoc, "熱力学" -> module).
+
+    ASCII only, because Bokeh serves an app under its file name and answers 404 for any other letters."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", folder_name.translate(_LATIN)) if not unicodedata.combining(c))
+    stem = re.sub(r"\W+", "_", plain, flags=re.ASCII).strip("_") or "module"
+    return f"m_{stem}" if stem[0].isdigit() or keyword.iskeyword(stem) or _WINDOWS_DEVICE.fullmatch(stem) else stem
+
+
+def servable(app_name: str) -> bool:
+    """Whether Bokeh can serve an app under this name (see `entry_stem`); an uploaded or linked module may have any name."""
+    return re.fullmatch(r"[\w.-]+", app_name, re.ASCII) is not None
 
 
 def find_entry(module: Path) -> str | None:

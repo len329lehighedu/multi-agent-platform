@@ -210,7 +210,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         name = entry_stem(project.name)
         payload = transfer.zip_module(module, name, extra=_commands_for(module))
         return Response(payload, mimetype="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="{name}.zip"'})
+                        headers={"Content-Disposition": transfer.attachment(project.name, name)})
 
     def _commands_for(module: Path) -> dict[str, str]:
         """command.txt for the download when the module has none (nothing is written into the module)."""
