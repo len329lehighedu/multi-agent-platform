@@ -40,6 +40,9 @@ Reply with one JSON object and nothing else:
 {"message": "plain text for the user, at most 120 words", "question": "one question or null", "handoff_summary": "at most 60 words for the next agent", "artifact": <object described below, or null>}
 """
 
+SIZES_NOTE = ("These plots have no entry in `magnitudes`, so a curve of the right shape but the wrong size would pass. For each give "
+              "{plot, case_id, at, expected, tolerance}, the case that pins its value at a known point, or {plot, skip_reason}: ")
+
 
 @dataclass(frozen=True, slots=True)
 class Step:
@@ -301,12 +304,23 @@ class PlanningWorkflow:
         usage: dict = {}
         started = time.monotonic()
         attempts = 0
+        asked_sizes, before_asking = any(e.type == "magnitudes.asked" for e in run.events), None  # the Tester is asked once which size each plot must have
         while True:
             attempts += 1
             request = ModelRequest(run_id, agent.id, system_prompt, tuple(messages), metadata={"json": True, "tier": agent.tier, "key": step.artifact, "project_id": run.project_id})
-            response = self.providers[self._provider_id(run)].generate(request)
+            try:
+                response = self.providers[self._provider_id(run)].generate(request)
+            except Exception:
+                if before_asking is None:
+                    raise
+                reply = before_asking  # the extra question never costs the plan
+                break
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
+            if before_asking is not None:
+                merged = checks.merge_magnitudes(before_asking["artifact"], reply["artifact"])
+                reply = {**before_asking, "artifact": before_asking["artifact"] if self._validate(step, merged, known, existing) else merged}
+                break
             question = reply["question"] if step.may_ask and not resumed else None
             if question or not step.artifact:
                 break
@@ -325,8 +339,24 @@ class PlanningWorkflow:
                 if added:
                     self._emit(run_id, "artifact.tidied", {"agent_id": agent.id, "name": step.artifact, "changes": [f"added the file {path}" for path in added[:12]]})
                     errors = self._validate(step, reply["artifact"], known, existing)
-            if not errors:
+            sizes = ""
+            if step.artifact == "test_plan" and not asked_sizes and isinstance(reply["artifact"], dict) and (not errors or attempts < 2):
+                try:
+                    missing = [plot for plot, why in checks.unchecked_magnitudes(known.get("ui_spec"), reply["artifact"]) if not why]
+                except (KeyError, TypeError, AttributeError):  # a plan its own errors already send back
+                    missing = []
+                if missing:
+                    asked_sizes = True
+                    self._emit(run_id, "magnitudes.asked", {"agent_id": agent.id, "plots": missing})
+                    sizes = SIZES_NOTE + ", ".join(missing) + "."
+            if not errors and not sizes:
                 break
+            if not errors:
+                before_asking = reply
+                messages += [{"role": "assistant", "content": response.text},
+                             {"role": "user", "content": f"The plan is accepted. {sizes} Return the same JSON object with an `artifact` holding ONLY "
+                                                         "`magnitudes` for these plots and `cases` with any new case they need."}]
+                continue
             self._emit(run_id, "artifact.rejected", {"agent_id": agent.id, "name": step.artifact, "attempt": attempts, "errors": errors[:8],
                                                      "path": self._keep_rejected(run_id, step.artifact, attempts, reply["artifact"])})
             if attempts >= 2:
@@ -335,13 +365,15 @@ class PlanningWorkflow:
                 raise ArtifactRejected(f"{step.artifact} rejected after repair: {'; '.join(errors[:3])}")
             messages += [
                 {"role": "assistant", "content": response.text},
-                {"role": "user", "content": "The artifact failed these checks. Return the full corrected JSON object.\n- " + "\n- ".join(errors[:8])},
+                {"role": "user", "content": "The artifact failed these checks. Return the full corrected JSON object.\n- " + "\n- ".join(errors[:8] + ([sizes] if sizes else []))},
             ]
         latency_ms = int((time.monotonic() - started) * 1000)
 
+        if step.artifact == "test_plan" and isinstance(reply["artifact"], dict):
+            reply["artifact"].setdefault("magnitudes", [])
         text = reply["message"] + (f"\n\n{question}" if question else "")
         if step.artifact == "project_plan":
-            text += "\n\n" + checks.render_plan(known["task_spec"], reply["artifact"])
+            text += "\n\n" + checks.render_plan(known["task_spec"], reply["artifact"], checks.magnitude_lines(known.get("ui_spec"), known["test_plan"]))
         run = store.get(run_id)
         run.append_message(Message.create("agent", text, agent_id=agent.id))
         run.append_event("agent.completed", {"agent_id": agent.id, "step": index, "artifact": step.artifact, "latency_ms": latency_ms, "usage": usage, "attempts": attempts})

@@ -725,6 +725,9 @@ class ModuleBuilder:
             text += f"\n\nThe Tester's report was not made ({skipped[:200].rstrip('.')}). The automated checks above passed without it."
         if seen:
             text += "\n\n" + seen
+        sizes = checks.magnitude_lines(known.get("ui_spec"), known.get("test_plan") or {}, qa)
+        if sizes:
+            text += "\n\nPlots whose size no test confirmed (check them by eye):\n" + "\n".join(f"- {line}" for line in sizes)
         amended = self._amendments(run)
         if amended:
             text += "\n\nCriteria you changed during this build:\n" + "\n".join(f"- {a['criterion_id']}: {a['current']} -> {a['proposed']} (measured {a['measured']})" for a in amended)
@@ -1903,7 +1906,10 @@ def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:
     lines = [f"- {c['id']} [{c['layer']}{', edge' if c.get('edge_case') else ''}] ({','.join(c.get('criterion_ids', []))}): {c['description']}"
              for c in test_plan.get("cases", []) if only is None or c["id"] in only]
     skip = test_plan.get("not_runnable") or []
+    sizes = [f"- {m['case_id']}: plot {m['plot']} at {m.get('at', 'the point of the case')} is {m['expected']} (tolerance {m.get('tolerance', 'as the case says')})"
+             for m in test_plan.get("magnitudes") or [] if m.get("case_id") and m.get("expected") is not None and (only is None or m["case_id"] in only)]
     return ("test_plan cases (write a test for each runnable one):\n" + "\n".join(lines)
+            + ("\nSizes these cases must pin, computed by the code that fills the plot:\n" + "\n".join(sizes) if sizes else "")
             + (f"\nNot runnable here (no test needed): {'; '.join(map(str, skip))[:600]}" if skip else ""))
 
 

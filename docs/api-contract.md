@@ -95,6 +95,11 @@ mode), Builder (`design_spec`: files, engine API, performance, criteria map), Te
 Project Manager again (`project_plan`). Each is an `artifact.accepted` event; `GET /runs/{id}/artifacts`
 returns them by name.
 
+`test_plan.magnitudes` (optional) pins the size of what is plotted: one entry per plot of the `ui_spec` that is not an image,
+`{"plot", "case_id", "at", "expected", "tolerance"}` or `{"plot", "skip_reason"}`. When plots are missing the Tester is asked
+once (`magnitudes.asked` with `plots`); then the plan is accepted as it is. The plan and the build summary list each remaining plot
+as "magnitude not checked: X", the summary also those whose test did not pass. It never blocks a plan or a build.
+
 ## Approval, build and changes
 
 `POST /runs/{run_id}/approve` (no body) starts the build after `plan.ready`; HTTP 202. It returns 400
