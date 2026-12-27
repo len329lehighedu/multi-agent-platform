@@ -17,6 +17,7 @@ from flask import Flask, Response, jsonify, render_template, request, stream_wit
 
 from .agents import AgentCatalog
 from .orchestrator import Orchestrator
+from .servers import LiveServer
 from .store import JsonProjectStore, JsonRunStore, ProjectNotFound, RunNotFound
 from .workspaces import Baseline, WorkspaceManager, module_files as list_module_files, resolve_module_path
 from . import transfer
@@ -26,6 +27,7 @@ from . import diagnostics
 from .layout import COMMANDS, COMMANDS_BOKEH_ONLY, COMMANDS_OWN_PAGE, SELF_START_MARK, entry_stem, find_entry, has_page, python_for
 from .domain import RunStatus
 from .providers import AnthropicProvider, OpenAIProvider, ReplayProvider
+from .providers.base import ProviderError
 from .workflow import PlanningWorkflow
 from .skills import SkillLibrary
 from . import artifacts as checks
@@ -66,7 +68,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     load_env(root)
     data = Path(data_root or os.environ.get("MODULE_FOUNDRY_DATA", root / "var"))
     orchestrator = Orchestrator(
-        JsonRunStore(data / "runs"),
+        JsonRunStore(data / "runs", LiveServer(data / "servers")),
         AgentCatalog.load(root / "config" / "agents"),
         WorkspaceManager(data / "workspaces"),
         JsonProjectStore(data / "projects"),
@@ -88,6 +90,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     workflow = PlanningWorkflow(orchestrator, providers, default_provider, skills, schemas)
     workflow.setup.recover()
     builder = ModuleBuilder(workflow)
+    builder.recover_stopped()
     previews = previews or PreviewManager()
 
     def screenshots(run, out_dir, tab_titles):
@@ -167,6 +170,17 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         return {"id": run.id, "goal": run.goal, "kind": run.kind, "status": run.status.value, "stage": run.stage.value,
                 "created_at": run.created_at, "updated_at": run.updated_at,
                 "built": board.has_module(run)}
+
+    def can_spend(run) -> bool:
+        """The run's provider would take another call now (its budget was raised, or it has none)."""
+        ledger = getattr(providers.get(workflow._provider_id(run)), "ledger", None)
+        if ledger is None:
+            return True
+        try:
+            ledger.check(run.project_id)
+        except ProviderError:
+            return False
+        return True
 
     def project_spend(project_id: str):
         ledger = getattr(providers.get("claude"), "ledger", None)
@@ -333,7 +347,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     def get_run(run_id: str):
         run = orchestrator.store.get(run_id)
         can_retry = workflow.can_retry(run) or builder.can_retry(run) or builder.can_continue(run)
-        return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry), "brief": brief.latest(run)})
+        return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry, can_spend(run)), "brief": brief.latest(run)})
 
     @app.get("/api/v1/runs/<run_id>/problem-report")
     def problem_report(run_id: str):

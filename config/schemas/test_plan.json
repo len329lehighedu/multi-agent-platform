@@ -9,6 +9,13 @@
       "description": {"type": "string", "minLength": 10},
       "edge_case": {"type": "boolean"}}}},
     "oracle_checks": {"type": "array", "items": {"type": "object", "required": ["id", "description", "tolerance"], "properties": {"id": {"type": "string"}, "description": {"type": "string"}, "tolerance": {"type": "string"}}}},
-    "not_runnable": {"type": "array", "items": {"type": "string"}}
+    "not_runnable": {"type": "array", "items": {"type": "string"}},
+    "magnitudes": {"type": "array", "items": {"type": "object", "required": ["plot"], "properties": {
+      "plot": {"type": "string"},
+      "case_id": {"type": "string"},
+      "at": {"type": ["string", "number"]},
+      "expected": {"type": ["string", "number"]},
+      "tolerance": {"type": ["string", "number"]},
+      "skip_reason": {"type": "string"}}}}
   }
 }

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -569,7 +568,7 @@ class GuidedSetup:
                 raise ValueError("this run's setup has moved on; reload it")
             self._check_provider(run)
             run = self.w.orchestrator.receive_message(run_id, content)
-            run.append_event("brief.started", {"round": 1, "pid": os.getpid()})
+            run.append_event("brief.started", {"round": 1})
             self._start(run, self._prepare, (run_id, None, None))
         except Exception:
             self.w.release(run_id)
@@ -588,7 +587,7 @@ class GuidedSetup:
             self._check_provider(run)
             if reply["notes"]:
                 run = self.w.orchestrator.receive_message(run_id, reply["notes"])
-            run.append_event("brief.answered", {"round": before["round"], "pid": os.getpid(), **reply})
+            run.append_event("brief.answered", {"round": before["round"], **reply})
             after = apply(before, reply)
             if reply["action"] == "confirm":
                 run.append_event("brief.confirmed", {"round": after["round"], **{k: reply[k] for k in ("features", "answers", "unsure", "other", "notes")},
@@ -609,13 +608,12 @@ class GuidedSetup:
     def recover(self) -> None:
         """After a restart: a setup that was waiting for the model has no worker any more, so give it back to the user.
         One that another running platform on the same data is working on is left alone."""
-        from .build import _alive  # build imports workflow, which imports this module
-
+        server = self.w.orchestrator.store.server
         for run in self.w.orchestrator.store.list():
             if run.status != RunStatus.ACTIVE or not in_setup(run):
                 continue
             event = _last(run, "brief.started", "brief.proposed", "brief.answered")
-            if event and event.data.get("pid") not in (None, os.getpid()) and _alive(event.data["pid"]):
+            if server.alive(run.process):
                 continue
             if event and event.type == "brief.answered":
                 self._reopen(run, _carried(run), "The platform was restarted before the next round was ready. Your choices are kept: ask for "

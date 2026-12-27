@@ -102,6 +102,7 @@ class RunRecord:
     project_id: str | None = None
     kind: str = "module"  # "module" builds the first version of a project's module, "feature" extends it
     module_path: str | None = None
+    process: dict | None = None  # the platform server working on it while it is active ({"pid", "server"}, see servers.py)
 
     @classmethod
     def create(cls, goal: str, created_by: str = "local-user") -> "RunRecord":

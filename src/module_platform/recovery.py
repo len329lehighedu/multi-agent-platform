@@ -27,29 +27,50 @@ def _last(run: RunRecord, *types: str):
     return next((e for e in reversed(run.events) if e.type in types), None)
 
 
-def explain(run: RunRecord, can_retry: bool = False) -> dict | None:
+def _kept(run: RunRecord, failure) -> str:
+    """What became of the module when a build, feature or change was stopped part way (empty while planning)."""
+    start = _last(run, "plan.approved", "revision.requested")
+    if start is None:
+        return ""
+    if any(e.type == "module.restored" and e.data.get("attempt") and start.sequence < e.sequence < failure.sequence for e in run.events):
+        return " Your module is back to its previous version, and what was written so far is kept for the next try."
+    return " The files written so far are kept." if any(e.type == "build.files_written" and e.sequence > start.sequence for e in run.events) else ""
+
+
+def explain(run: RunRecord, can_retry: bool = False, can_spend: bool = False) -> dict | None:
     """{"kind", "title", "reason", "detail", "actions"} for a run that stopped on a failure, else None.
 
     `actions[].action` is one of: retry (POST /runs/{id}/retry, optional note), change (send a change
     request; `prefill` is a suggested text), new_run (start again, `prefill` is a suggested goal),
-    wait (nothing to do now)."""
-    failure = _last(run, "agent.failed", "build.failed", "revision.failed")
+    wait (nothing to do now). `can_spend`: the budget that stopped the run has room again."""
+    failure = _last(run, "agent.failed", "run.interrupted", "build.failed", "revision.failed")
     if failure is None:
         return None
     later = [e.type for e in run.events if e.sequence > failure.sequence]
-    if any(t in later for t in ("workflow.retried", "build.retried", "build.continued", "build.completed", "revision.completed", "plan.ready")):
+    if any(t in later for t in ("workflow.retried", "build.retried", "build.continued", "build.completed", "revision.requested",
+                                "revision.completed", "plan.ready", "criterion.question")):
         return None  # already recovered
     data = failure.data or {}
 
+    if failure.type == "run.interrupted":
+        return {"kind": "closed", "title": "The platform was closed while the agents were working",
+                "reason": "Nothing is wrong with your request." + (_kept(run, failure) or " The work accepted so far is kept."), "detail": "",
+                "actions": [_action("retry", "Keep going", "The agents pick up where they stopped."),
+                            _action("retry", "Keep going with a hint", "Tell the agents what to do differently.", note=True)] if can_retry else []}
     if failure.type == "agent.failed":
         agent = NAMES.get(data.get("agent_id"), "An agent")
         error = str(data.get("error", ""))
         if "budget reached" in error:
+            if can_retry and can_spend:
+                return {"kind": "budget", "title": "The spending limit was reached, and there is room again",
+                        "reason": "The platform stopped when the budget ran out. It has been raised since." + _kept(run, failure), "detail": error,
+                        "actions": [_action("retry", "Keep going", "The agents pick up where they stopped.")]}
             return {"kind": "budget", "title": "The spending limit was reached",
-                    "reason": "The platform stopped calling the model because this project or the whole platform reached its budget.",
+                    "reason": "The platform stopped calling the model because this project or the whole platform reached its budget." + _kept(run, failure),
                     "detail": error,
                     "actions": [_action("wait", "Ask the owner to raise the budget",
-                                        "The limit is set by CLAUDE_MODULE_BUDGET_USD (per project) and CLAUDE_BUDGET_USD (total).")]}
+                                        "The limit is set by CLAUDE_MODULE_BUDGET_USD (per project) and CLAUDE_BUDGET_USD (total) in .env. "
+                                        "Restart the platform after raising it, and the agents can keep going from here.")]}
         if error.startswith(("API key rejected", "No credit left", "Spending limit reached")):
             return _account(error, can_retry)
         if "output limit" in error:

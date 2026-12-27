@@ -8,7 +8,6 @@ receive these artifacts instead of the chat history.
 from __future__ import annotations
 
 import ast
-from collections import Counter
 import json
 import re
 from pathlib import Path
@@ -196,14 +195,16 @@ def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] 
     tab_files = sorted(p for p in known if p.startswith("tabs/"))
     for tab in tabs:
         if f"tabs/{tab['id']}_tab.py" not in known and f"tabs/{tab['id']}.py" not in known:
-            errors.append(f"tab '{tab['id']}' has no file: add {{\"path\": \"tabs/{tab['id']}_tab.py\", \"role\": \"tab\"}} to files "
+            errors.append(f"tab '{tab['id']}' has no file: add {{\"path\": \"tabs/{tab['id']}_tab.py\", \"role\": \"tab\", "
+                          f"\"responsibility\": \"the {tab['id']} tab of the ui_spec\"}} to files "
                           f"(files under tabs/ now: {', '.join(tab_files) or 'none'})")
         if ui is None and len(tab["plots"]) > MAX_PLOTS_PER_TAB:
             errors.append(f"tab '{tab['id']}' has {len(tab['plots'])} plots; maximum is {MAX_PLOTS_PER_TAB}")
     for section in (ui or {}).get("sections", []):
         page = f"templates/fragment/{section['name']}.html"
         if page not in known:
-            errors.append(f"section '{section['name']}' has no file: add {{\"path\": \"{page}\", \"role\": \"page\"}} to files")
+            errors.append(f"section '{section['name']}' has no file: add {{\"path\": \"{page}\", \"role\": \"page\", "
+                          f"\"responsibility\": \"the {section['name']} section of the ui_spec\"}} to files")
     for path in sorted((paths & PLATFORM_FILES) - (existing or set())):  # a module's own flask_app.py may be changed
         errors.append(f"files: {path} is written by the platform; leave it out of the design")
     if existing is None:
@@ -224,6 +225,9 @@ def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] 
 def check_test_plan(task_spec: dict, brief: dict, plan: dict) -> list[str]:
     errors: list[str] = []
     covered = {cid for case in plan["cases"] for cid in case["criterion_ids"]}
+    # A criterion a person checks belongs in not_runnable, where the skill puts it: live plans that did so were rejected.
+    by_hand = " ".join(plan["not_runnable"])
+    covered |= {c["id"] for c in task_spec.get("acceptance_criteria", []) if c.get("verification") == "manual" and re.search(rf"\b{re.escape(c['id'])}\b", by_hand)}
     for cid in criterion_ids(task_spec):
         if cid not in covered:
             errors.append(f"no test case covers {cid}")
@@ -232,6 +236,55 @@ def check_test_plan(task_spec: dict, brief: dict, plan: dict) -> list[str]:
     if not plan["oracle_checks"]:
         errors.append("oracle_checks: at least one independent oracle check is required")
     return errors
+
+
+# Plots that show a picture rather than a quantity with a size.
+IMAGE_KINDS = re.compile(r"image|heat.?map|matrix|raster|picture", re.I)
+
+
+def _pins_a_size(entry: dict, cases: set[str]) -> bool:
+    return entry.get("case_id") in cases and str(entry.get("expected") if entry.get("expected") is not None else "").strip() != ""
+
+
+def unchecked_magnitudes(ui: dict | None, plan: dict, qa: dict | None = None) -> list[tuple[str, str]]:
+    """(plot id, why) for each plotted quantity whose size no test pins; `why` is empty when the plan does not say.
+
+    A live Ising module (2026-12-22) plotted a susceptibility 65,536 times too large and passed 20 tests that checked its
+    sign and where it peaks. With `qa`, a size whose test did not pass counts as unchecked too."""
+    cases = {c["id"] for c in plan.get("cases", [])}
+    entries = {name_key(m["plot"]): m for m in plan.get("magnitudes") or []}
+    status = {r["case_id"]: r["status"] for r in (qa or {}).get("results", [])}
+    found = []
+    for plot in [p for tab in (ui or {}).get("tabs", []) for p in tab.get("plots", [])]:
+        if IMAGE_KINDS.search(plot.get("kind", "")):
+            continue
+        entry = entries.get(name_key(plot["id"]), {})
+        if _pins_a_size(entry, cases):
+            if qa and status.get(entry["case_id"]) != "passed":
+                found.append((plot["id"], f"its test {entry['case_id']} did not pass or run"))
+        else:
+            found.append((plot["id"], str(entry.get("skip_reason") or "").strip()))
+    return list(dict.fromkeys(found))
+
+
+def magnitude_lines(ui: dict | None, plan: dict, qa: dict | None = None) -> list[str]:
+    """For the plan and the build summary; nothing for a plan made before magnitudes were asked for."""
+    if "magnitudes" not in plan:
+        return []
+    return [f"magnitude not checked: {plot}" + (f" ({why})" if why else "") for plot, why in unchecked_magnitudes(ui, plan, qa)]
+
+
+def merge_magnitudes(plan: dict, answer) -> dict:
+    """The accepted plan with the sizes (and the cases that test them) from the one follow-up question."""
+    merged = {**plan, "cases": list(plan["cases"]), "magnitudes": list(plan.get("magnitudes") or [])}
+    if not isinstance(answer, dict):
+        return merged
+    tidy_names("test_plan", answer)
+    known = {c["id"] for c in merged["cases"]}
+    merged["cases"] += [c for c in answer.get("cases") or [] if isinstance(c, dict) and c.get("id") not in known]
+    new = {name_key(m["plot"]): m for m in answer.get("magnitudes") or []}
+    merged["magnitudes"] = [m for m in merged["magnitudes"] if name_key(m["plot"]) not in new] + list(new.values())
+    return merged
 
 
 def check_plan(task_spec: dict, brief: dict, plan: dict) -> list[str]:
@@ -245,7 +298,7 @@ def check_plan(task_spec: dict, brief: dict, plan: dict) -> list[str]:
     return errors
 
 
-def render_plan(task_spec: dict, plan: dict) -> str:
+def render_plan(task_spec: dict, plan: dict, unchecked: list[str] = ()) -> str:
     """Deterministic, user-facing rendering of the project plan (no model tokens)."""
     def bullets(items):
         return "\n".join(f"- {item}" for item in items) if items else "- None"
@@ -259,7 +312,7 @@ def render_plan(task_spec: dict, plan: dict) -> str:
         f"What you can do with the MVP\n{bullets(plan['mvp_user_capabilities'])}\n\n"
         f"Out of scope\n{bullets(plan['out_of_scope'])}\n\n"
         f"How it will be built\n{bullets(plan['build_overview'])}\n\n"
-        f"How it will be verified\n{bullets(plan['verification_overview'])}\n\n"
+        f"How it will be verified\n{bullets([*plan['verification_overview'], *unchecked])}\n\n"
         f"Risks and open points\n{bullets(plan['risks'])}\n\n"
         "Nothing has been built or run yet. Approve this plan to start the build."
     )
@@ -335,7 +388,45 @@ def tidy_names(name: str, artifact) -> list[str]:
         if folders:
             changes.append("dropped folder entries " + ", ".join(str(f["path"]) for f in folders))
             artifact["files"] = [f for f in artifact["files"] if f not in folders]
+    elif name == "test_plan" and "magnitudes" in artifact:
+        # Optional, so a malformed entry must never cost the plan: it is dropped and its plot reads as not checked.
+        rows = artifact["magnitudes"] if isinstance(artifact["magnitudes"], list) else []
+        kept = [{k: v if isinstance(v, (str, int, float)) and not isinstance(v, bool) and k in ("at", "expected", "tolerance") else str(v)
+                 for k, v in row.items() if v is not None} for row in rows if isinstance(row, dict) and isinstance(row.get("plot"), str)]
+        if len(kept) != len(rows) or not isinstance(artifact["magnitudes"], list):
+            changes.append("dropped magnitudes that name no plot")
+        artifact["magnitudes"] = kept
+    if name == "test_plan" and isinstance(artifact.get("cases"), list):
+        # Live plans (2026-12) lost a round to `"layer": "unit"` (the engine layer) and to `"manual"`, which is no layer:
+        # such a case is one for not_runnable.
+        by_hand = []
+        for case in [c for c in artifact["cases"] if isinstance(c, dict)]:
+            layer = str(case.get("layer", "")).strip().lower()
+            if layer in ("unit", "unit_test"):
+                case["layer"] = "engine"
+                changes.append(f"case {case.get('id')}: layer '{layer}' -> 'engine'")
+            elif layer == "manual":
+                by_hand.append(case)
+        if by_hand and isinstance(artifact.get("not_runnable", []), list):
+            artifact["cases"] = [c for c in artifact["cases"] if not any(c is moved for moved in by_hand)]
+            artifact["not_runnable"] = artifact.get("not_runnable", []) + [
+                f"{c.get('id')} ({', '.join(map(str, c.get('criterion_ids') or []))}), checked by a person: {c.get('description', '')}" for c in by_hand]
+            changes.append("moved to not_runnable (checked by a person): " + ", ".join(str(c.get("id")) for c in by_hand))
     return changes
+
+
+MISSING_FILE = re.compile(r"has no file: add (\{.*?\}) to files")
+
+
+def add_missing_files(design, errors: list[str]) -> list[str]:
+    """A design rejected only because files its tabs and sections need are not listed: each error already prints the exact
+    entry, so add it by code instead of asking for the whole design again. Returns the paths added."""
+    entries = [MISSING_FILE.search(error) for error in errors]
+    if not errors or not all(entries) or not isinstance(design, dict) or not isinstance(design.get("files"), list):
+        return []
+    added = [json.loads(match.group(1)) for match in entries]
+    design["files"] += added
+    return [entry["path"] for entry in added]
 
 
 def hidden_placeholder(path: str) -> bool:
@@ -568,25 +659,8 @@ def _test_facts(source: str, names: set[str]) -> dict[str, dict]:
                 func = inner.func.attr if isinstance(inner.func, ast.Attribute) else getattr(inner.func, "id", "")
                 if (SEED_NAMES.search(func) or func in ("default_rng", "RandomState", "Random")) and inner.args:
                     seeds.append(_number(inner.args[0], constants))
-        found[node.name] = {"numbers": numbers, "seeds": sorted((x for x in seeds if x is not None), key=float),
-                            "asserts": [n.func.attr for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                                        and n.func.attr.startswith("assert")],
-                            "source": ast.get_source_segment(source, node) or ""}
+        found[node.name] = {"numbers": numbers, "seeds": sorted((x for x in seeds if x is not None), key=float)}
     return found
-
-
-def changed_expectations(before: str, after: str, failing: set[str]) -> list[dict]:
-    """Failing tests whose repair takes away a number or an assertion they had: a wider tolerance, a longer run, another
-    input. It may be right (the test's own number was wrong) or a way to pass; code cannot tell, so a second agent
-    looks (live A/B, 2026-12-22: five of seven passes on two modules came from loosened tests)."""
-    old, new = _test_facts(before, failing), _test_facts(after, failing)
-    changed = []
-    for name, facts in old.items():
-        now = new.get(name)
-        count = lambda values: Counter(round(float(v), 12) for v in values)
-        if now is None or count(facts["numbers"]) - count(now["numbers"]) or Counter(facts["asserts"]) - Counter(now["asserts"]):
-            changed.append({"test": name, "before": facts["source"], "after": now["source"] if now else "(removed)"})
-    return changed
 
 
 def statement_numbers(statement: str) -> set[float]:

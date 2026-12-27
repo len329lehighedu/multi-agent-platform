@@ -72,7 +72,7 @@ def column_of(run: RunRecord | None, has_files: bool = False) -> tuple[str, str]
         return "ready", "Module built and checked"
     if run.status == RunStatus.NEEDS_REVIEW:
         return "failed", "Tests failed; the module is kept for changes"
-    error = next((e.data.get("error") for e in reversed(run.events) if e.type == "agent.failed"), None)
+    error = next((e.data.get("error") or e.data.get("message") for e in reversed(run.events) if e.type in ("agent.failed", "run.interrupted")), None)
     return "failed", (str(error)[:160] if error else "The run failed")
 
 

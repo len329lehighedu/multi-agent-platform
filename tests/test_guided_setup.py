@@ -308,23 +308,26 @@ class Rounds(SetupHelpers):
 
 
 class NothingIsLost(SetupHelpers):
-    def restart(self, provider):
-        """A new platform on the same data; the old one, if a call hangs, has gone quiet first."""
+    def restart(self, provider, old=None):
+        """A new platform on the same data; the old one, if a call hangs, has gone quiet first. `old`: the client of a
+        platform that was closed (its lock is released, as when a process ends); without it the old one still runs."""
         for _ in range(500):
             if self.held is None or self.held.waiting:
                 break
             time.sleep(0.01)
+        if old is not None:
+            old.application.extensions["module_foundry"]["orchestrator"].store.server.close()
         app = create_app(PROJECT_ROOT, self.data_root, providers={"replay": provider}, stream_poll=0.01)
         app.testing = True
         return app.test_client()
 
     def test_restart_with_an_open_brief(self):
         client, run_id, before = self.begin(ReplayProvider(FIXTURE))
-        client = self.restart(ReplayProvider(FIXTURE))
+        client = self.restart(ReplayProvider(FIXTURE), client)
         self.assertEqual(client.get(f"/api/v1/runs/{run_id}").get_json()["brief"], before["brief"])
         run = self.send(client, run_id, "refine", answers={"Q1": ["graduate"]})
         self.assertEqual(run["brief"]["round"], 2)
-        client = self.restart(ReplayProvider(FIXTURE))
+        client = self.restart(ReplayProvider(FIXTURE), client)
         done = self.send(client, run_id, "confirm")
         self.assertIn("plan.ready", self.types(done))
         self.assertEqual(done["brief"]["settled"][0]["answer"], "Graduate students or researchers")
@@ -334,7 +337,7 @@ class NothingIsLost(SetupHelpers):
         client, run_id, _ = self.begin(provider)
         self.hold_next(provider)
         client.post(f"/api/v1/runs/{run_id}/brief", json={"action": "refine", "answers": {"Q1": ["b"]}, "unsure": ["Q2"], "features": {"F1": False}})
-        client = self.restart(ReplayProvider(FIXTURE))
+        client = self.restart(ReplayProvider(FIXTURE), client)
         run = client.get(f"/api/v1/runs/{run_id}").get_json()
         self.assertEqual(run["status"], "awaiting_user")
         self.assertEqual([q["id"] for q in run["brief"]["questions"]], ["Q2"])
@@ -345,8 +348,7 @@ class NothingIsLost(SetupHelpers):
         client = self.make_client({"replay": provider})
         self.hold_next(provider)
         run = client.post("/api/v1/runs", json={"goal": THIN, "setup": True}).get_json()
-        with mock.patch.object(brief.os, "getpid", return_value=os.getppid()):  # a process that is running
-            client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": THIN})
+        client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": THIN})
         self.assertEqual(self.restart(Setup()).get(f"/api/v1/runs/{run['id']}").get_json()["status"], "active")
 
     def test_restart_before_the_first_brief(self):
@@ -355,7 +357,7 @@ class NothingIsLost(SetupHelpers):
         self.hold_next(provider)
         run = client.post("/api/v1/runs", json={"goal": THIN, "setup": True}).get_json()
         client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": THIN})
-        client = self.restart(ReplayProvider(FIXTURE))
+        client = self.restart(ReplayProvider(FIXTURE), client)
         self.assertEqual(client.get(f"/api/v1/runs/{run['id']}").get_json()["status"], "awaiting_user")
         client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": "go on"})
         self.assertEqual(self.wait_settled(client, run["id"])["brief"]["round"], 1)

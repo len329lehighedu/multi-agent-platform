@@ -169,6 +169,11 @@ mode), Builder (`design_spec`: files, engine API, performance, criteria map), Te
 Project Manager again (`project_plan`). Each is an `artifact.accepted` event; `GET /runs/{id}/artifacts`
 returns them by name.
 
+`test_plan.magnitudes` (optional) pins the size of what is plotted: one entry per plot of the `ui_spec` that is not an image,
+`{"plot", "case_id", "at", "expected", "tolerance"}` or `{"plot", "skip_reason"}`. When plots are missing the Tester is asked
+once (`magnitudes.asked` with `plots`); then the plan is accepted as it is. The plan and the build summary list each remaining plot
+as "magnitude not checked: X", the summary also those whose test did not pass. It never blocks a plan or a build.
+
 ## Approval, build and changes
 
 `POST /runs/{run_id}/approve` (no body) starts the build after `plan.ready`; HTTP 202. It returns 400
@@ -185,26 +190,39 @@ platform added), `build.files_read` (the files the Builder chose to read in a la
 (the folder had uncommitted changes when the build was approved; a warning, never a block) and
 `module.restored` (`files` put back after a failed feature or change). `build.checks` runs the module's
 unit tests with the module's interpreter, loads the entry file as a Bokeh app and renders every page of
-`flask_app.py` (`/` and each `/fragment/<name>`), so API misuse or a broken page fails the build.
+`flask_app.py` (`/` and each `/fragment/<name>`), so API misuse or a broken page fails the build. After a repair the tests that failed run first (`partial: true` when they still
+fail); the whole suite, the app and its pages run once they pass, and always before a build counts as passing.
 
 `POST /runs/{run_id}/retry` (no body, HTTP 202) runs a failed step again. When a planning step failed
 (a provider error, or an artifact rejected after its repair) it restarts at that step and keeps every
 artifact accepted before it (event `workflow.retried` with `step` and `agent_id`). When the build stopped
-while the Builder was writing (such as an output limit) it builds again from the approved plan (event
-`build.retried`). When a build, feature or change still failed its tests after the repair rounds, it continues from that attempt (event `build.continued` with `after`: the failure it continues from): a rolled-back attempt is put back from the run's records (`module.restored` carries `attempt`, the folder it was kept in, and `attempt_files`), the checks run, and two more repair rounds follow with the Builder's diagnosis and the note; on success the run ends as a normal build or `revision.completed`, on failure it is diagnosed and rolled back again. At most four continues per run. It returns 400 in any other state. Approve, retry and change requests also return 400 while another run of the same project writes the module, in this process or in another platform process on the same data (a `build.lock` in the project's records names the process and run; a lock left by a process that no longer runs is taken over). An optional body `{"note": "..."}` (at most 1,000 characters) is the developer's guidance: for a planning step it is recorded on `workflow.retried` and added to that agent's instructions for this retry only; for a continue it is recorded on `build.continued` and added to the repairs.
+while the Builder was writing (such as an output limit) it builds again from the approved plan, and a change
+request that stopped before anything was written is asked for again (event `build.retried`). A build, feature or change stopped by an exception or a spent budget *after* its files were written (while testing or repairing) continues from them (event `build.continued` with `after`: `agent.failed` or `run.interrupted`; these continues are not counted). When a build, feature or change still failed its tests after the repair rounds, it continues from that attempt (event `build.continued` with `after`: the failure it continues from): a rolled-back attempt is put back from the run's records (`module.restored` carries `attempt`, the folder it was kept in, and `attempt_files`), the checks run, and two more repair rounds follow with the Builder's diagnosis and the note; on success the run ends as a normal build or `revision.completed`, on failure it is diagnosed and rolled back again. At most four continues per run. It returns 400 in any other state. Approve, retry and change requests also return 400 while another run of the same project writes the module, in this process or in another platform process on the same data (a `build.lock` in the project's records names the server and run; a lock left by a server that no longer runs is taken over). An optional body `{"note": "..."}` (at most 1,000 characters) is the developer's guidance: for a planning step it is recorded on `workflow.retried` and added to that agent's instructions for this retry only; for a continue it is recorded on `build.continued` and added to the repairs.
 
-Agents recover on their own before a failure reaches the developer (`healing.py`). A planning step whose answer is still rejected after its repair, or whose call fails in a way a new try can get past (a busy or unreachable model service, an answer cut off at the output limit, a reply that is not JSON), runs once more in a fresh conversation told what went wrong (`workflow.retried` with `auto: true`, `error` and, unless the service was only busy, `note`). The Builder's file-set calls do the same (`agent.retried` with `auto: true`); a repair round whose answer never validates is skipped (`build.repair_skipped`) and the next round starts fresh. Tests still failing after the repair rounds are diagnosed and repaired again with the diagnosis, up to two times (`build.continued` with `auto: true` and `attempt`), and up to six while each round ends in a failure not seen before or a fresh diagnosis of the same failure names a cause the earlier ones did not (each diagnosis is told the earlier ones), unless the diagnosis puts the fault on the request; only then is the run reported as failed. While the checks run, an error a button handler catches and shows in a status text is printed with its traceback and given to the repairs (`check_hooks/`, never part of a module). A request sent the moment a run of the same project settles waits up to 3 seconds for that run to release the module instead of being refused. A build whose tests pass but whose QA report will not validate completes without it (`qa.skipped`). A busy service is waited for (8 s, then 30 s) before the retry. A spent budget, a missing API key and a refusal are never retried. Automatic continues do not count against the developer's two.
+Agents recover on their own before a failure reaches the developer (`healing.py`). A planning step whose answer is still rejected after its repair, or whose call fails in a way a new try can get past (a busy or unreachable model service, an answer cut off at the output limit, a reply that is not JSON), runs once more in a fresh conversation told what went wrong (`workflow.retried` with `auto: true`, `error` and, unless the service was only busy, `note`). The Builder's file-set calls do the same (`agent.retried` with `auto: true`); a repair round whose answer never validates is skipped (`build.repair_skipped`) and the next round starts fresh. Tests still failing after the repair rounds are diagnosed and repaired again with the diagnosis, up to two times (`build.continued` with `auto: true` and `attempt`), and up to six while each round ends in a failure not seen before or a fresh diagnosis of the same failure names a cause the earlier ones did not (each diagnosis is told the earlier ones), unless the diagnosis puts the fault on the request; only then is the run reported as failed. While the checks run, an error a button handler catches and shows in a status text is printed with its traceback and given to the repairs (`check_hooks/`, never part of a module). A request sent the moment a run of the same project settles waits up to 3 seconds for that run to release the module instead of being refused. A build whose tests pass completes even when its QA report cannot be had (it will not validate, the budget is spent, the key is missing, the call is refused): `qa.skipped` gives the `reason` and the build summary says so. A busy service is waited for (8 s, then 30 s) before the retry. A spent budget, a missing API key and a refusal are never retried. Automatic continues do not count against the developer's two.
 
 Before a failed attempt is given up, the Builder diagnoses it (event `build.diagnosed`: `label`, `available`, and when available `cause` in plain words, `at_fault` — `code`, `test`, `design` or `request` — `fix` and `files`). A diagnosis that fails is recorded with `available: false` and never stops the run.
 
-`GET /runs/{run_id}` also returns `can_retry` and `recovery`: for a run that stopped on a failure (`agent.failed`, `build.failed`, `revision.failed`) and has not recovered since, `{"kind", "title", "reason", "detail", "actions"}` in plain words (after failed tests also `diagnosis`, the last available `build.diagnosed` data or `null`; its cause is part of `reason` and its fix is the first action's hint), else `null`. `kind` is `budget`, `key` (the provider refused the API key: HTTP 401 or 403), `credit` (the key's account is out of credit or at its spending limit; neither this nor `key` is retried automatically, and the card has a `wait` action saying who can fix it before `retry`), `too_long`, `service`, `invalid_artifact`, `error`, `tests_fail`, `feature_rolled_back` or `change_undone`. Each action has `action` (`retry`, `change`, `new_run` or `wait`), `label`, `hint`, and optionally `prefill` (suggested text) and `note: true` (a retry that asks the developer for a note). Computed from events (`recovery.py`), no model tokens. A card never sends the developer back to start over: its first action is `retry` labelled "Keep going" (the agents pick up where they stopped), the second a hint for them; `new_run` appears only when the diagnosis puts the fault on the request or the plan. A failed planning step is retried twice on its own before any card, and self-fixing goes on for up to six rounds while it makes progress.
+`GET /runs/{run_id}` also returns `can_retry` and `recovery`: for a run that stopped on a failure (`agent.failed`, `build.failed`, `revision.failed`) and has not recovered since, `{"kind", "title", "reason", "detail", "actions"}` in plain words (after failed tests also `diagnosis`, the last available `build.diagnosed` data or `null`; its cause is part of `reason` and its fix is the first action's hint), else `null`. `kind` is `closed`, `budget`, `key` (the provider refused the API key: HTTP 401 or 403), `credit` (the key's account is out of credit or at its spending limit; neither this nor `key` is retried automatically, and the card has a `wait` action saying who can fix it before `retry`), `too_long`, `service`, `invalid_artifact`, `error`, `tests_fail`, `feature_rolled_back` or `change_undone`. Each action has `action` (`retry`, `change`, `new_run` or `wait`), `label`, `hint`, and optionally `prefill` (suggested text) and `note: true` (a retry that asks the developer for a note). A `budget` card offers "Keep going" once the budget has room again. Computed from events (`recovery.py`), no model tokens. A card never sends the developer back to start over: its first action is `retry` labelled "Keep going" (the agents pick up where they stopped), the second a hint for them; `new_run` appears only when the diagnosis puts the fault on the request or the plan. A failed planning step is retried twice on its own before any card, and self-fixing goes on for up to six rounds while it makes progress.
+
+An exception anywhere in a feature or a change puts the module back (`module.restored`) before the run is reported as
+failed; the attempt is kept and continues. A new module's files stay where they are.
+
+While a run is `active` its record names the platform server working on it (`process`: `{"pid", "server"}`, else `null`).
+Each server holds an operating-system lock on `<data>/servers/<server>.lock` while it runs. At startup, active runs whose
+server is gone become `failed` with the event `run.interrupted` (`agent_id`, `message` in plain words) and a `closed` recovery
+card; a half-finished feature or change is put back first. Runs of another live server on the same data are left alone.
+If the platform was closed (or the budget ran out) while an accepted threshold was being put into its test, the criterion
+question is asked again.
 
 A rejected artifact is kept in the run's records at
 `artifacts/rejected/<name>-<attempt>.json`; `artifact.rejected` gives that `path`.
 
 Names are compared loosely across artifacts (case, spacing and a trailing "(note)" do not matter), and
 the Researcher's hyperparameter names must be snake_case identifiers. A design rejection says exactly
-what to add (the control or the tab file) and lists what the design has now.
+what to add (the control or the tab file) and lists what the design has now. What code can settle is not sent back
+(`artifact.tidied` lists it): a design that only forgot files its tabs and sections need gets them added, a test case of layer
+`unit` becomes `engine`, and one of layer `manual` moves to `not_runnable`. A `manual` criterion named in `not_runnable` counts as covered.
 
 `PUT /runs/{run_id}/files/{path}` with `{"content": "...", "by": "name"}` saves a developer's edit to a
 module file. It applies the Builder's rules (relative path inside the module, an allowed suffix,
@@ -257,6 +275,21 @@ accepted only when its `measured` value appears in the real test output; then th
 event `criterion.answered`). `accept` lets the Builder change only that assertion (`criterion.amended`,
 listed in the final summary and given to the Tester), `keep` gives the Builder further repair rounds
 (`criterion.kept`), `stop` ends the build like a failed build. Chat returns 400 while a question waits.
+
+## Changes to failing tests
+
+A repair that changes what a failing test checks (its body, decorators, or the helpers, constants and fixtures it uses in
+its file; its deletion; a support file under `tests/` it imports) goes to the Tester on the strong model before it is
+applied, one call per repair. Comments, messages, formatting, added assertions and another way to find a widget are not
+sent. A suite that ran out of time counts the test it was in as failing. Event `tests.judged`: `tests`, `unfair`, `fair`
+(test -> reason), `paths`, `reason`, `advice`. Unfair edits, and every deletion in the same repair, are dropped
+(`build.repair_refused`) and the rest is kept. The checks also fail when a planned test was skipped, or when a test that failed
+before is skipped or gone without a ruling (`build.checks` lists them in `must_run`).
+
+Every repair that writes or deletes a file under `tests/` keeps a diff in the run's records (`artifacts/test-changes/<build or
+revision-N>/NN-<label>.diff`; event `tests.changed`: `label`, `files`, `tests` that now check something else, `path`). The build
+summary, and the message of a finished change, list every test that ends up expecting something else than before the repairs, with
+the line that changed and whether the Tester approved it.
 
 ## Spend
 

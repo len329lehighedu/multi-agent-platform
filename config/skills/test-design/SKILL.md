@@ -15,7 +15,7 @@ Map every case to criterion IDs: each case lists at least one (an edge case list
 
 **Defaults work.** One `ui_contract` case per tab: with the default settings, pressing the tab's action fills its main plot with data that is not constant (a flat line at an equilibrium is a failure) and leaves no error in the status. The platform also opens the built app in a browser, presses each tab's buttons and fails the review on any server error.
 
-**Magnitudes.** Every quantity a tab plots gets one case that pins its value at a known point: a closed form, a limit, or an order of magnitude with units (susceptibility per spin of a 16x16 lattice peaks near 5 to 20, not 400,000). Shape, sign and peak position are not enough: a live Ising module plotted a curve 65,000 times too large and passed all 20 tests.
+**Magnitudes.** Every plot of the `ui_spec` that is not an image gets one entry in `magnitudes`: `{plot, case_id, at, expected, tolerance}`, where the case pins the plotted value at a known point with units (a closed form, a limit, or an order of magnitude: susceptibility per spin of a 16x16 lattice peaks near 5 to 20, not 400,000). The case computes the value with the code that fills the plot, not with a copy of the formula. One case may serve several plots. When no value is known, write `{plot, skip_reason}`: the developer is told that this size is not checked. Shape, sign and peak position are not enough: a live Ising module plotted a curve 65,000 times too large and passed all 20 tests.
 
 **UI edge cases.** Test or predict with no trained model; double click on train; delete the selected run; switch tabs before any run; two sessions do not share state; upload then clear.
 
