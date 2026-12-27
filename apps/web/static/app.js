@@ -785,17 +785,17 @@ async function refreshChanges() {
     const info = await api(`/api/v1/projects/${projectId}/changes`);
     editor.changes = Object.fromEntries(info.changes.map((c) => [c.path, c.status]));
     const count = info.changes.length;
-    const since = info.repo ? 'last commit' : info.since;
+    const since = info.repo ? 'last version' : info.since;
     const summary = $('#git-summary');
     summary.replaceChildren(info.repo
-      ? `${info.branch ? `${info.branch} · ` : ''}${count ? plural(count, 'uncommitted change') : 'no uncommitted changes'}`
+      ? `${info.branch ? `${info.branch} · ` : ''}${count ? `${plural(count, 'file')} changed since the last version` : 'no changes since the last version'}`
       : info.since ? `${count ? plural(count, 'file') : 'No files'} changed since the ${info.since}` : '');
     $('#changed-only').hidden = !count;
     $('#file-list').querySelectorAll('button').forEach((button) => {
       const status = editor.changes[button.dataset.path];
       button.querySelector('.mark').replaceChildren(status ? CHANGE_MARK[status] || '•' : '');
       button.classList.toggle('changed', !!status);
-      button.setAttribute('aria-label', status ? `${button.dataset.path}, ${status} since the ${since || 'last commit'}` : button.dataset.path);
+      button.setAttribute('aria-label', status ? `${button.dataset.path}, ${status} since the ${since || 'last version'}` : button.dataset.path);
     });
     syncEditor();
     filterFiles();
@@ -1165,8 +1165,9 @@ function handle(event) {
       state.brief = { ...brief, status: 'proposed' };
       state.briefBusy = null;
       renderBrief();
+      setNode('researcher', 'done', 'Brief ready');
       setNode(hub, 'waiting', 'Needs you');
-      addTimeline(brief.round > 1 ? `Brief updated (round ${brief.round})` : `${NAMES[hub]} drafted a brief`, 'amber',
+      addTimeline(brief.round > 1 ? `Brief updated (round ${brief.round})` : `${NAMES.researcher} drafted a brief`, 'amber',
         `${plural(brief.features.length, 'feature')} to tick${brief.questions.length ? ` · ${plural(brief.questions.length, 'question')}` : ''}`);
       $('#brief-gate-title').textContent = brief.round > 1 ? `The agents updated the brief (round ${brief.round})` : 'The agents drafted a brief';
       setPhase('brief');
@@ -1182,6 +1183,16 @@ function handle(event) {
       setStale(data);
       addTimeline('The module changed since this plan was made', 'amber', data.message);
       break;
+    case 'brief.answered':
+      addTimeline(`You sent your choices (round ${data.round})`, 'blue');
+      break;
+    case 'brief.skipped':
+      state.briefBusy = null;
+      if (state.brief) renderBrief();
+      addTimeline(data.round > 1 ? 'The brief could not be updated this time' : 'The agents plan straight from your message', 'amber',
+        data.round > 1 ? 'Your choices are kept in the brief; confirm it, or add notes.'
+          : 'They could not draft a brief this time. Nothing is lost: they plan from what you wrote, and you approve the plan as usual.');
+      break;
     case 'brief.confirmed':
       if (state.brief) state.brief.status = 'confirmed';
       if (data.features || data.answers) state.briefConfirmed = { ...state.briefConfirmed, ...data };
@@ -1193,7 +1204,9 @@ function handle(event) {
       setPhase('running');
       break;
     case 'run.stage_changed':
-      renderStages(data.to);
+      // Before the plan is approved every agent only plans its part: the bar stays on Plan, so nobody
+      // reads Build and Test as done when nothing was built.
+      renderStages(state.approved || state.built || data.to === 'intake' ? data.to : 'planning');
       break;
     case 'handoff.requested':
       setEdge(data.to, 'out');
@@ -1201,10 +1214,11 @@ function handle(event) {
       addTimeline(`${NAMES[data.from]} → ${NAMES[data.to]}`, 'blue', data.task);
       break;
     case 'agent.started': {
-      const label = data.agent_id === hub ? (data.step === 0 ? 'Scoping' : 'Writing plan') : 'Working';
+      const label = data.step === 'setup' ? 'Drafting the brief' : data.agent_id === hub ? (data.step === 0 ? 'Scoping' : 'Writing plan') : 'Working';
       setNode(data.agent_id, 'running', label);
       setWorking(data.agent_id, true);
-      addTimeline(`${NAMES[data.agent_id]} loaded ${data.skills.length} skills`, '', `${data.skills.join(', ')} · ~${data.prompt_tokens_est} prompt tokens`);
+      if (data.step === 'setup') addTimeline(`${NAMES[data.agent_id]} is looking into the topic to draft a brief`, '', `${(data.skills || []).join(', ')}`);
+      else addTimeline(`${NAMES[data.agent_id]} loaded ${data.skills.length} skills`, '', `${data.skills.join(', ')} · ~${data.prompt_tokens_est} prompt tokens`);
       break;
     }
     case 'agent.completed': {
@@ -1253,6 +1267,7 @@ function handle(event) {
       break;
     case 'plan.approved':
       state.approved = true;
+      if (state.brief) renderBrief();
       setStale(null);
       setPhase('running');
       addTimeline('You approved the plan', 'blue', 'The Builder starts writing the module.');
@@ -1265,7 +1280,7 @@ function handle(event) {
       addTimeline(`Builder read ${data.paths.length} file(s)`, 'blue', `${data.paths.join(', ')}${data.reason ? ` · ${data.reason}` : ''}`);
       break;
     case 'module.uncommitted':
-      addTimeline(`${plural(data.count, 'uncommitted change')} in the module folder`, 'amber', data.paths.join(', '));
+      addTimeline(`${plural(data.count, 'file')} already changed in the module folder`, 'amber', data.paths.join(', '));
       break;
     case 'module.restored':
       addTimeline(`Undone: ${plural(data.files.length, 'file')} put back`, 'amber', data.files.join(', '));
@@ -1276,6 +1291,7 @@ function handle(event) {
       break;
     case 'build.completed':
       state.built = true;
+      if (state.brief) renderBrief();
       setPhase('built');
       [...SPECIALISTS.map((a) => a.id), hub].forEach((id) => setNode(id, 'done'));
       loadTeam(false);
@@ -1580,6 +1596,23 @@ function renderQuestions(brief, choices, open) {
   return section;
 }
 
+const SOURCE = { user: ['You', 'blue'], request: ['Your request', 'green'], recommended: ['Recommended', 'amber'] };
+
+// Decisions from earlier rounds (brief.settled): who decided and what, so nothing seems to vanish between rounds.
+function renderSettled(settled, open) {
+  const section = briefSection('Decided so far', open ? 'To change one, say so in the notes and press \u201cAsk me more / update\u201d.' : '');
+  const list = el('dl', 'brief-answers');
+  settled.forEach((d) => {
+    const answer = el('dd');
+    answer.append(d.answer || '\u2014');
+    const [label, tone] = SOURCE[d.source] || [];
+    if (label) answer.append(' ', briefTag(label, tone));
+    list.append(el('dt', '', d.question), answer);
+  });
+  section.append(list);
+  return section;
+}
+
 // A confirmed brief reads as a short record: what is in, what was answered, what was left out.
 function renderBriefRecord(brief, body) {
   const picked = state.briefConfirmed || briefChoices(brief);
@@ -1589,7 +1622,8 @@ function renderBriefRecord(brief, body) {
   features.append(briefList(kept.map((f) => f.title), 'None'));
   if (dropped.length) features.append(el('p', 'brief-sub', `Not included: ${dropped.map((f) => f.title).join(', ')}.`));
   body.append(features);
-  if (brief.questions.length) {
+  if (brief.settled?.length) body.append(renderSettled(brief.settled, false));
+  else if (brief.questions.length) {
     const answers = briefSection('Answers');
     const list = el('dl', 'brief-answers');
     brief.questions.forEach((q) => {
@@ -1633,10 +1667,13 @@ function renderBrief() {
   title.tabIndex = -1;
   const meta = el('p', 'brief-meta');
   meta.append(confirmed ? briefTag('Confirmed', 'green') : busy ? briefTag('Updating', 'blue') : briefTag('Needs your choices', 'amber'),
-    `Round ${brief.round} of up to ${BRIEF_ROUNDS} \u00b7 drafted by the Project Manager`);
+    `Round ${brief.round} of up to ${BRIEF_ROUNDS} \u00b7 drafted by the Researcher`);
   head.append(title, meta);
   if (open) head.append(el('p', 'brief-hurry', 'In a hurry? The recommended choices are already picked: press \u201cLooks right, make the plan\u201d.'));
-  if (confirmed) head.append(el('p', 'brief-hurry', 'The agents plan the module from this brief. Nothing is built until you approve the plan.'));
+  // The line follows the run: a brief read after the build must not say that nothing is built.
+  if (confirmed) head.append(el('p', 'brief-hurry', state.built ? 'The module was built from this brief.'
+    : state.approved ? 'You approved the plan made from this brief; the Builder is working on it.'
+    : 'The agents plan the module from this brief. Nothing is built until you approve the plan.'));
   body.append(head);
 
   const understood = briefSection('What the agents understood');
@@ -1664,6 +1701,7 @@ function renderBrief() {
 
   if (confirmed) renderBriefRecord(brief, body);
   else {
+    if (brief.settled?.length) body.append(renderSettled(brief.settled, open));
     body.append(renderFeatures(brief, choices, open));
     if (brief.questions.length) body.append(renderQuestions(brief, choices, open));
   }
@@ -1829,7 +1867,7 @@ function teamLink(url, label) {
 }
 
 // Changes that can go out: blocked files (a secret, a large file) are never shared, so they do not count.
-const shareable = (t) => (t.changes || []).filter((c) => !c.blocked).length + (t.ahead || 0);
+const shareable = (t) => (t.changes || []).filter((c) => !c.blocked).length + (t.unpushed ?? t.ahead ?? 0);
 
 // Which step of the loop the folder is at, for the small steps on a linked project.
 function loopStep(t) {
@@ -1877,11 +1915,16 @@ function renderTeam() {
       const pr = t.pull_request;
       const unshared = shareable(t);
       if (pr?.merged) {
-        text.textContent = 'Merged. Get latest to go back to main.';
+        text.textContent = 'Your pull request was merged. Get latest to carry on from the team\u2019s version, which now has your work.';
         strip.dataset.tone = 'green';
+      } else if (t.in_progress) {
+        text.textContent = `A ${t.in_progress} was started in this folder and is not finished, so the team buttons wait. Your files are safe.`;
+        strip.dataset.tone = 'red';
+      } else if (t.work_branch && pr && pr.pushed === false) {
+        text.textContent = 'Your changes are saved on this computer but not sent to GitHub yet.';
       } else if (t.work_branch && pr) {
-        text.replaceChildren(pr.created ? 'Your pull request is open' : 'Your pull request is ready to open on GitHub',
-          ' ', teamLink(pr.url, pr.created ? 'View it' : 'Finish it on GitHub'));
+        text.replaceChildren(pr.created ? 'Your pull request is open' : 'Your pull request is ready to open on GitHub', ' ',
+          pr.url ? teamLink(pr.url, pr.created ? 'View it' : 'Finish it on GitHub') : el('span', 'team-when', pr.message || ''));
         if (unshared) text.append(el('span', 'team-when', ` \u00b7 ${plural(unshared, 'newer change')} not in it yet`));
         if (actions.combine?.ok) text.append(el('span', 'team-when', ' \u00b7 main has moved'));
       } else {
@@ -1932,7 +1975,8 @@ function renderTeam() {
 // quiet: a background refresh hides the strip if the team endpoint is not there; a button press says why.
 async function loadTeam(fetchRemote = false, quiet = true) {
   const project = state.project;
-  if (!project || (!project.external && !project.files)) {
+  // state.project is read when the console opens: a first build that just finished has files it does not count yet.
+  if (!project || (!project.external && !project.files && !state.built)) {
     team.state = null;
     team.branches = null;
     renderTeam();
@@ -1944,7 +1988,10 @@ async function loadTeam(fetchRemote = false, quiet = true) {
   }
   try {
     const result = await api(`/api/v1/projects/${project.id}/team${fetchRemote ? '?fetch=1' : ''}`);
-    if (state.project?.id === project.id) team.state = result;
+    if (state.project?.id === project.id) {
+      team.state = result;
+      syncReviewFromState(result);
+    }
   } catch (error) {
     if (quiet) {
       console.error(error);
@@ -1984,7 +2031,9 @@ function renderBranches() {
     const item = el('li', 'mate');
     const words = el('div', 'mate-text');
     words.append(el('b', '', b.author || 'A teammate'), ` ${b.subject || b.branch}`);
-    const facts = [b.files !== undefined ? plural(b.files, 'file') : '', b.when ? ago(b.when) : '', b.mergeable === false ? 'needs the newest main brought in' : ''].filter(Boolean);
+    const count = Array.isArray(b.files) ? b.files.length : b.files;
+    if (Array.isArray(b.files)) words.title = b.files.join('\n');
+    const facts = [count !== undefined ? plural(count, 'file') : '', b.when ? ago(b.when) : '', b.mergeable === false ? 'needs the newest main brought in' : ''].filter(Boolean);
     words.append(el('span', 'mate-facts', facts.join(' \u00b7 ')));
     const buttons = el('div', 'mate-actions');
     const reviewing = team.review?.branch === b.branch;
@@ -2016,7 +2065,7 @@ async function runTeamAction(action) {
   try {
     const result = await api(`/api/v1/projects/${state.projectId}/team/${action}`, { method: 'POST' });
     team.busy = null;
-    notice(TEAM_DONE[action]);
+    notice(result.done?.message || TEAM_DONE[action]);
     afterTeamChange(result);
   } catch (error) {
     team.busy = null;
@@ -2108,16 +2157,19 @@ async function submitShare(event) {
     $('#share-done').hidden = false;
     const link = $('#share-done-link');
     if (direct || !pr?.url) {
-      $('#share-done-title').textContent = 'Sent to main';
-      $('#share-done-text').textContent = 'Your teammates get it with Get latest.';
+      $('#share-done-title').textContent = direct ? 'Sent to main' : 'Sent to GitHub';
+      $('#share-done-text').textContent = result.done?.message || pr?.message || 'Your teammates get it with Get latest.';
       link.hidden = true;
     } else {
       link.hidden = false;
       link.href = pr.url;
       $('#share-done-title').textContent = pr.created ? 'Your pull request is open' : 'One step left on GitHub';
-      $('#share-done-text').textContent = pr.created
+      // The backend's message already says where the changes are; the UI adds only the one next step.
+      const next = pr.created
         ? 'Teammates can try it under Teammates\u2019 work, review it and merge it on GitHub.'
-        : 'GitHub opens with the title and text filled in. Press \u201cCreate pull request\u201d there and it is open for review.';
+        : 'Press \u201cCreate pull request\u201d there and it is open for review.';
+      $('#share-done-text').textContent = result.done?.message ? `${result.done.message} ${next}`
+        : pr.created ? next : `GitHub opens with the title and text filled in. ${next}`;
       link.lastChild.textContent = pr.created ? 'View it on GitHub' : 'Finish it on GitHub';
     }
     $('#share-done-title').focus();
@@ -2143,6 +2195,19 @@ async function startReview(branch) {
   } finally {
     team.busy = null;
     renderTeam();
+  }
+}
+
+// A review survives a reload: the state names it; one that ended elsewhere goes away here too.
+function syncReviewFromState(t) {
+  if (t.review && team.review?.branch !== t.review.branch) {
+    const known = team.branches?.find((b) => b.branch === t.review.branch);
+    team.review = { ...t.review, author: known?.author, subject: known?.subject };
+    renderReview();
+    if (state.tab === 'module') ensurePreview(true);
+  } else if (!t.review && team.review) {
+    team.review = null;
+    renderReview();
   }
 }
 
@@ -2176,6 +2241,9 @@ async function closeReview() {
 
 function openPublish() {
   $('#publish-error').textContent = '';
+  // The example link uses this module's name, so it reads as the repo to make.
+  const slug = (state.project?.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  $('#publish-url').placeholder = `https://github.com/your-team/${slug || 'gas-laws'}`;
   $('#publish-dialog').showModal();
   $('#publish-url').focus();
 }
@@ -2195,7 +2263,7 @@ async function submitPublish(event) {
     $('#publish-dialog').close();
     $('#publish-url').value = '';
     state.project = await api(`/api/v1/projects/${state.projectId}`);
-    notice('Shared. Teammates can now open it with Open from GitHub.');
+    notice(result.done?.message || 'Shared. Teammates can now open it with Open from GitHub.');
     afterTeamChange(result);
   } catch (error) {
     $('#publish-error').textContent = `${error.message}${refused(error, ' Your module is unchanged and still here.')}`;
@@ -2308,7 +2376,11 @@ function emptyState() {
   if (state.project?.has_module && !state.project?.versions) {
     node.querySelector('h2').textContent = `Change ${state.project.name}`;
     plain();
-    node.querySelector('p').textContent = 'Change this module: the Builder edits the files directly and the tests run. New feature: the agents research and plan it first. Edits happen in the platform\'s copy; download the .zip to take them home.';
+    // A linked folder is the team's: edits land there and go to the team with a pull request, not a .zip.
+    node.querySelector('p').textContent = 'Change this module: the Builder edits the files directly and the tests run. New feature: the agents research and plan it first. '
+      + (state.project.external
+        ? 'Edits happen in this module\'s folder on your computer; your team sees them once you open a pull request.'
+        : 'Edits happen in the platform\'s copy; download the .zip to take them home.');
   } else if (state.project?.versions > 0) {
     plain();
     node.querySelector('h2').textContent = 'Describe a feature to add';
@@ -2566,7 +2638,7 @@ function renderRail(items) {
 function renderLab(items, spend) {
   const library = $('#module-library');
   library.replaceChildren(...items.map(libraryCard));
-  if (!items.length) library.append(el('p', 'library-empty', 'No modules yet. Use New module to create one with the agents, or upload a module you already have.'));
+  if (!items.length) library.append(el('p', 'library-empty', 'No modules yet. Use New module to create one with the agents, upload one you already have, or open one your team shares on GitHub.'));
   renderRail(items);
   const waiting = items.filter((p) => p.column === 'needs_you').length;
   const modules = items.filter((p) => p.has_module).length;
@@ -2695,6 +2767,7 @@ function enterConsole(project) {
   $('#new-run').textContent = project?.versions || project?.has_module ? 'New feature' : 'New run';
   if (team.review) endReviewQuietly();
   resetConsole();
+  if (project?.folder_missing) setRunNotice(`The module folder is not where it was (${project.module_dir}). Nothing was deleted by the platform. Move it back, or open it where it is now with New module \u2192 Open a folder.`);
   team.state = null;
   loadTeam(!!project?.external);
 }

@@ -221,6 +221,23 @@ was closed during (`run.interrupted`) shows its message above the composer, next
 card. When `/config` returns a `notice` (the wanted provider is not in use, for example no API key so runs
 replay a recorded demo), an amber line under the top bar says so on every page.
 
+From the walkthrough on the real endpoints (two students new to git, December 2026):
+
+- Until the plan is approved, the stage bar stays on Plan. The planning workflow moves the run through
+  design, building and qa while every agent only plans its part, and the bar read as "Build done, Test
+  done" when nothing was built.
+- The team strip appears as soon as a first build finishes, without a reload.
+- The Brief tab follows the run: once the plan is approved it says the Builder is working, after the
+  build that the module was built from this brief.
+- Words for newcomers: the Files panel counts "files changed since the last version" instead of
+  "uncommitted changes"; a merged pull request says "Get latest to carry on from the team's version",
+  not "go back to main"; a linked module's empty chat says edits reach the team through a pull request,
+  not a .zip; the teammates list says "work your teammates sent to GitHub", since a pushed branch
+  shows there before anyone opens the pull request.
+- The share dialog's last step shows the backend's message plus one next step, not two sentences that
+  say the same thing. The publish dialog's example link uses the module's name.
+- An empty "why" line no longer takes a row in the team strip, so at 1280px it stays one line.
+
 ## Accessibility
 
 - Keyboard: tabs follow the ARIA tab pattern (arrow keys, Home, End); activity groups are native
