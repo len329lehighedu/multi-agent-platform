@@ -3,21 +3,30 @@
 Windows and Linux branches are simulated here by patching; `.github/workflows/tests.yml` runs the suite on the real systems."""
 
 import io
+import json
 import os
+import subprocess
+import sys
 import tempfile
+import types
 import unittest
 import zipfile
 from pathlib import Path
 from unittest import mock
 from urllib.parse import unquote
 
-from module_platform import visual
+from module_platform import healing, visual
 from module_platform.build import ModuleBuilder, failure_digest
 from module_platform.environment import _other_interpreter
+from module_platform.files import locked, replace_file
 from module_platform.layout import entry_stem, python_for, scaffold
 from module_platform.preview import PreviewManager
+from module_platform.providers import AnthropicProvider, OpenAIProvider, ProviderError
+from module_platform.providers.anthropic_provider import SpendLedger
+from module_platform.providers.base import ModelRequest
 from test_workflow import Helpers, Tweaked
 
+SRC = str(Path(__file__).resolve().parents[1] / "src")
 APP = "from bokeh.io import curdoc\nfrom bokeh.models import Div\ncurdoc().add_root(Div(text='hi'))\n"
 
 
@@ -151,6 +160,113 @@ class BrowserTests(unittest.TestCase):
             self.assertFalse(visual.available())
             self.put("own/chromium-1187/chrome")
             self.assertTrue(visual.available())
+
+
+class Refused(Exception):
+    """What the vendors' SDKs raise: the HTTP status and the body as text."""
+
+    def __init__(self, status, text):
+        super().__init__(f"Error code: {status} - {text}")
+        self.status_code = status
+
+
+class AccountTests(Helpers):
+    # The real wording; the request ID holds "529", which alone made a rejected key look like a busy service.
+    CASES = [(401, "{'type': 'error', 'error': {'type': 'authentication_error', 'message': 'invalid x-api-key'}, 'request_id': 'req_529'}", "key"),
+             (403, "{'type': 'error', 'error': {'type': 'permission_error', 'message': 'Your API key does not have permission'}}", "key"),
+             (400, "{'type': 'error', 'error': {'type': 'invalid_request_error', 'message': 'Your credit balance is too low to access the Anthropic API.'}}", "credit"),
+             (400, "{'type': 'error', 'error': {'type': 'invalid_request_error', 'message': 'You have reached your specified API usage limits. "
+                   "You will regain access on 2027-01-01 at 00:00 UTC.'}}", "credit")]
+
+    def failing(self, status, text):
+        client = mock.Mock()
+        client.messages.stream.side_effect = Refused(status, text)
+        client.responses.create.side_effect = Refused(status, text)
+        return client
+
+    def test_a_refused_key_or_account_says_who_can_fix_it_and_is_not_retried(self):
+        for status, text, kind in self.CASES:
+            sdk = self.failing(status, text)
+            client = self.make_client({"claude": AnthropicProvider(api_key="t", client=sdk)})
+            run = client.post("/api/v1/runs", json={"goal": "Teach PCA", "provider": "claude"}).get_json()
+            client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": "Teach PCA"})
+            run = self.wait_settled(client, run["id"])
+            self.assertEqual(sdk.messages.stream.call_count, 1, text)  # no automatic retry
+            card = run["recovery"]
+            self.assertEqual((card["kind"], [a["action"] for a in card["actions"]]), (kind, ["wait", "retry"]))
+            words = card["title"] + card["reason"] + card["actions"][0]["label"] + card["actions"][0]["hint"]
+            self.assertNotIn("unexpected", words)
+            self.assertIn(".env" if kind == "key" else "admin", words)
+        self.assertIn("2027-01-01", card["detail"])
+
+    def test_openai_never_repeats_the_key(self):
+        for status, text, words in ((401, "{'error': {'message': 'Incorrect API key provided: sk-abc***xyz'}}", "API key rejected"),
+                                    (429, "{'error': {'code': 'insufficient_quota'}}", "No credit left")):
+            with self.assertRaises(ProviderError) as caught:
+                OpenAIProvider(client=self.failing(status, text)).generate(ModelRequest("r", "builder", "s", ()))
+            self.assertIn(words, str(caught.exception))
+            self.assertNotIn("sk-", str(caught.exception))
+            self.assertFalse(healing.retryable(caught.exception) or healing.transient(caught.exception))
+
+    def test_other_errors_are_still_told_apart(self):
+        with self.assertRaises(ProviderError) as caught:
+            AnthropicProvider(api_key="t", client=self.failing(529, "overloaded")).generate(ModelRequest("r", "builder", "s", ()))
+        self.assertTrue(healing.retryable(caught.exception))
+
+
+class LedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "spend.json"
+
+    def python(self, code, **options):
+        return subprocess.Popen([sys.executable, "-c", code, str(self.path)], env={**os.environ, "PYTHONPATH": SRC}, **options)
+
+    def test_copies_of_the_platform_on_the_same_data_keep_one_total(self):
+        """Each copy wrote its own total over the other's, so money already spent disappeared from the record."""
+        first, second = SpendLedger(self.path, 1.0, 0.5), SpendLedger(self.path, 1.0, 0.5)
+        first.add("claude-haiku-5-5", 0.4, "p1")
+        second.add("claude-haiku-5-5", 0.2, "p1")
+        self.assertEqual(first.snapshot()["total_usd"], 0.6)
+        with self.assertRaises(ProviderError):  # the project's budget counts what the other copy spent
+            first.check("p1")
+        code = ("import sys\nfrom pathlib import Path\nfrom module_platform.providers.anthropic_provider import SpendLedger\n"
+                "ledger = SpendLedger(Path(sys.argv[1]), 9)\nfor _ in range(25): ledger.add('m', 0.01, 'p2')")
+        for process in [self.python(code) for _ in range(4)]:
+            self.assertEqual(process.wait(timeout=60), 0)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual((saved["calls"], round(saved["total_usd"], 6), saved["by_project"]["p2"]), (102, 1.6, 1.0))
+
+    def test_a_crash_leaves_no_stale_lock(self):
+        lock = Path(f"{self.path}.lock")
+        holder = self.python("import sys, time\nfrom pathlib import Path\nfrom module_platform.files import locked\n"
+                             "with locked(Path(sys.argv[1] + '.lock')):\n    print('held', flush=True)\n    time.sleep(60)", stdout=subprocess.PIPE)
+        self.addCleanup(holder.stdout.close)
+        holder.stdout.readline()
+        with locked(lock, timeout=0.1) as held:
+            self.assertFalse(held)
+        holder.kill()
+        holder.wait(timeout=10)
+        with locked(lock, timeout=5) as held:
+            self.assertTrue(held)
+
+    def test_a_damaged_record_does_not_reset_a_running_total(self):
+        ledger = SpendLedger(self.path, 1.0)
+        ledger.add("m", 0.4)
+        self.path.write_text("{", encoding="utf-8")
+        ledger.add("m", 0.4)
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["total_usd"], 0.8)
+
+    def test_windows_locks_one_byte_and_swaps_files_again_when_they_are_busy(self):
+        calls = []
+        fake = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=lambda _fd, mode, size: calls.append((mode, size)))
+        with mock.patch("sys.platform", "win32"), mock.patch.dict("sys.modules", msvcrt=fake):
+            with locked(Path(f"{self.path}.lock")) as held:
+                self.assertTrue(held)
+        self.assertEqual(calls, [(2, 1), (0, 1)])
+        real, busy = Path.replace, [PermissionError(), PermissionError()]
+        with mock.patch.object(Path, "replace", lambda source, target: (_ for _ in ()).throw(busy.pop()) if busy else real(source, target)):
+            replace_file(self.path, "done")
+        self.assertEqual([p.name for p in self.path.parent.glob("spend.json*") if p.suffix != ".lock"], ["spend.json"])
 
 
 if __name__ == "__main__":

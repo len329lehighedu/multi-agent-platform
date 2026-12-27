@@ -44,6 +44,24 @@ class ProviderError(RuntimeError):
         self.partial = partial
 
 
+def account_problem(error: Exception, vendor: str, key_name: str) -> str | None:
+    """The message for a refusal that only a person can end, or None for any other error.
+
+    An empty balance, a spending limit and a wrong key looked alike ("Error code: 400 ...") and were shown as something
+    unexpected. The words here are what healing.py (never retry) and recovery.py (which card) look for. The vendor's own
+    text is left out for a wrong key (OpenAI's repeats part of it) and kept for a 403, which can also mean a blocked country."""
+    text, status = str(error), getattr(error, "status_code", None)
+    if re.search(r"credit balance is too low|insufficient_quota|billing_error", text, re.I):
+        return f"No credit left on the {vendor} account that {key_name} belongs to (HTTP {status})."
+    limit = re.search(r"reached your [\w ]*usage limits?[^'\"}]*", text, re.I)
+    if limit:
+        return f"Spending limit reached for {key_name}, set in the {vendor} account: you have {limit.group(0).strip()}"
+    if status in (401, 403):
+        why = f" ({re.sub(r'sk-[^ ]+', 'the key', text)[:200]})" if status == 403 else ""
+        return f"API key rejected by {vendor} (HTTP {status}): check {key_name} in the .env file.{why}"
+    return None
+
+
 class DisabledProvider:
     def generate(self, request: ModelRequest) -> ModelResponse:
         raise ProviderNotConfigured("No model provider is configured for this foundation build")
