@@ -519,6 +519,9 @@ cross-validation, Carol residual diagnostics in an existing tab, Dan a tab on co
   plot than the criterion states, and got it. The tests checked the engine's line, not the drawn one. The reviewer now reads the
   criteria and may not ask for another formula; code compares how every plotted column is computed before and after the fix, and the
   Tester rules when one changed ($0.005). Tests read values from the plot's data source.
+- **The approved plan was not followed.** Built again from the start on the new rules, Carol's feature took 6 minutes and $0.37 without a
+  stop, with the right reference line. But the plan put the plots into an existing tab and the Builder made a second one, so they ended
+  up in both. Code now sends such an answer back before anything is written.
 - **Example data on a perfect line** (added so that a table had enough points) made every residual plot flat. The summary of a change now
   lists controls and example data that were there before and start differently.
 - **One tab under two names** (`corr` in the plan, `correlation_tab.py` in the files) became two tabs. Names are matched now.
@@ -531,6 +534,8 @@ cross-validation, Carol residual diagnostics in an existing tab, Dan a tab on co
   asked only when the same thing was changed in two ways, and the result counts only when the module's checks pass.
 - **Dead ends.** A run whose platform was closed looked busy for ever; a spending limit ended a run. Both now say what happened and go on
   from the attempt.
+- **"Checks passed, needs repair."** The summary said both when nothing had failed and some planned checks had no test. It now says
+  just that, names them, and says what to do.
 - **Thin prompts.** The setup proposes features, asks up to three rounds of questions, and every feature chosen is tied to a criterion and
   listed in the summary with whether it was built.
 - **Nobody could send a useful bug report.** Each run has a problem report without keys that can be downloaded and sent on.

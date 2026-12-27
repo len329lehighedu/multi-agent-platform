@@ -119,6 +119,27 @@ class FeatureDesignTests(unittest.TestCase):
         self.assertEqual([e for e in checks.check_file_set(file_set, design, {"engine/stlsq.py"}) if "design file" in e], [])
         self.assertIn("design file not written: engine/stlsq.py", checks.check_file_set(file_set, design, None))
 
+    def test_a_feature_planned_for_an_existing_tab_does_not_become_a_second_tab(self):
+        """Live (2026-12-27): "the least invasive way" was a new tab, and the same two plots ended up in both."""
+        from module_platform import artifacts as checks
+        design = {"files": [{"path": "engine/qq.py", "role": "engine"}, {"path": "tabs/fit_tab.py", "role": "tab"}]}
+        written = lambda *paths: {"files": [{"path": p, "content": "x = 1\n"} for p in ("engine/qq.py", *paths)], "notes": ""}
+        existing = {"tabs/fit_tab.py", "tabs/other_tab.py"}
+        errors = checks.check_file_set(written("tabs/residual_fit_tab.py"), design, existing)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("puts this into tabs/fit_tab.py", errors[0])
+        for allowed in (("tabs/fit_tab.py",), ("tabs/fit_tab.py", "tabs/extra_tab.py"), ("tabs/other_tab.py",), ("tabs/helpers.py",)):
+            self.assertEqual(checks.check_file_set(written(*allowed), design, existing), [], allowed)
+
+    def test_checks_without_a_test_are_not_called_a_repair(self):
+        from module_platform import artifacts as checks
+        qa = {"verdict": "needs_repair", "defects": [], "results": [{"case_id": "T1", "status": "passed", "evidence": "ok"}, {"case_id": "T2", "status": "not_run", "evidence": "no test"}]}
+        text = checks.render_build_summary({}, qa, ["a.py"], {"passed": True}, "v1")
+        self.assertIn("Nothing failed. 1 planned check(s) have no test yet (T2)", text)
+        self.assertNotIn("needs repair", text)
+        qa["results"][1]["status"] = "failed"
+        self.assertIn("Tester verdict: needs repair.", checks.render_build_summary({}, qa, ["a.py"], {"passed": True}, "v1"))
+
 
 if __name__ == "__main__":
     unittest.main()

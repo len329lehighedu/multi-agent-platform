@@ -496,6 +496,14 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
             # In a feature the design also lists existing files it builds on; only new ones must be written.
             if writable and entry["path"] not in seen and entry["path"] not in (existing or set()):
                 errors.append(f"design file not written: {entry['path']}")
+        # Live (2026-12-27): the approved plan put two plots into an existing tab; the Builder made a second tab instead, the visual
+        # review missed them in the planned one, and the module ended with the same plots in both.
+        planned = {entry["path"] for entry in design["files"]}
+        waiting = sorted(p for p in planned if p.startswith("tabs/") and p.endswith("_tab.py") and p not in seen)
+        for path in sorted(seen - planned - (existing or set())) if waiting else []:
+            if path.startswith("tabs/") and path.endswith("_tab.py"):
+                errors.append(f"{path}: the approved plan has no such tab; it puts this into {', '.join(waiting)}. Return that file, complete, with the new "
+                              "controls and plots added to it, and leave this one out")
     return errors
 
 
@@ -781,6 +789,10 @@ def render_build_summary(task_spec: dict, qa: dict | None, files: list[str], che
             lines.append(f"- {result['case_id']}: {label[result['status']]} — {result['evidence']}")
         for defect in qa["defects"]:
             lines.append(f"- DEFECT [{defect['severity']}] {defect['actual']} (expected: {defect['expected']})")
-        lines.append(f"Tester verdict: {qa['verdict'].replace('_', ' ')}.")
+        open_cases = [r["case_id"] for r in qa["results"] if r["status"] == "not_run"]
+        if checks["passed"] and qa["verdict"] == "needs_repair" and open_cases and not qa["defects"] and not any(r["status"] in ("failed", "blocked") for r in qa["results"]):
+            lines.append(f"Nothing failed. {len(open_cases)} planned check(s) have no test yet ({', '.join(open_cases)}): try them by hand, or ask for their tests to be added.")
+        else:
+            lines.append(f"Tester verdict: {qa['verdict'].replace('_', ' ')}.")
     lines += ["", "Tell me what to change (layout, labels, colours, plots, defaults) and the Builder will edit the module and re-run the checks."]
     return "\n".join(lines)
