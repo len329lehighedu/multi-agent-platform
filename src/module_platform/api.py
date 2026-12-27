@@ -180,10 +180,10 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
                                       payload.get("project_id") or None, payload.get("mode") or None, payload.get("setup") is True)
         return jsonify(run.to_dict()), 201
 
-    def run_summary(run):
-        return {"id": run.id, "goal": run.goal, "kind": run.kind, "status": run.status.value, "stage": run.stage.value,
+    def run_summary(run, name):
+        return {"id": run.id, "name": name, "goal": run.goal, "kind": run.kind, "status": run.status.value, "stage": run.stage.value,
                 "created_at": run.created_at, "updated_at": run.updated_at,
-                "built": board.has_module(run)}
+                "built": board.has_module(run), "needs_you": board.needs_you(run)}
 
     def can_spend(run) -> bool:
         """The run's provider would take another call now (its budget was raised, or it has none)."""
@@ -206,7 +206,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         files = len(list_module_files(module))
         state = board.project_state(runs, files, project_spend(project.id))
         external = orchestrator.is_external(project)
-        return {**project.to_dict(), **state, "runs": [run_summary(r) for r in runs], "run_count": len(runs), "files": files,
+        names = board.run_names(runs, project.name)
+        return {**project.to_dict(), **state, "runs": [run_summary(r, names[r.id]) for r in runs], "run_count": len(runs), "files": files,
                 "module_dir": str(module), "external": external, "folder_missing": external and not module.is_dir(), "entry": find_entry(module), "has_page": has_page(module),
                 "python": python_for(module) if files else None, "download_name": entry_stem(project.name)}
 

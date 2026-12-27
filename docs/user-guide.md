@@ -46,6 +46,9 @@ Your modules and settings stay.
 Press **New module**, choose **Create new module**, give it a name, and describe your idea. One sentence is enough: "a module about how
 diseases spread, for my class".
 
+Your module is already on this computer? Choose **Open a folder** and click your way to it, like in Finder or Explorer: modules are marked.
+The folder stays where it is. **Upload existing module** makes a copy instead.
+
 ### Go through the brief
 
 The agents look into the topic and come back with a form, in about half a minute.
@@ -77,7 +80,7 @@ The agents fix most of their own errors, so do not worry about red test results 
 Write in the box below the conversation. **Change this module** is for small things ("make the title larger", "start the slider at
 0.5"). **New feature** plans first; use it for a new tab or a new idea. One thing at a time works best.
 
-**Download .zip** gives you the module on its own. It runs anywhere with `python3 flask_app.py`.
+**Download .zip**, in the module library, gives you the module on its own. It runs anywhere with `python3 flask_app.py`.
 
 ## 3. Work on one module together
 
@@ -135,7 +138,7 @@ Your work is kept. In this order:
 1. Read the card: it says what happened in plain words.
 2. **Keep going.** The agents continue from where they stopped, not from the start. Most problems end here.
 3. **Keep going with a hint**, if you know something they do not ("use fewer points", "the data is in seconds").
-4. Still stuck? Press **Get a problem report** and send the file to whoever is helping you. It holds the last steps, the error and the
+4. Still stuck? Press **Get a problem report** (also at the end of the **Checks** tab, for any run) and send the file to whoever is helping you. It holds the last steps, the error and the
    versions, and no key or password.
 
 | You see | Do this |

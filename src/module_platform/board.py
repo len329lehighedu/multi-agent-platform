@@ -38,6 +38,34 @@ def _title(run: RunRecord) -> str | None:
     return None
 
 
+# "I want to add the bootstrap tab" -> "Bootstrap tab"; "Ensemble SINDy feature for the SINDy module" -> "Ensemble SINDy".
+WISH = re.compile(r"^(please\s+)?(can you\s+)?(i\s+(want|need|would like|'d like)\s+(you\s+)?to\s+)?(please\s+)?((add|create|build|implement)\s+((a|an|the)\s+)?|make\s+an?\s+)(new\s+)?", re.I)
+NAME_TAIL = re.compile(r"\s+((feature|addition)\s+)?(for|to|in)\s+(the|this|an?)\s+([\w'-]+\s+){0,3}module\s*$", re.I)
+
+
+def run_name(run: RunRecord) -> str:
+    """What a run is called in a list: a few words for the feature, not the sentence that asked for it."""
+    if run.kind == "module":
+        return "First module build"
+    title = _title(run) if run.kind == "feature" else None
+    name = NAME_TAIL.sub("", title.strip()) if title else WISH.sub("", short_goal(run.goal, 80)).rstrip(".")
+    return name[:1].upper() + name[1:] or "Feature"
+
+
+def run_names(runs: list[RunRecord], project: str = "") -> dict[str, str]:
+    """Names by run id, read under the project's name: "Split types for SINDy" is "Split types" in "SINDy rebuild".
+    The same feature asked for again is told apart by its try."""
+    words = set(re.findall(r"\w+", project.casefold()))
+
+    def short(name: str) -> str:
+        head, joint, tail = name.rpartition(" for ")
+        return head if joint and set(re.findall(r"\w+", tail.casefold())) <= words else name
+
+    named = [(run.id, short(run_name(run))) for run in sorted(runs, key=lambda r: r.created_at)]
+    keys = [name.casefold() for _, name in named]
+    return {run_id: f"{name}, try {keys[:i + 1].count(keys[i])}" if keys.count(keys[i]) > 1 else name for i, (run_id, name) in enumerate(named)}
+
+
 def _waiting_reason(run: RunRecord) -> str | None:
     """Why the run waits for the developer, or None."""
     for event in reversed(run.events):
@@ -56,14 +84,18 @@ def _waiting_reason(run: RunRecord) -> str | None:
     return None
 
 
+def needs_you(run: RunRecord) -> bool:
+    """The run waits for the developer: an answer, or a plan to approve (planned and stored as ready, but nothing is built)."""
+    return run.status == RunStatus.AWAITING_USER or (run.status == RunStatus.READY_FOR_REVIEW and _waiting_reason(run) is not None)
+
+
 def column_of(run: RunRecord | None, has_files: bool = False) -> tuple[str, str]:
     if run is None:
         if has_files:
             return "ready", "Existing module opened. Describe a change in the chat."
         return "planning", "No runs yet. Open it and describe the module."
-    waiting = _waiting_reason(run)
-    if run.status == RunStatus.AWAITING_USER or (run.status == RunStatus.READY_FOR_REVIEW and waiting):
-        return "needs_you", waiting or "Waiting for your answer"
+    if needs_you(run):
+        return "needs_you", _waiting_reason(run) or "Waiting for your answer"
     if run.status == RunStatus.ACTIVE:
         if run.stage.value in PLANNING_STAGES:
             return "planning", "Agents are planning"

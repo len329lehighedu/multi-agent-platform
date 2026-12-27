@@ -1,0 +1,171 @@
+"""A change is finished only when its parts are connected (live, 2026-12-27: E-SINDy failed for every uploaded file)."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from module_platform import loose_ends
+import test_build  # as a module: its own tests must not run again here
+from test_build import ENGINE, Scripted, reply
+
+TRAIN = '''def refresh(engine, storage, data):
+    run = engine.fit(data)
+    run["t_all"] = data["t"]
+    storage["runs"][run["run_id"]] = run
+'''
+ENSEMBLE = '''def fit(engine, storage, chosen, seed_box):
+    base = storage["runs"][chosen]
+    if base.get("observed_full") is None:
+        raise ValueError("no stored trajectory")
+    config = dict(threshold=0.1, ensemble_seed=int(seed_box.value))
+    return engine.fit(dict(t=base["t_all"], observed=base["observed_full"]), config)
+'''
+ENGINE_CODE = '''def fit(data, config):
+    return dict(run_id="r1", coef=config["threshold"], t=data["t"], observed=data["observed"])
+
+
+storage = {"runs": {}}
+'''
+
+
+class LooseEnds(unittest.TestCase):
+    def module(self, **files):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, text in files.items():
+            path = folder / (name.replace("__", "/") + ".py")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return folder
+
+    def names(self, module):
+        return {(e["kind"], e["name"]) for e in loose_ends.find(module)}
+
+    def test_the_live_case_is_found(self):
+        module = self.module(tabs__train=TRAIN, tabs__ensemble=ENSEMBLE, engine__model=ENGINE_CODE)
+        self.assertEqual(self.names(module), {("unstored", "observed_full"), ("unused", "ensemble_seed")})
+        self.assertIn("tabs/ensemble.py:3", loose_ends.line(loose_ends.find(module)[0]))
+
+    def test_connecting_both_sides_settles_it(self):
+        module = self.module(tabs__train=TRAIN.replace('run["t_all"]', 'run["observed_full"] = data["observed"]\n    run["t_all"]'),
+                             tabs__ensemble=ENSEMBLE, engine__model=ENGINE_CODE.replace('["threshold"]', '["threshold"] + config.get("ensemble_seed", 0)'))
+        self.assertEqual(self.names(module), set())
+
+    def test_a_test_that_stores_the_key_by_hand_does_not_count(self):
+        module = self.module(tabs__train=TRAIN, tabs__ensemble=ENSEMBLE, engine__model=ENGINE_CODE, tests__test_x='run = {"observed_full": 1}\n')
+        self.assertIn(("unstored", "observed_full"), self.names(module))
+
+    def test_what_may_be_stored_some_other_way_is_left_alone(self):
+        module = self.module(app="\n".join([
+            'import os, json', 'port = os.environ.get("PORT")', 'quiet = cfg.get("verbose", False)',
+            'for k in range(3): row["data%d" % k] = 0', 'print(row["data2"])',
+            'for k in names: row[f"pred_{k}"] = 0', 'print(row["pred_x"])',
+            'print(table["velocity"])', 'def make(alpha): return locals()', 'print(made["alpha"])']))
+        (module / "data.csv").write_text("time,velocity\n0,1\n")
+        self.assertEqual(self.names(module), set())
+
+    def test_the_developers_own_are_not_reported_again(self):
+        module = self.module(tabs__train=TRAIN, tabs__ensemble=ENSEMBLE, engine__model=ENGINE_CODE)
+        before = loose_ends.find(module)
+        (module / "tabs/ensemble.py").write_text("\n\n" + ENSEMBLE + '    print(base["clean_full"])\n', encoding="utf-8")
+        self.assertEqual([e["name"] for e in loose_ends.added(before, module)], ["clean_full"])
+
+
+NEW = "tabs/extra_tab.py"
+HALF = 'def show(storage):\n    return storage["whole_series"]\n'
+STORED = 'def keep(storage, data):\n    storage["whole_series"] = data\n'
+TEST = 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_the_extra_tab(self):\n        """AC1"""\n        self.assertTrue(True)\n'
+
+
+class Finishing(test_build.BuildTests):
+    """The same through a whole change request."""
+
+    def change(self, provider, content="show the whole series"):
+        client, run_id = self.planned(provider)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        self.wait_settled(client, run_id)
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": content})
+        return client, run_id, self.wait_settled(client, run_id)
+
+    def scripted(self, revision, finish):
+        provider = Scripted(on_revision=revision)
+        provider.handlers["finish"] = finish
+        return provider
+
+    def data(self, run, kind):
+        return next(e["data"] for e in reversed(run["events"]) if e["type"] == kind)
+
+    def test_a_missing_connection_is_finished_before_it_is_reported(self):
+        provider = self.scripted(lambda _t: reply({NEW: HALF}), lambda _t: reply({"tabs/keep_tab.py": STORED, "tests/test_extra.py": TEST}))
+        _, _, run = self.change(provider)
+        asked = next(r for r in provider.requests if r.metadata.get("key") == "file_set:finish").messages[0]["content"]
+        self.assertIn(f'{NEW}:2 reads storage["whole_series"]', asked)
+        self.assertIn("show the whole series", asked)
+        self.assertEqual(self.data(run, "change.finished")["left"], [])
+        done = self.data(run, "revision.completed")
+        self.assertEqual(done["files"], [NEW, "tabs/keep_tab.py", "tests/test_extra.py"])
+        self.assertNotIn("Not finished", run["messages"][-1]["content"])
+
+    def test_what_the_builder_says_is_missing_is_finished_too(self):
+        def half(_text):
+            answer = reply({NEW: "def show():\n    return 1\n", "tests/test_extra.py": TEST})
+            answer.structured_output["artifact"]["unfinished"] = [f"{ENGINE} has to return the whole series", "none"]
+            return answer
+        provider = self.scripted(half, lambda _t: reply({"tabs/keep_tab.py": STORED}))
+        _, _, run = self.change(provider)
+        self.assertEqual(self.data(run, "change.unfinished")["said"], [f"{ENGINE} has to return the whole series"])
+        asked = next(r for r in provider.requests if r.metadata.get("key") == "file_set:finish").messages[0]["content"]
+        self.assertIn(f"--- {ENGINE}", asked)
+
+    def test_a_repair_that_writes_the_named_file_settles_it(self):
+        """Live (2026-12-27): the repair had stored the data already, and the user was still told that it was missing."""
+        def half(_text):
+            answer = reply({NEW: "def show():\n    return 1\n", "tests/test_extra.py": TEST.replace("assertTrue(True)", "assertTrue(False)")})
+            answer.structured_output["artifact"]["unfinished"] = ["tabs/keep_tab.py has to store the series"]
+            return answer
+        provider = self.scripted(half, None)
+        provider.handlers["repair"] = lambda _t: reply({"tabs/keep_tab.py": STORED, "tests/test_extra.py": TEST.replace("assertTrue(True)", "assertFalse(False)")})
+        _, _, run = self.change(provider)
+        self.assertNotIn("change.unfinished", self.types(run))
+        self.assertNotIn("Not finished", run["messages"][-1]["content"])
+
+    def test_when_it_cannot_be_finished_the_user_is_told_and_the_change_stands(self):
+        broken = 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_no(self):\n        self.fail("no")\n'
+        provider = self.scripted(lambda _t: reply({NEW: HALF}), lambda _t: reply({"tests/test_extra.py": broken}))
+        provider.handlers["repair"] = lambda _t: reply({"tabs/other_tab.py": "x = 1\n"})
+        client, run_id, run = self.change(provider)
+        self.assertEqual(run["status"], "ready_for_review")
+        last = run["messages"][-1]["content"]
+        self.assertIn("Not finished", last)
+        self.assertIn("whole_series", last)
+        paths = {f["path"] for f in client.get(f"/api/v1/runs/{run_id}/files").get_json()["items"]}
+        self.assertIn(NEW, paths)
+        self.assertFalse({"tests/test_extra.py", "tabs/other_tab.py"} & paths)
+        self.assertEqual(len(self.data(run, "revision.completed")["unfinished"]), 1)
+        # Asked for again, it is still this work's to finish.
+        provider.handlers.update(revision=lambda _t: reply({NEW: HALF + "\n"}), finish=lambda _t: reply({"tabs/keep_tab.py": STORED}))
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "finish it"})
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(self.data(run, "change.finished")["left"], [])
+
+    def test_a_change_without_a_test_says_so(self):
+        _, _, run = self.change(self.scripted(lambda _t: reply({NEW: "def show():\n    return 1\n"}), None))
+        self.assertIn("No test was written for this change", run["messages"][-1]["content"])
+        self.assertNotIn("change.unfinished", self.types(run))
+
+    def test_a_change_with_a_test_does_not(self):
+        _, _, run = self.change(self.scripted(lambda _t: reply({NEW: "def show():\n    return 1\n", "tests/test_extra.py": TEST}), None))
+        self.assertNotIn("No test was written", run["messages"][-1]["content"])
+
+    def test_the_builder_is_told_to_test_what_the_user_does(self):
+        provider = self.scripted(lambda _t: reply({NEW: "x = 1\n"}), None)
+        self.change(provider)
+        asked = next(r for r in provider.requests if r.metadata.get("key") == "file_set:revision")
+        self.assertIn("the way the user does", asked.messages[0]["content"])
+        self.assertIn("unfinished", asked.system_prompt)
+
+
+for name in [n for n in dir(test_build.BuildTests) if n.startswith("test_")]:  # its own tests run in test_build
+    setattr(Finishing, name, None)
+
+
+if __name__ == "__main__":
+    unittest.main()

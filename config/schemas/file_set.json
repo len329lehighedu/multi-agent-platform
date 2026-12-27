@@ -6,6 +6,7 @@
       "path": {"type": "string", "minLength": 3},
       "content": {"type": "string"}}}},
     "delete": {"type": "array", "items": {"type": "string"}},
-    "notes": {"type": "string", "minLength": 3}
+    "notes": {"type": "string", "minLength": 3},
+    "unfinished": {"type": "array", "items": {"type": "string"}}
   }
 }

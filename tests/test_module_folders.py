@@ -622,8 +622,28 @@ class VisualReviewTests(Helpers):
 
     def test_sliders_count_as_content_when_centering_is_measured(self):
         """Live (A/B testing module, 2026-12-22): four sliders on the left read as empty space, and a fix was asked for."""
+        import re
         from module_platform import visual
-        self.assertIn(".noUi-target:visible", visual.CAPTURE)
+        if not visual.available():
+            self.skipTest("needs a browser")
+        from playwright.sync_api import sync_playwright
+        measure = re.search(r"MEASURE = '''(.+?)'''", visual.CAPTURE, re.S)[1]
+        part = lambda tag, kind, left, width, top=0: f"<{tag} class='{kind}' style='position:absolute;display:block;left:{left}px;top:{top}px;width:{width}px;height:100px'></{tag}>"
+        page_of = lambda *parts: "<body style='margin:0'><div id='module-app' style='position:relative;width:1200px;height:400px'>" + "".join(parts) + "</div>"
+        with sync_playwright() as p:
+            browser = p.chromium.launch(**({"executable_path": visual.installed_browsers()[0]} if visual.installed_browsers() else {}))
+            page = browser.new_page()
+
+            def seen(*parts):
+                page.set_content(page_of(*parts))
+                return page.evaluate(measure)
+            beside = seen(part("div", "noUi-target", 20, 300), part("canvas", "", 344, 836))
+            under = seen(part("div", "noUi-target", 20, 340), part("canvas", "", 344, 836))
+            above = seen(part("div", "noUi-target", 20, 340, 120), part("canvas", "", 344, 836))
+            clipped = seen("<div style='position:absolute;width:320px;height:200px;overflow:hidden'>" + part("div", "noUi-target", 10, 320) + "</div>", part("canvas", "", 344, 836))
+            browser.close()
+        self.assertEqual((beside["left_gap"], beside["right_gap"], beside["widest_plot"], beside["cut_controls"]), (20, 20, 836, 0))
+        self.assertEqual([m["cut_controls"] for m in (under, above, clipped)], [1, 0, 1])
 
     def test_the_capture_opens_the_first_listed_tab_too(self):
         """Live (pendulum feature, 2026-12-16): a feature's plan lists only its new tab; the capture skipped clicking the

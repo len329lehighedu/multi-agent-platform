@@ -22,3 +22,4 @@ owner: builder
 - Statistical tests (best degree, recovery rate across seeds) need a margin: choose thresholds from measured behaviour on several seeds, never exactly at the edge.
 - Reading a Bokeh `FileInput.value` before a file is chosen raises `UnsetValueError` (a `ValueError`): catch it and treat it as no upload.
 - Tests find plot sources and widgets with `list(layout.select({"type": ColumnDataSource}))` (a class alone raises "no attribute 'items'"); walking `.children` misses renderers and tab panels.
+- A tab reads only what another tab stores with its run (uploads too); every control reaches the engine.

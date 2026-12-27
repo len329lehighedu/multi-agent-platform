@@ -1,6 +1,46 @@
-# Console redesign proposal
+# Console redesign
 
-Status: proposed and implemented on branch `ui-redesign` (December 2026). Scope: the home (module
+**The layout of both pages changed on 2026-12-27: see "Library and module page, second design" right below. Where the older sections
+describe library cards, "Recent runs", the run bar or the download in the header, that section wins.**
+
+## Library and module page, second design (2026-12-27)
+
+Chosen by the owner from three drawn options (quiet rows, wide bands, dark column): the rows that open in place, with the light grey column.
+
+**Library.** No top bar and no boxes: two flat grounds.
+
+- The grey column holds the logo, New module, Needs you (with the reason under each waiting module), and every module as a quiet heading
+  with its features under it, so it is clear which feature belongs to which module. A heading folds its features. The filled row is the
+  one that was open last. The API spend stays at the bottom; only the features scroll.
+- On white, one row per module: a small plot, the title, the project name, the state, the version and when. A row opens in place (one at
+  a time) with the plot, what it teaches, its last four features, Open module, Download .zip and Delete.
+- A feature shows a name, not the sentence that asked for it (`board.run_names`): the title the agents gave it, without "feature for the
+  SINDy module"; a feature asked for again is "try 2". The full request is the tooltip.
+- A dot always stands next to a word or a tooltip that says the state. A plan that waits for approval is amber, not "Built".
+- What was open last and which modules are folded is kept in the browser (`localStorage`), not on the server.
+
+**Module page.** The run bar is gone; everything sits in one bar over the module:
+
+- chat and home buttons, Get latest / Prompt / Pull request / Review, the feature on screen (a menu of the module's other features), New
+  feature, then what is not shared yet and the team buttons. A longer team message takes its own line, together with its buttons.
+- The chat is 3/8 of the width (it was 5/12), so the module is wider.
+- The phase ("Working", "Plan to approve") and the stage track sit over the conversation, only while there is something to say.
+- Download left this page (it is in the library). The problem report moved to the end of the Checks tab; failure cards keep theirs.
+
+Under 900 px the column becomes a short head and the features are reached from each row.
+
+**After the owner used it (same day).**
+
+- The logo has one size and one place on both pages, so it does not move when a module opens. The header, the toolbar and the chat share
+  the grey of the library's column; only the workspace is white.
+- Full view stays when a file dialog opens. The browser always ends its own full screen then; the module keeps the whole window, and
+  "Fill the screen" brings the browser's full screen back. Esc leaves the browser's full screen first, then full view.
+- "Open a folder" is a folder browser: places (Modules, Home, Desktop, Documents, Downloads, disks), Up, and a click to go in. Modules are
+  marked and chosen with one click. The path can still be typed under it.
+
+## First redesign
+
+Status: implemented on branch `ui-redesign` (December 2026). Scope: the home (module
 library) and the project console in `apps/web/`. No API route, event or backend file changes.
 
 ## What stays
@@ -180,7 +220,7 @@ The words stay plain: "Get latest", "Open a pull request", "2 new from the team"
 under Details.
 
 - New module has two more ways to start. "Open from GitHub" takes a pasted repo link (https or SSH) and
-  posts `/projects/clone`. "Open a folder" lists `GET /module-folders`, each tagged "Already open here",
+  posts `/projects/clone`. "Open a folder" (a list then, a folder browser since 2026-12-27, see the top) lists `GET /module-folders`, each tagged "Already open here",
   "Shared on GitHub" or "No flask_app.py", and also takes a typed path.
 - A quiet strip under the run bar comes from `GET /projects/{id}/team`. On a linked project it starts with
   the loop as four small steps (Get latest, Prompt, Pull request, Review), with the current one marked, so
@@ -215,7 +255,7 @@ under Details.
 
 Help when something goes wrong: every failure card ends with "Get a problem report" (from
 `/runs/{id}/problem-report`, no keys in it) and one line saying to send the file to whoever is helping.
-The run bar has the same download as an icon. A plan older than the module (`plan.stale`, or `stale` on
+The end of the Checks tab has the same download. A plan older than the module (`plan.stale`, or `stale` on
 the run) shows its message and files at the approve button; approving stays allowed. A run the platform
 was closed during (`run.interrupted`) shows its message above the composer, next to the usual recovery
 card. When `/config` returns a `notice` (the wanted provider is not in use, for example no API key so runs

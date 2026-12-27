@@ -23,6 +23,12 @@ def team_routes(team: TeamService, project_summary) -> Blueprint:
     def module_folders():
         return jsonify(team.folders())
 
+    @routes.get("/folders")
+    def browse_folders():
+        if request.remote_addr not in ("127.0.0.1", "::1"):  # the folders of this computer are for the person at it
+            return jsonify(error={"code": "local_only", "message": "Folders can be browsed only on the computer the platform runs on."}), 403
+        return jsonify(team.browse(request.args.get("path", "")))
+
     @routes.post("/projects/clone")
     def clone():
         payload = body()

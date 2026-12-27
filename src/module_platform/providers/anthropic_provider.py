@@ -76,12 +76,14 @@ class SpendLedger:
         self.total = 0.0
         self.calls = 0
         self.by_model: dict[str, float] = {}
+        self.elsewhere: list[dict] = []
         self._read()
 
     def _read(self) -> None:
         """What the file says now; an unreadable or missing one leaves the figures known here."""
         if not self.path:
             return
+        self.elsewhere = self._spent_elsewhere()
         try:
             saved = json.loads(Path(self.path).read_text(encoding="utf-8"))
             total, calls = float(saved.get("total_usd", 0)), int(saved.get("calls", 0))
@@ -90,11 +92,23 @@ class SpendLedger:
             return
         self.total, self.calls, self.by_model, self.by_project = total, calls, by_model, by_project
 
+    def _spent_elsewhere(self) -> list[dict]:
+        """Money spent with the same key outside this copy (test rounds on scratch data), written down by hand in
+        `spend-elsewhere.json` beside the ledger: [{"label", "usd"}]. It counts against the budget like the rest."""
+        try:
+            listed = json.loads(Path(self.path).with_name("spend-elsewhere.json").read_text(encoding="utf-8"))
+            return [{"label": str(item["label"]), "usd": float(item["usd"])} for item in listed]
+        except (OSError, ValueError, TypeError, KeyError):
+            return []
+
+    def _all(self) -> float:
+        return self.total + sum(item["usd"] for item in self.elsewhere)
+
     def check(self, project_id: str | None = None) -> None:
         with self._lock:
             self._read()
-            if self.total >= self.budget:
-                raise ProviderError(f"API budget reached: ${self.total:.2f} spent of ${self.budget:.2f}. Raise CLAUDE_BUDGET_USD to continue.")
+            if self._all() >= self.budget:
+                raise ProviderError(f"API budget reached: ${self._all():.2f} spent of ${self.budget:.2f}. Raise CLAUDE_BUDGET_USD to continue.")
             spent = self.by_project.get(project_id, 0.0) if project_id else 0.0
             if self.module_budget is not None and spent >= self.module_budget:
                 raise ProviderError(f"Module budget reached: ${spent:.2f} spent of ${self.module_budget:.2f} on this project. Raise CLAUDE_MODULE_BUDGET_USD to continue.")
@@ -118,7 +132,7 @@ class SpendLedger:
     def snapshot(self) -> dict:
         with self._lock:
             self._read()
-            return self.snapshot_unlocked()
+            return {**self.snapshot_unlocked(), "elsewhere": self.elsewhere, "all_usd": round(self._all(), 6)}
 
 
 class AnthropicProvider:

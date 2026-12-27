@@ -268,6 +268,20 @@ class HealingRules(unittest.TestCase):
         self.assertIn("against the left edge", problems[0]["problem"])
         self.assertEqual([], layout_problems({"About": {"app_width": 1280, "plots": 0}}))
 
+    def test_a_layout_fault_that_shows_on_another_screen_only_is_reported_once(self):
+        """Live (SINDy, 2026-12-27): fine at 1280, a third of a large screen empty, wider than the preview beside the chat,
+        and the right end of every control cut off by its column."""
+        from module_platform.build import layout_problems
+        fine = {"app_width": 1280, "plots": 2, "widest_plot": 880, "past_right_edge": 0, "left_gap": 24, "right_gap": 30, "cut_controls": 0}
+        wide = {**fine, "app_width": 1720, "right_gap": 670}
+        narrow = {**fine, "app_width": 860, "widest_plot": 700, "past_right_edge": 2, "right_gap": 0}
+        found = layout_problems({"Train": {**fine, "wide": wide, "narrow": narrow}, "Test": {**fine, "wide": fine, "narrow": narrow},
+                                 "Predict": {**fine, "cut_controls": 5}, "Pair": {**fine, "narrow": {**fine, "app_width": 860, "widest_plot": 220}}, "Fit": {**fine, "wide": fine, "narrow": fine}})
+        self.assertEqual([p["where"] for p in found], ["tab Train", "tab Train", "tab Test", "tab Predict"])  # each kind of fault once per tab
+        self.assertIn("left edge on a large screen", found[0]["problem"])
+        self.assertIn("right edge of the app in a narrow window", found[1]["problem"])
+        self.assertIn("CONTROL_WIDTH + 20", found[3]["fix"])
+
     def test_a_timed_out_suite_says_which_line_the_time_went_to(self):
         """Live (Lotka-Volterra with bootstrap, 2026-12-15): the coverage test timed out five rounds in a row; the
         repairs knew the test's name but not that every bootstrap refit ran a multi-start ODE fit."""

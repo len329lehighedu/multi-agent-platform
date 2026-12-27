@@ -28,6 +28,35 @@ import json, re, sys, time
 from pathlib import Path
 FIRST_REPLY, QUIET, MAX_BUTTONS = 45, 1.5, 4
 SKIP = re.compile(r"reset|clear|delete|remove|download|export|upload", re.I)
+WIDE, NARROW = 1720, 860
+# One call in the page, through Bokeh's shadow roots: asking for thirty boxes one by one took seconds, and waited half a
+# minute for each control that had gone in the meantime.
+MEASURE = '''() => {
+  const all = [], walk = (root) => root.querySelectorAll('*').forEach((e) => { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); });
+  const app = document.querySelector('#module-app') || document.body, box = app.getBoundingClientRect();
+  walk(app);
+  const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && e.checkVisibility({ visibilityProperty: true }); };
+  const plots = all.filter((e) => e.tagName === 'CANVAS' && seen(e)).map((e) => e.getBoundingClientRect()).filter((r) => r.height > 40);
+  const controls = all.filter((e) => e.matches('.bk-btn, .bk-input, .noUi-target') && seen(e));
+  // A control whose right end is hidden: by the edge of a column that hides what does not fit, or under the plot beside it.
+  const clipped = (e) => {
+    for (let n = e.parentElement || e.getRootNode().host; n && n !== document.body; n = n.parentElement || n.getRootNode().host) {
+      if (['hidden', 'clip'].includes(getComputedStyle(n).overflowX) && n.clientWidth > 80 && n.scrollWidth > n.clientWidth + 2) return true;
+    }
+    const r = e.getBoundingClientRect();
+    return plots.some((p) => r.left < p.left && p.left < r.right - 2 && p.top < r.bottom && r.top < p.bottom);
+  };
+  const root = all.find((e) => e.matches('.bk-Tabs')), parts = plots.concat(controls.map((e) => e.getBoundingClientRect()));
+  return {
+    app_width: Math.round(box.width), root_width: root ? Math.round(root.getBoundingClientRect().width) : null, plots: plots.length,
+    widest_plot: Math.round(Math.max(0, ...plots.map((r) => r.width))),
+    past_right_edge: plots.filter((r) => r.right > box.right + 8).length,
+    cut_controls: controls.filter(clipped).length,
+    // Empty space left and right of the tab's content. Controls count too: a tab with nothing else on its left read as
+    // 344px of empty space (live A/B-testing module).
+    left_gap: parts.length ? Math.round(Math.min(...parts.map((r) => r.left)) - box.left) : null,
+    right_gap: parts.length ? Math.round(box.right - Math.max(...parts.map((r) => r.right))) : null };
+}'''
 from playwright.sync_api import sync_playwright
 
 url, out, titles, browsers = sys.argv[1], Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4])
@@ -102,23 +131,22 @@ with sync_playwright() as p:
                 pressed.append(label)
             except Exception:
                 pass
-        # How much of the app's width the plots get: a root without sizing_mode="stretch_width" squeezes every plot.
-        try:
-            box = app.bounding_box() or {"x": 0, "width": 1280}
-            plots = [bb for c in app.locator("canvas:visible").all()[:60] for bb in [c.bounding_box()] if bb and bb["height"] > 40]
-            # Sliders count too: a tab with nothing else on its left read as 344px of empty space (live A/B-testing module).
-            parts = plots + [bb for c in app.locator(".bk-btn:visible, .bk-input:visible, .bk-input-group:visible, .noUi-target:visible").all()[:30] for bb in [c.bounding_box()] if bb]
-            roots = app.locator(".bk-Tabs")
-            root = roots.first.bounding_box() if roots.count() else None
-            result.setdefault("layout", {})[title] = {
-                "app_width": round(box["width"]), "root_width": round(root["width"]) if root else None, "plots": len(plots),
-                "widest_plot": round(max((bb["width"] for bb in plots), default=0)),
-                "past_right_edge": sum(1 for bb in plots if bb["x"] + bb["width"] > box["x"] + box["width"] + 8),
-                # empty space left and right of the tab's content (controls and plots): equal when it is centered
-                "left_gap": round(min(bb["x"] for bb in parts) - box["x"]) if parts else None,
-                "right_gap": round(box["x"] + box["width"] - max(bb["x"] + bb["width"] for bb in parts)) if parts else None}
-        except Exception:
-            pass
+        # At the width of the screenshot, on a large screen, and in the platform's own preview beside the chat: a module
+        # of fixed widths looked right at 1280 and left a third of a large screen empty (SINDy, 2026-12-27).
+        for key, width in (("", 1280), ("wide", WIDE), ("narrow", NARROW)):
+            try:
+                if key:
+                    page.set_viewport_size({"width": width, "height": 900})
+                    page.wait_for_timeout(500)
+                found = page.evaluate(MEASURE)
+                if key:
+                    result["layout"][title][key] = found
+                else:
+                    result.setdefault("layout", {})[title] = found
+            except Exception:
+                pass
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.wait_for_timeout(300)
         name = f"tab-{index + 1}.jpg"
         app.screenshot(path=str(out / name), type="jpeg", quality=70)
         after = f", after pressing {', '.join(pressed)}" if pressed else ""
@@ -203,7 +231,8 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
     """Screenshots of the page and each tab, after pressing each tab's action buttons.
 
     Returns {"shots", "console_errors", "app_rendered", "missing_tabs", "pressed", "layout"} or {"error"}; `layout`
-    per tab: app_width, root_width (the Tabs), plots, widest_plot, past_right_edge, left_gap, right_gap (pixels and counts)."""
+    per tab: app_width, root_width (the Tabs), plots, widest_plot, past_right_edge, cut_controls, left_gap, right_gap (pixels
+    and counts), and the same again under `wide` (a large screen) and `narrow` (the preview beside the chat)."""
     titles = list(tab_titles[:MAX_TABS]) or [""]
     try:
         done = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles), json.dumps(installed_browsers())],

@@ -136,7 +136,8 @@ written into the module): `python3 flask_app.py` for modules whose page the plat
 for a module with its own `flask_app.py`, `bokeh serve --show` for a Bokeh-only module.
 
 `GET /projects` lists projects with `run_count`, `versions` (completed builds), `files`, `has_module` and
-their `runs`; `GET /projects/{id}` returns one, with `module_dir`, `external`, `entry` (the Bokeh entry
+their `runs` (each with a short `name` for lists, `status`, `built`, and `needs_you` while it waits for an answer or for a plan to be
+approved); `GET /projects/{id}` returns one, with `module_dir`, `external`, `entry` (the Bokeh entry
 file), `has_page` (a Flask page with `templates/index.html`), `python` (the interpreter that runs it) and
 `download_name`.
 
@@ -284,6 +285,10 @@ member's own git identity and sign-in; it never asks for a password or token, ne
 `files`, `checks` or `detail` (the end of git's own answer).
 
 - `GET /module-folders`: `{"root", "items": [{"path", "name", "entry", "repo", "remote_url", "linked_project_id"}]}`.
+- `GET /folders?path=`: one folder of this computer for "Open a folder": `{"path", "name", "parent", "entry", "empty", "blocked", "linked_project_id",
+  "items": [{"name", "path", "module", "linked_project_id", "remote_url"}], "more", "places": [{"name", "path"}]}`. Without `path` it starts in the modules
+  folder. Only folder names are given, never files; hidden folders are left out; `blocked` says why the folder itself cannot be a module.
+  403 for any other computer.
 - `POST /projects/clone` `{"url", "name"?}`: clones an `https://` or `git@` address into the modules folder and links
   it; 201 with the project. An address with a name or token in it is refused.
 - `GET /projects/{id}/team?fetch=1`: the state below; `fetch=1` asks the remote first (`fetch_error` says why it could not).
@@ -382,10 +387,22 @@ revision-N>/NN-<label>.diff`; event `tests.changed`: `label`, `files`, `tests` t
 summary, and the message of a finished change, list every test that ends up expecting something else than before the repairs, with
 the line that changed and whether the Tester approved it.
 
+## Parts left unconnected
+
+Passing tests do not show that a change is complete. After the checks pass, the platform looks for data that is read but that no
+file stores and for a control whose value no file reads (`loose_ends.py`, by code, only what this work added), and takes the
+Builder's own `unfinished` list from its `file_set`. When there is any, the Builder gets one step to finish it, with the files it needs
+and a test that does what the user does. Events: `change.unfinished` (`label`, `found`, `said`) and `change.finished` (`passed`,
+`files`, `left`). What is still open is in the closing message and in `unfinished` of `revision.completed` or `build.completed`. The
+message also says when a change to `engine/` or `tabs/` came without a test.
+
 ## Spend
 
+Money spent with the same key outside this copy, such as test rounds on scratch data, can be written down in
+`var/spend-elsewhere.json` as `[{"label", "usd"}]`: it is shown, and counts against the total budget.
+
 `GET /spend` returns `{"spend": {"total_usd", "budget_usd", "calls", "by_model", "by_project",
-"module_budget_usd"}}`, or `{"spend": null}` when the Claude provider is not configured. Calls are
+"module_budget_usd", "elsewhere": [{"label", "usd"}], "all_usd"}}`, or `{"spend": null}` when the Claude provider is not configured. Calls are
 priced from real token usage and persisted in `var/spend.json`, which is read again and changed under a file lock
 (`spend.json.lock`), so two copies of the platform on the same data keep one total and share one budget. A call is refused with a
 `ProviderError` once the total reaches `CLAUDE_BUDGET_USD` (default 90) or one project reaches

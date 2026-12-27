@@ -459,6 +459,7 @@ function setPhase(phase, hint = '') {
   }
   renderFailure();
   $('#status').dataset.phase = phase;
+  $('#run-dot').dataset.phase = phase;
   $('#stages').dataset.phase = phase;
   markLive();
   if (phase === 'built' && $('#mode-row').hidden) document.querySelector('input[name=mode][value=change]').checked = true;
@@ -557,7 +558,8 @@ function setRunStatus(long, short = STATUS_SHORT[state.phase] || long) {
 }
 
 // Full view: the module alone, edge to edge, with one slim bar to leave it. It also asks the browser
-// for full screen; leaving full screen (Esc there) leaves full view too.
+// for full screen. The browser ends its full screen by itself when a file dialog opens (a module's "Choose file"),
+// so losing it keeps full view: the module stays where it was, in the window, and "Fill the screen" brings it back.
 function setFullView(on) {
   if (on === document.body.classList.contains('full-view')) return;
   document.body.classList.toggle('full-view', on);
@@ -566,11 +568,19 @@ function setFullView(on) {
     $('#full-title').textContent = state.project?.title || state.project?.name || 'Module';
     syncFullOpen();
     $('#full-exit').focus();
-    document.documentElement.requestFullscreen?.().catch(() => {});
+    fillScreen();
   } else {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     if (!$('#console').hidden) $('#full-view').focus();
   }
+}
+
+function fillScreen() {
+  document.documentElement.requestFullscreen?.().catch(() => {}).finally(syncFillScreen);
+}
+
+function syncFillScreen() {
+  $('#full-screen').hidden = !!document.fullscreenElement || !document.fullscreenEnabled;
 }
 
 function syncFullOpen() {
@@ -598,10 +608,23 @@ function previewNote(text) {
   $('#module-note').textContent = text;
 }
 
+// The frame keeps a module's state (its fitted runs) while its project stays the last one opened. Another
+// project starts with an empty frame, so one module is never seen under another's name.
+let framedProject = null;
+function frameFor(projectId) {
+  if (framedProject === projectId) return;
+  framedProject = projectId;
+  $('#module-frame').removeAttribute('src');
+  $('#preview-state').textContent = '';
+  previewNote('');
+}
+
 let previewCall = null;
+let previewProject = null;
 function ensurePreview(restart) {
-  // One call at a time; a plain refresh joins the call already in flight, a restart waits for it.
-  if (previewCall && !restart) return previewCall;
+  // One call at a time; a plain refresh joins the call already in flight for this project, anything else waits for it.
+  if (previewCall && !restart && previewProject === state.projectId) return previewCall;
+  previewProject = state.projectId;
   const run = () => doEnsurePreview(restart);
   const next = previewCall ? previewCall.then(run, run) : run();
   const tracked = next.finally(() => { if (previewCall === tracked) previewCall = null; });
@@ -1839,7 +1862,7 @@ function openBrief() {
 // The loop: Get latest, prompt, open a pull request, review, merge on GitHub. GET /projects/{id}/team says
 // where the folder stands and which buttons may run (actions: {ok, why}); it is checked when a project opens
 // and on the button, never in a loop. Plain words first; git terms only under Details.
-const team = { state: null, busy: null, folders: [], branches: null, review: null, draft: null, result: null };
+const team = { state: null, busy: null, here: null, picked: null, browsing: null, branches: null, review: null, draft: null, result: null };
 const CHANGE_WORD = { modified: 'Changed', added: 'New', untracked: 'New', deleted: 'Deleted', renamed: 'Renamed' };
 
 // A refusal (409) means the platform did nothing, so it is safe to say so; any other error, it is not.
@@ -1884,6 +1907,7 @@ function renderTeam() {
   const t = team.state;
   const strip = $('#team-strip');
   strip.hidden = !t;
+  $('#team-loop').hidden = true;
   if (!t) return;
   const actions = t.actions || {};
   const blocked = (name) => (actions[name] && !actions[name].ok ? actions[name].why || '' : '');
@@ -1904,6 +1928,7 @@ function renderTeam() {
     $('#team-details').hidden = true;
   } else {
     $('#team-check').hidden = false;
+    $('#team-check').title = `Check GitHub for updates${t.fetched_at && !t.fetch_error ? `. Checked ${ago(t.fetched_at)}` : ''}`;
     $('#team-details').hidden = false;
     $('#team-git').textContent = [t.work_branch ? `On branch ${t.work_branch}` : t.branch && `On ${t.branch}`, t.remote_url,
       t.repo ? `${t.ahead || 0} ahead, ${t.behind || 0} behind${t.diverged ? ', diverged' : ''}` : '', t.path].filter(Boolean).join(' \u00b7 ');
@@ -1939,10 +1964,9 @@ function renderTeam() {
       } else {
         const parts = [];
         if (t.behind) parts.push(`${t.behind} new from the team`);
-        if (unshared) parts.push(`${plural(unshared, 'change')} not shared yet`);
+        if (unshared) parts.push(`${unshared} not shared yet`);
         text.textContent = parts.join(' \u00b7 ') || 'Up to date with the team';
       }
-      if (t.fetched_at && !t.fetch_error) text.append(el('span', 'team-when', ` \u00b7 checked ${ago(t.fetched_at)}`));
       if (t.behind && !t.work_branch) strip.dataset.tone = 'blue';
       if (t.incoming?.length && !pr?.merged) {
         const [first, ...rest] = t.incoming;
@@ -1982,6 +2006,8 @@ function renderTeam() {
   }
   if (team.busy) whys.splice(0, whys.length, team.busy);
   $('#team-why').textContent = [...new Set(whys)].join(' ');
+  // A sentence that would crowd the steps and the feature goes on its own line, with its buttons.
+  strip.classList.toggle('own-line', linked && (whys.length > 0 || text.textContent.length > 26));
   strip.setAttribute('aria-busy', String(!!team.busy));
   renderTeamResult();
   renderBranches();
@@ -2329,38 +2355,75 @@ async function submitPublish(event) {
   }
 }
 
-/* New module: open a folder from the modules folder next to the platform. */
-async function loadFolders() {
+/* New module: walk the folders of this computer. A folder opens on a click; a module is chosen by a click. */
+async function browseFolders(path = '') {
   const list = $('#folder-list');
-  list.replaceChildren(el('p', 'field-note', 'Looking for module folders\u2026'));
+  const turn = team.browsing = Symbol('browse');
+  list.setAttribute('aria-busy', 'true');
   try {
-    const { root, items } = await api('/api/v1/module-folders');
-    team.folders = items;
-    $('#folder-root').textContent = `In ${root}.`;
-    list.replaceChildren(...items.map((item, index) => {
-      const row = el('label', 'folder-item');
-      const radio = el('input');
-      Object.assign(radio, { type: 'radio', name: 'folder-pick', value: String(index) });
-      const text = el('span', 'folder-text');
-      const name = el('span', 'folder-name', item.name);
-      if (item.linked_project_id) name.append(el('span', 'brief-tag green', 'Already open here'));
-      else if (item.remote_url) name.append(el('span', 'brief-tag blue', 'Shared on GitHub'));
-      if (!item.entry) name.append(el('span', 'brief-tag amber', 'No flask_app.py'));
-      text.append(name);
-      if (item.path.replace(/\/+$/, '') !== `${root.replace(/\/+$/, '')}/${item.name}`) text.append(el('span', 'folder-path', item.path));
-      row.append(radio, text);
-      return row;
+    const here = await api(`/api/v1/folders?path=${encodeURIComponent(path)}`);
+    if (team.browsing !== turn) return; // a later click already asked for another folder
+    team.here = here;
+    $('#folder-places').replaceChildren(...here.places.map((place) => {
+      const button = el('button', 'browser-place', place.name);
+      Object.assign(button, { type: 'button', title: place.path });
+      button.setAttribute('aria-pressed', String(place.path === here.path));
+      button.addEventListener('click', () => browseFolders(place.path));
+      return button;
     }));
-    if (!items.length) list.replaceChildren(el('p', 'field-note', 'No module folders there yet. Type a path below, or use Open from GitHub.'));
+    $('#folder-up').disabled = !here.parent;
+    $('#folder-here').replaceChildren(el('b', '', here.name), el('span', 'folder-path', here.path));
+    list.replaceChildren(...here.items.map(folderRow));
+    if (here.more) list.append(el('p', 'field-note', `${here.more} more folders are not shown. Type the path below if yours is one of them.`));
+    if (!here.items.length) list.append(el('p', 'field-note', here.empty ? 'This folder is empty.' : 'No folders inside this one.'));
+    list.scrollTop = 0;
+    chooseFolder(here);
   } catch (error) {
-    list.replaceChildren(el('p', 'field-note warn', `Could not list the module folders: ${error.message}`));
+    if (team.browsing !== turn) return;
+    $('#folder-hint').textContent = `${error.message.charAt(0).toUpperCase()}${error.message.slice(1)}.`;
+    $('#folder-hint').classList.add('warn');
+    if (!team.here) list.replaceChildren(el('p', 'field-note', 'Type the path of the folder below.'));
+  } finally {
+    if (team.browsing === turn) list.removeAttribute('aria-busy');
   }
 }
 
+function folderRow(item) {
+  const row = el('button', 'browser-row');
+  row.type = 'button';
+  row.dataset.path = item.path;
+  row.append(icon(item.module ? 'flask' : 'folder'), el('span', 'browser-name', item.name));
+  if (item.module) {
+    row.classList.add('is-module');
+    row.setAttribute('aria-pressed', 'false');
+    row.append(el('span', `brief-tag ${item.linked_project_id ? 'green' : 'blue'}`, item.linked_project_id ? 'Already open here' : 'Module'));
+    row.addEventListener('click', () => chooseFolder({ ...item, entry: true }));
+  } else {
+    const arrow = icon('chevron');
+    arrow.classList.add('browser-into');
+    row.append(arrow);
+    row.addEventListener('click', () => browseFolders(item.path));
+  }
+  return row;
+}
+
+function chooseFolder(item) {
+  team.picked = item;
+  $('#folder-path').value = item.path;
+  document.querySelectorAll('.browser-row.is-module').forEach((row) => row.setAttribute('aria-pressed', String(row.dataset.path === item.path)));
+  const hint = $('#folder-hint');
+  hint.classList.toggle('warn', !!(item.entry && item.blocked));
+  if (item.linked_project_id) hint.textContent = 'This module is already in the library. Open takes you to it.';
+  else if (item.entry && item.blocked) hint.textContent = `This folder cannot be used: ${item.blocked}.`;
+  else if (item.entry) hint.textContent = `${item.name} is ready to open.`;
+  else if (item.blocked) hint.textContent = 'Click a folder to look inside, until you see your module.';
+  else if (item.empty) hint.textContent = 'An empty folder: open it to have the agents build a new module here.';
+  else hint.textContent = 'No module right here. Click a folder to look inside, or open this one as it is.';
+  $('#project-submit').disabled = !!item.blocked && !item.linked_project_id;
+}
+
 function pickedFolder() {
-  const radio = document.querySelector('input[name="folder-pick"]:checked');
-  const item = radio ? team.folders[Number(radio.value)] : null;
-  return item && item.path === $('#folder-path').value.trim() ? item : null;
+  return team.picked && team.picked.path === $('#folder-path').value.trim() ? team.picked : null;
 }
 
 /* Saving a file that changed underneath (a teammate's update, an agent): keep what was typed. */
@@ -2436,7 +2499,7 @@ function emptyState() {
     node.querySelector('p').textContent = 'Change this module: the Builder edits the files directly and the tests run. New feature: the agents research and plan it first. '
       + (state.project.external
         ? 'Edits happen in this module\'s folder on your computer; your team sees them once you open a pull request.'
-        : 'Edits happen in the platform\'s copy; download the .zip to take them home.');
+        : 'Edits happen in the platform\'s copy; Download .zip in the module library takes them home.');
   } else if (state.project?.versions > 0) {
     plain();
     node.querySelector('h2').textContent = 'Describe a feature to add';
@@ -2447,7 +2510,7 @@ function emptyState() {
 
 function syncUrl() {
   const report = state.runId ? `/api/v1/runs/${state.runId}/problem-report` : null;
-  $('#run-report').hidden = !report;
+  $('#run-report-line').hidden = !report;
   $('#failure-report').closest('.report-line').hidden = !report;
   if (report) {
     $('#run-report').href = report;
@@ -2456,6 +2519,7 @@ function syncUrl() {
   const params = new URLSearchParams();
   if (state.projectId) params.set('project', state.projectId);
   if (state.runId) params.set('run', state.runId);
+  if (state.projectId) remember('last', { project: state.projectId, run: state.runId });
   history.replaceState(null, '', params.size ? `?${params}` : location.pathname);
 }
 
@@ -2486,12 +2550,15 @@ const reset = resetConsole;
 /* ---------- home and projects ---------- */
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-// Illustrative notebook covers, one family per kind of method. The plots do not represent measured
-// project data; the project id seeds the noise so every card differs.
+// Illustrative covers, one drawing per kind of method. They are computed, not measured project data; the
+// project id seeds the noise. Drawn on a 240 x 128 sheet and sized by the page.
 function coverKind(project) {
   const text = [project.name, project.title, project.method_name].join(' ');
+  if (/sindy|dynamical|lorenz|phase|attractor|limit cycle/i.test(text)) return 'cycle';
+  if (/pendulum/i.test(text)) return 'pendulum';
+  if (/logistic map|chaos|bifurcat|lyapunov/i.test(text)) return 'chaos';
   if (/knn|neighbo|classif|cluster|svm|tree/i.test(text)) return 'clusters';
-  if (/pinn|oscillat|pendulum|\bode\b|sindy|dynamic|lorenz/i.test(text)) return 'wave';
+  if (/pinn|oscillat|\bode\b|damped/i.test(text)) return 'wave';
   if (/polynom|overfit|cross-valid|regulari/i.test(text)) return 'poly';
   if (/reinforcement|\brl\b|q-learn|bandit|policy/i.test(text)) return 'grid';
   return 'line';
@@ -2502,216 +2569,323 @@ function seeded(text) {
   return () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 }
 
-function moduleCover(project) {
-  const W = 640;
-  const H = 230;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  canvas.setAttribute('aria-hidden', 'true');
-  const ctx = canvas.getContext('2d');
-  const kind = coverKind(project);
-  const rand = seeded(project.id || project.name);
-  const noise = () => rand() + rand() - 1;
-  const green = kind === 'clusters';
-  ctx.fillStyle = green ? '#e6f1eb' : '#eaf0fb';
-  ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = green ? '#abc9bf' : '#b8c8dc';
-  for (let x = 14; x < W; x += 20) for (let y = 14; y < H; y += 20) ctx.fillRect(x, y, 1.5, 1.5);
-  const dot = (x, y, color, r = 4) => { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fill(); };
-  const curve = (f, color, width = 3, from = 30, to = W - 30) => {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    for (let x = from; x <= to; x += 4) {
-      if (x === from) ctx.moveTo(x, f(x));
-      else ctx.lineTo(x, f(x));
+const COVERS = {
+  // A Van der Pol trajectory winding onto its limit cycle, with noisy samples.
+  cycle({ line, dots, noise }) {
+    const path = [];
+    let [x, y] = [0.4, 0];
+    const slope = (a, b) => [b, 1.2 * (1 - a * a) * b - a];
+    for (let i = 0; i < 2400; i++) {
+      const [dx, dy] = slope(x, y);
+      const [mx, my] = slope(x + dx * 0.005, y + dy * 0.005);
+      x += mx * 0.01;
+      y += my * 0.01;
+      if (i % 6 === 0) path.push([120 + 42 * x, 64 - 17 * y]);
     }
-    ctx.stroke();
-  };
-  if (kind === 'clusters') {
-    const centres = [[170, 150], [330, 80], [480, 155]];
-    const colors = ['#217768', '#447eae', '#bd7537'];
-    for (let i = 0; i < 90; i++) {
-      const g = i % 3;
-      dot(centres[g][0] + 62 * noise(), centres[g][1] + 42 * noise(), colors[g]);
-    }
-  } else if (kind === 'wave') {
-    const f = (x) => 115 - 80 * Math.exp(-(x - 30) / 260) * Math.cos((x - 30) / 34);
-    curve(f, '#254d87');
-    for (let i = 0; i < 26; i++) {
-      const x = 40 + i * 22 + 6 * noise();
-      dot(x, f(x) + 14 * noise(), '#799ecf');
-    }
-  } else if (kind === 'poly') {
-    const truth = (x) => 115 - 70 * Math.sin((x - 30) / 95);
-    for (let i = 0; i < 22; i++) {
-      const x = 40 + i * 26;
-      dot(x, truth(x) + 22 * noise(), '#799ecf');
-    }
-    curve(truth, '#9fb4cf', 2);
-    curve((x) => truth(x) + 16 * Math.sin(x / 11) * Math.sin(x / 70), '#254d87', 2.5);
-  } else if (kind === 'grid') {
-    const size = 34;
-    const cols = 15;
-    const rows = 5;
-    const left = (W - cols * size) / 2;
-    const top = (H - rows * size) / 2;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const value = Math.max(0, 1 - (Math.abs(c - 12) + Math.abs(r - 1)) / 14) * (0.7 + 0.3 * rand());
-        ctx.fillStyle = `rgba(37, 77, 135, ${0.08 + value * 0.55})`;
-        ctx.fillRect(left + c * size + 2, top + r * size + 2, size - 4, size - 4);
+    line(path);
+    dots(path.filter((_, i) => i % 9 === 0).map(([a, b]) => [a + 2.5 * noise(), b + 2.5 * noise()]));
+  },
+  // The same release with and without the small-angle approximation.
+  pendulum({ line }) {
+    [true, false].forEach((linear) => {
+      const path = [];
+      let [angle, speed] = [2.2, 0];
+      for (let i = 0; i < 1500; i++) {
+        speed -= 0.01 * (linear ? angle : Math.sin(angle));
+        angle += 0.01 * speed;
+        if (i % 12 === 0) path.push([14 + 0.142 * i, 64 - 21 * angle]);
+      }
+      if (linear) line(path, '#8fa3bd', 2, '5 4');
+      else line(path);
+    });
+  },
+  // Where the logistic map settles, for growing r.
+  chaos({ dots }) {
+    const points = new Map();
+    for (let i = 0; i < 110; i++) {
+      const rate = 2.85 + (1.15 * i) / 109;
+      let x = 0.5;
+      for (let k = 0; k < 311; k++) {
+        x = rate * x * (1 - x);
+        if (k >= 300) points.set(`${i} ${x.toFixed(2)}`, [12 + (216 * i) / 109, 120 - 112 * x]);
       }
     }
-    ctx.strokeStyle = '#bd7537';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    [[0, 3], [3, 3], [3, 2], [8, 2], [8, 1], [12, 1]].forEach(([c, r], i) => {
-      const x = left + c * size + size / 2;
-      const y = top + r * size + size / 2;
-      if (i) ctx.lineTo(x, y);
-      else ctx.moveTo(x, y);
+    dots([...points.values()], '#2b5a96', 1.8);
+  },
+  clusters({ dots, noise }) {
+    [[64, 82, '#0b7a4f'], [122, 40, '#1d6fd1'], [182, 78, '#b0671a']].forEach(([x, y, color]) => {
+      dots(Array.from({ length: 26 }, () => [x + 28 * noise(), y + 20 * noise()]), color);
     });
-    ctx.stroke();
-    dot(left + 12 * size + size / 2, top + size + size / 2, '#bd7537', 6);
-  } else {
-    const slope = 0.12 + 0.12 * rand();
-    const f = (x) => 180 - slope * (x - 30);
-    for (let i = 0; i < 70; i++) {
-      const x = 30 + (W - 60) * (i / 69);
-      dot(x, f(x) + 26 * noise(), '#799ecf', 3.5);
+  },
+  // A damped oscillation with a few observations, and the points where the equation is checked.
+  wave({ line, dots }) {
+    const at = (i) => [12 + (216 * i) / 160, 64 - 50 * Math.exp(-i / 62) * Math.cos(i / 11.5)];
+    line(Array.from({ length: 161 }, (_, i) => at(i)));
+    dots(Array.from({ length: 7 }, (_, i) => at(i * 10)), '#123f7a', 6);
+    dots(Array.from({ length: 27 }, (_, i) => [12 + (216 * i) / 26, 118]), '#8fa3bd', 3);
+  },
+  // An overfitted curve through noisy samples, and the truth it misses.
+  poly({ line, dots, noise }) {
+    const truth = (x) => 64 - 36 * Math.sin((x - 12) / 36);
+    const xs = Array.from({ length: 109 }, (_, i) => 12 + 2 * i);
+    dots(Array.from({ length: 20 }, (_, i) => [16 + 11 * i, truth(16 + 11 * i) + 12 * noise()]), '#7fa3d1');
+    line(xs.map((x) => [x, truth(x)]), '#8fa3bd', 2, '5 4');
+    line(xs.map((x) => [x, truth(x) + 9 * Math.sin(x / 4.2) * Math.sin(x / 26)]));
+  },
+  // A value map with the learned path to the goal.
+  grid({ add, line, dots, rand }) {
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col < 10; col++) {
+        const value = Math.max(0, 1 - (Math.abs(col - 8) + Math.abs(row - 1)) / 11) * (0.7 + 0.3 * rand());
+        add('rect', { x: 11 + 22 * col, y: 10 + 22 * row, width: 20, height: 20, rx: 3, fill: '#1d6fd1', opacity: (0.07 + 0.5 * value).toFixed(2) });
+      }
     }
-    curve(f, '#254d87');
-  }
-  return canvas;
+    line([[0, 3], [2, 3], [2, 2], [5, 2], [5, 1], [8, 1]].map(([col, row]) => [21 + 22 * col, 20 + 22 * row]), '#b0671a', 2.5);
+    dots([[197, 42]], '#b0671a', 9);
+  },
+  line({ line, dots, noise, rand }) {
+    const slope = 0.25 + 0.2 * rand();
+    const at = (x) => 98 - slope * (x - 12);
+    dots(Array.from({ length: 48 }, (_, i) => [14 + 4.5 * i, at(14 + 4.5 * i) + 15 * noise()]), '#7fa3d1', 4);
+    line([[12, at(12)], [228, at(228)]]);
+  },
+};
+
+function moduleCover(project) {
+  const sheet = svg('svg', { viewBox: '0 0 240 128', 'aria-hidden': 'true', fill: 'none' });
+  const rand = seeded(project.id || project.name);
+  const place = (points) => points.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`);
+  const add = (tag, attributes) => svg(tag, attributes, sheet);
+  COVERS[coverKind(project)]({
+    rand,
+    add,
+    noise: () => rand() + rand() - 1,
+    line: (points, color = '#1d6fd1', width = 2.2, dash = 'none') => add('path', { d: `M${place(points).join('L')}`, stroke: color, 'stroke-width': width, 'stroke-dasharray': dash, 'stroke-linejoin': 'round' }),
+    dots: (points, color = '#123f7a', size = 4.5) => add('path', { d: place(points).map((p) => `M${p}h.01`).join(''), stroke: color, 'stroke-width': size, 'stroke-linecap': 'round' }),
+  });
+  return sheet;
 }
 
 const COLUMN_LABEL = { planning: 'Planning', needs_you: 'Needs you', building: 'Building', ready: 'Ready', failed: 'Failed' };
+// A run's state in a list: the tone of its dot, and the word for it.
+const RUN_STATE = {
+  ready_for_review: ['ok', 'Built'],
+  needs_review: ['warn', 'Tests failed'],
+  failed: ['bad', 'Failed'],
+  awaiting_user: ['wait', 'Needs you'],
+  active: ['live', 'Working'],
+  cancelled: ['', 'Cancelled'],
+};
+// A plan to approve is stored as ready for review: it waits, it is not built.
+const runState = (run) => RUN_STATE[run.needs_you ? 'awaiting_user' : run.status] || ['', run.status];
+const shortAgo = (iso) => ago(iso).replace(/ ago$/, '').replace('just now', 'now');
 
-function stageTrack(strip) {
-  const track = el('div', 'assay');
-  track.setAttribute('role', 'img');
-  track.setAttribute('aria-label', `Stages: ${strip.map((cell, i) => `${STAGE_LABELS[STAGES[i]]} ${cell}`).join(', ')}`);
-  strip.forEach((cell) => track.append(el('i', cell)));
-  return track;
+function stateDot(tone, word) {
+  const dot = el('span', `state-dot ${tone}`);
+  dot.append(el('span', 'visually-hidden', `${word}: `));
+  return dot;
 }
 
-function libraryCard(project) {
-  const card = el('article', 'library-card');
-  const body = el('div', 'library-body');
+/* The library remembers, on this computer only, what was open last and which modules are folded in the column. */
+function remembered(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(`foundry.${key}`)) ?? fallback; } catch { return fallback; }
+}
+function remember(key, value) {
+  try { localStorage.setItem(`foundry.${key}`, JSON.stringify(value)); } catch { /* private window: nothing is kept */ }
+}
+
+function sideRun(project, run, current) {
+  const li = el('li');
+  const button = el('button', 'side-row');
+  const [tone, word] = runState(run);
+  button.type = 'button';
+  button.title = `${word}: ${run.goal.slice(0, 300)}`;
+  if (current) button.setAttribute('aria-current', 'true');
+  button.append(stateDot(tone, word), el('span', 'side-name', run.name), el('span', 'side-when', shortAgo(run.updated_at)));
+  button.addEventListener('click', () => openProject(project.id, run.id));
+  li.append(button);
+  return li;
+}
+
+const SIDE_RUNS = 6;
+
+// One module in the left column: its name as a quiet heading that folds, its features under it.
+function sideGroup(project, last) {
+  const group = el('section', 'side-group');
+  const list = el('ul', 'side-list');
+  const head = el('button', 'side-row side-head');
+  const runs = project.runs || [];
+  const fold = (closed) => {
+    head.setAttribute('aria-expanded', String(!closed));
+    list.hidden = closed;
+  };
+  list.id = `side-${project.id}`;
+  head.type = 'button';
+  head.setAttribute('aria-controls', list.id);
+  head.append(el('span', 'side-name', project.name), icon('down'));
+  head.addEventListener('click', () => {
+    const closed = head.getAttribute('aria-expanded') === 'true';
+    const others = remembered('folded', []).filter((id) => id !== project.id);
+    remember('folded', closed ? [...others, project.id] : others);
+    fold(closed);
+  });
+  fold(remembered('folded', []).includes(project.id));
+  const currentRun = last.project === project.id ? (runs.find((run) => run.id === last.run) || runs[0])?.id : null;
+  const rows = runs.map((run) => sideRun(project, run, run.id === currentRun));
+  const older = rows.slice(SIDE_RUNS);
+  older.forEach((row) => { row.hidden = !row.querySelector('[aria-current]'); });
+  list.append(...rows);
+  const hiddenRows = older.filter((row) => row.hidden);
+  if (hiddenRows.length) {
+    const li = el('li');
+    const more = el('button', 'side-row side-more', `Show ${hiddenRows.length} older`);
+    more.type = 'button';
+    more.addEventListener('click', () => {
+      hiddenRows.forEach((row) => { row.hidden = false; });
+      hiddenRows[0].querySelector('button').focus();
+      li.remove();
+    });
+    li.append(more);
+    list.append(li);
+  }
+  if (!runs.length) {
+    const li = el('li');
+    const open = el('button', 'side-row');
+    open.type = 'button';
+    open.append(stateDot('', 'No runs'), el('span', 'side-name', project.has_module ? 'Uploaded, no features yet' : 'Not built yet'));
+    open.addEventListener('click', () => openProject(project.id));
+    li.append(open);
+    list.append(li);
+  }
+  group.append(head, list);
+  return group;
+}
+
+// The left column: what needs the developer first, then every module with its features.
+function renderSide(items, last) {
+  $('.side-needs').hidden = !items.length; // nothing can need you in an empty library
+  const needs = items.filter((p) => p.column === 'needs_you' || p.column === 'failed')
+    .sort((a, b) => Number(b.column === 'needs_you') - Number(a.column === 'needs_you'));
+  $('#needs-count').textContent = needs.length;
+  $('#needs-count').classList.toggle('alert', needs.length > 0);
+  $('#needs-list').replaceChildren(...needs.map((project) => {
+    const li = el('li');
+    const button = el('button', 'side-row side-need');
+    const text = el('span', 'side-name');
+    button.type = 'button';
+    text.append(project.name, el('small', '', project.reason));
+    button.title = project.reason;
+    button.append(stateDot(project.column === 'needs_you' ? 'wait' : 'bad', COLUMN_LABEL[project.column]), text);
+    button.addEventListener('click', () => openProject(project.id, project.runs?.[0]?.id));
+    li.append(button);
+    return li;
+  }));
+  $('#side-groups').replaceChildren(...items.map((project) => sideGroup(project, last)));
+}
+
+const ROW_RUNS = 4;
+
+// One module in the library: a quiet row that opens in place.
+function libraryRow(project, open) {
+  const item = el('article', 'shelf-item');
   const heading = el('h2');
-  const link = el('a', '', project.title || project.name);
+  const head = el('button', 'shelf-head');
+  const body = el('div', 'shelf-body');
+  const runs = project.runs || [];
+  const name = project.title || project.name;
+
+  body.id = `module-${project.id}`;
+  head.type = 'button';
+  head.setAttribute('aria-controls', body.id);
+  const cover = el('span', 'shelf-thumb');
+  cover.append(moduleCover(project));
+  const text = el('span', 'shelf-text');
+  text.append(el('span', 'shelf-title', name), el('span', 'shelf-project', project.name));
+  const facts = [project.versions ? `v${project.versions}` : project.has_module ? 'uploaded' : 'not built', project.last_activity && ago(project.last_activity)];
+  head.append(cover, text, el('span', `pill ${project.column}`, COLUMN_LABEL[project.column] || 'Planning'),
+    el('span', 'shelf-facts', facts.filter(Boolean).join(', ')), icon('down'));
+  heading.append(head);
+
+  const figure = el('div', `shelf-figure ${coverKind(project)}`);
+  figure.append(moduleCover(project));
+  const about = el('div', 'shelf-about');
+  about.append(el('p', 'shelf-goal', project.learning_objective || project.summary || 'Open the module and describe what it should teach.'));
+  if (['needs_you', 'failed'].includes(project.column)) about.append(el('p', `shelf-reason ${project.column}`, project.reason));
+  if (runs.length) {
+    const list = el('ul', 'shelf-runs');
+    list.append(...runs.slice(0, ROW_RUNS).map((run) => {
+      const li = el('li');
+      const button = el('button', 'shelf-run');
+      const [tone, word] = runState(run);
+      button.type = 'button';
+      button.title = run.goal.slice(0, 300);
+      const dot = el('span', `state-dot ${tone}`);
+      button.append(dot, el('span', 'side-name', run.name), el('span', 'shelf-when', `${word}, ${shortAgo(run.updated_at)}`));
+      button.addEventListener('click', () => openProject(project.id, run.id));
+      li.append(button);
+      return li;
+    }));
+    if (runs.length > ROW_RUNS) list.append(el('li', 'shelf-older', `and ${runs.length - ROW_RUNS} older`));
+    about.append(list);
+  }
+  const actions = el('div', 'shelf-actions');
+  const link = el('a', 'primary', 'Open module');
   link.href = `?project=${encodeURIComponent(project.id)}`;
   link.addEventListener('click', (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey) return; // keep "open in new tab"
     event.preventDefault();
     openProject(project.id);
   });
-  heading.append(link);
-  const description = el('p', '', project.learning_objective || project.summary || 'Open the project to define its learning objective.');
-  const facts = el('dl');
-  for (const [label, value] of [['Method', project.method_name || 'Awaiting research'], ['Audience', project.audience || 'To be defined']]) {
-    facts.append(el('dt', '', label), el('dd', '', value));
-  }
-  const foot = el('div', 'library-foot');
-  const row = el('div', 'foot-row');
-  const bits = [project.versions ? `v${project.versions}` : project.has_module ? 'uploaded' : 'no module yet'];
-  if (project.last_activity) bits.push(ago(project.last_activity));
-  row.append(el('span', `pill ${project.column}`, COLUMN_LABEL[project.column] || 'Planning'), el('span', 'facts', bits.join(' · ')));
+  actions.append(link);
   if (project.files) {
-    const download = el('a', 'card-download');
+    const download = el('a', 'bar-btn', 'Download .zip');
     download.href = `/api/v1/projects/${project.id}/download`;
     download.setAttribute('download', `${project.download_name || 'module'}.zip`);
-    download.setAttribute('aria-label', `Download ${project.name} as a .zip`);
-    download.title = 'Download .zip';
-    download.append(icon('download'), '.zip');
-    row.append(download);
+    actions.append(download);
   }
-  foot.append(stageTrack(project.strip), row);
-  body.append(heading, description, facts, foot);
-  const remove = el('button', 'card-delete');
+  const remove = el('button', 'bar-btn danger', 'Delete');
   remove.type = 'button';
-  remove.setAttribute('aria-label', `Delete ${project.title || project.name}`);
-  remove.title = 'Delete project';
-  remove.append(icon('trash'));
+  remove.setAttribute('aria-label', `Delete ${name}`);
   remove.addEventListener('click', () => askDelete(project.id));
-  card.append(moduleCover(project), body, remove);
-  return card;
-}
+  actions.append(remove);
+  about.append(actions);
+  body.append(figure, about);
 
-const RUN_KIND = { feature: 'Feature', change: 'Change', module: 'Module' };
-const RUN_STATE = {
-  ready_for_review: ['ok', 'check', 'verified'],
-  needs_review: ['bad', 'alert', 'tests failed'],
-  failed: ['bad', 'x', 'failed'],
-  awaiting_user: ['wait', 'help', 'needs you'],
-  active: ['live', 'pulse', 'running'],
-  cancelled: ['', 'x', 'cancelled'],
-};
-
-function runRow(project, run, text, tone) {
-  const li = document.createElement('li');
-  const button = el('button', `run-row ${tone[0]}`);
-  button.type = 'button';
-  const main = el('span', 'run-main');
-  main.append(el('b', '', text[0]), ` ${text[1]}`);
-  button.append(icon(tone[1]), main, el('span', 'run-meta', text[2]));
-  button.addEventListener('click', () => openProject(project.id, run?.id));
-  li.append(button);
-  return li;
-}
-
-// Same idea as board.short_goal on the server: the first sentence, without "Build a module where learners".
-function shortGoal(goal = '') {
-  let first = goal.trim().split(/(?<=[.!?])\s/)[0];
-  first = first.replace(/^(build|create|make|add)\s+(a|an)\s+(module|app|tab)\s+(where|that|which|for|to|in which)\s+(learners\s+)?/i, '');
-  first = first.charAt(0).toUpperCase() + first.slice(1);
-  return first.length > 120 ? `${first.slice(0, 119).trimEnd()}…` : first;
-}
-
-// The home's right rail: what needs the developer first, then what ran most recently.
-function renderRail(items) {
-  const needs = items.filter((p) => p.column === 'needs_you' || p.column === 'failed')
-    .sort((a, b) => Number(b.column === 'needs_you') - Number(a.column === 'needs_you'));
-  $('#needs-count').textContent = needs.length;
-  $('#needs-count').classList.toggle('alert', needs.length > 0);
-  $('.home-rail').classList.toggle('has-needs', needs.length > 0);
-  $('#needs-list').replaceChildren(...needs.map((p) => runRow(p, p.runs?.[0],
-    [p.name, `· ${p.reason}`, `${COLUMN_LABEL[p.column]} · ${ago(p.last_activity)}`],
-    p.column === 'needs_you' ? ['wait', 'help'] : ['bad', 'x'])));
-  if (!needs.length) $('#needs-list').append(el('li', 'rail-empty', 'Nothing is waiting for you. Questions, plans to approve and failures show up here.'));
-  const runs = items.flatMap((p) => (p.runs || []).map((r) => [p, r]))
-    .sort((a, b) => (b[1].updated_at || '').localeCompare(a[1].updated_at || '')).slice(0, 8);
-  $('#recent-list').replaceChildren(...runs.map(([p, r]) => {
-    const tone = RUN_STATE[r.status] || ['', 'dot', r.status];
-    return runRow(p, r, [RUN_KIND[r.kind] || 'Run', shortGoal(r.goal), `${p.name} · ${tone[2]} · ${ago(r.updated_at)}`], tone);
-  }));
-  if (!runs.length) $('#recent-list').append(el('li', 'rail-empty', 'No runs yet. Open a module and describe what to build.'));
+  item.append(heading, body);
+  const show = (on) => {
+    head.setAttribute('aria-expanded', String(on));
+    body.hidden = !on;
+  };
+  show(open);
+  head.addEventListener('click', () => {
+    const on = head.getAttribute('aria-expanded') !== 'true';
+    // One module open at a time, so the list stays short enough to scan.
+    document.querySelectorAll('.shelf-head[aria-expanded="true"]').forEach((other) => { if (other !== head) other.click(); });
+    show(on);
+  });
+  return item;
 }
 
 function renderLab(items, spend) {
   const library = $('#module-library');
-  library.replaceChildren(...items.map(libraryCard));
+  let last = remembered('last', {});
+  if (!items.some((p) => p.id === last.project)) last = { project: items[0]?.id };
+  library.replaceChildren(...items.map((project) => libraryRow(project, project.id === last.project)));
   if (!items.length) library.append(el('p', 'library-empty', 'No modules yet. Use New module to create one with the agents, upload one you already have, or open one your team shares on GitHub.'));
-  renderRail(items);
+  renderSide(items, last);
   const waiting = items.filter((p) => p.column === 'needs_you').length;
-  const modules = items.filter((p) => p.has_module).length;
   const stats = $('#lab-stats');
   stats.replaceChildren();
-  [[items.length, items.length === 1 ? 'project' : 'projects'], [modules, modules === 1 ? 'module' : 'modules'], [waiting, waiting === 1 ? 'needs you' : 'need you']].forEach(([n, word], i) => {
-    if (i) stats.append(' · ');
-    const part = el('span', i === 2 && n ? 'alert' : '');
-    part.append(el('b', '', n), ` ${word}`);
-    stats.append(part);
-  });
+  if (items.length) stats.append(`${plural(items.length, 'module')}, `, el('span', waiting ? 'alert' : '', `${waiting || 'none'} ${waiting > 1 ? 'need' : 'needs'} you`));
   $('#lab-budget').hidden = !spend;
   if (spend) {
-    const share = Math.min(1, spend.total_usd / spend.budget_usd);
+    // Everything spent with the key: this platform's own runs, and test rounds written down in spend-elsewhere.json.
+    const all = spend.all_usd ?? spend.total_usd;
+    const share = Math.min(1, all / spend.budget_usd);
     $('#budget-fill').style.width = `${Math.max(share * 100, 1)}%`;
-    $('#budget-text').textContent = `$${spend.total_usd.toFixed(2)} of $${spend.budget_usd.toFixed(0)}`;
-    $('#budget-meter').setAttribute('aria-label', `API spend ${spend.total_usd.toFixed(2)} of ${spend.budget_usd} dollars`);
+    $('#budget-text').textContent = `$${all.toFixed(2)} of $${spend.budget_usd.toFixed(0)}`;
+    $('#lab-budget').title = [`This platform: $${spend.total_usd.toFixed(2)}`, ...(spend.elsewhere || []).map((item) => `${item.label}: $${item.usd.toFixed(2)}`)].join('\n');
+    $('#budget-meter').setAttribute('aria-label', `API spend ${all.toFixed(2)} of ${spend.budget_usd} dollars`);
     state.moduleBudget = spend.module_budget_usd;
   }
 }
@@ -2725,7 +2899,7 @@ function setCrumb(name) {
 }
 
 /* ---------- delete a project ---------- */
-// One confirmation for the library card, the open project and the board. It reads the project fresh,
+// One confirmation for the library and the open project. It reads the project fresh,
 // so the run count, the folder and "still working" are current; the server refuses while a run works.
 let deleting = null;
 
@@ -2769,6 +2943,8 @@ async function confirmDelete() {
   try {
     await api(`/api/v1/projects/${project.id}`, { method: 'DELETE' });
     $('#delete-dialog').close();
+    if (framedProject === project.id) frameFor(null);
+    remember('folded', remembered('folded', []).filter((id) => id !== project.id));
     await showHome();
     notice(`Deleted ${project.title || project.name}`);
   } catch (error) {
@@ -2791,10 +2967,10 @@ async function showHome() {
   setFullView(false);
   state.source?.close();
   Object.assign(state, { projectId: null, project: null, runId: null });
+  document.body.classList.add('at-home');
   $('#home').hidden = false;
   $('#console').hidden = true;
   $('#new-run').hidden = true;
-  $('#download-module').hidden = true;
   $('#delete-project').hidden = true;
   $('#new-project').hidden = false;
   if (team.review) endReviewQuietly();
@@ -2811,16 +2987,17 @@ async function showHome() {
 function enterConsole(project) {
   state.projectId = project?.id ?? null;
   state.project = project ?? null;
+  frameFor(state.projectId);
+  document.body.classList.remove('at-home');
   $('#home').hidden = true;
   $('#console').hidden = false;
   setCrumb(project ? project.name : 'Developer console');
   document.title = `${project ? project.name : 'Developer console'} · STEM VISUALIZATION`;
-  syncDownload(project);
   $('#project-name-label').textContent = project ? project.name : 'Conversation';
   $('#new-run').hidden = false;
   $('#delete-project').hidden = !project;
   $('#new-project').hidden = true;
-  $('#new-run').textContent = project?.versions || project?.has_module ? 'New feature' : 'New run';
+  $('#new-run-text').textContent = project?.versions || project?.has_module ? 'New feature' : 'New run';
   if (team.review) endReviewQuietly();
   resetConsole();
   if (project?.folder_missing) setRunNotice(`The module folder is not where it was (${project.module_dir}). Nothing was deleted by the platform. Move it back, or open it where it is now with New module \u2192 Open a folder.`);
@@ -2850,6 +3027,7 @@ function syncProjectForm() {
   $('#project-name').required = mode === 'create';
   $('#project-name-note').textContent = PROJECT_MODES[mode].note;
   $('#project-submit').textContent = PROJECT_MODES[mode].submit;
+  $('#project-submit').disabled = false;
 }
 
 function keepForUpload(file) {
@@ -2887,12 +3065,12 @@ async function submitProject(event) {
       $('#github-url').value = '';
     } else if (mode === 'folder') {
       const path = $('#folder-path').value.trim();
-      if (!path) throw new Error('Choose a folder, or type its path.');
+      if (!path) throw new Error('Choose a folder first.');
       const known = pickedFolder();
       $('#project-submit').disabled = true;
       project = known?.linked_project_id ? { id: known.linked_project_id }
-        : await api('/api/v1/projects', { method: 'POST', body: JSON.stringify({ name: name || path.split('/').filter(Boolean).pop(), module_path: path }) });
-      $('#folder-path').value = '';
+        : await api('/api/v1/projects', { method: 'POST', body: JSON.stringify({ name, module_path: path }) });
+      Object.assign(team, { here: null, picked: null });
     } else if (mode === 'upload') {
       if (!upload.zip && !upload.files.length) throw new Error('Choose a module folder or a .zip first.');
       const form = new FormData();
@@ -2920,15 +3098,6 @@ async function submitProject(event) {
   }
 }
 
-function syncDownload(project) {
-  const link = $('#download-module');
-  link.hidden = !project?.files;
-  if (project?.files) {
-    link.href = `/api/v1/projects/${project.id}/download`;
-    link.setAttribute('download', `${project.download_name || 'module'}.zip`);
-  }
-}
-
 async function openProject(id, runId) {
   try {
     const project = await api(`/api/v1/projects/${id}`);
@@ -2941,23 +3110,35 @@ async function openProject(id, runId) {
   }
 }
 
+// The feature on screen, next to the team steps; the button lists the module's other features.
 function populateRuns() {
-  const select = $('#run-select');
   const runs = state.project?.runs ?? [];
-  select.hidden = runs.length < 2 && !(runs.length === 1 && !state.runId);
-  select.replaceChildren(...(state.runId ? [] : [new Option('New run…', '')]),
-    ...runs.map((r) => new Option(`${RUN_KIND[r.kind] || 'Module'}: ${shortGoal(r.goal).slice(0, 60)}`, r.id)));
-  select.value = state.runId || '';
-  // With one run (or none) there is nothing to pick: name the run instead.
   const run = runs.find((r) => r.id === state.runId);
   const title = $('#run-title');
-  title.replaceChildren();
-  if (select.hidden) {
-    if (run) title.append(el('b', '', RUN_KIND[run.kind] || 'Module'), ` · ${shortGoal(run.goal)}`);
-    else title.append(el('b', '', 'New run'), state.project ? ` · ${state.project.name}` : '');
-    title.title = run ? run.goal.slice(0, 400) : '';
-  }
-  title.hidden = !select.hidden;
+  title.textContent = run ? run.name : state.runId ? 'This run' : $('#new-run-text').textContent;
+  $('#run-button').title = run ? run.goal.slice(0, 400) : '';
+  $('#run-button').disabled = !runs.length;
+  $('#run-menu').replaceChildren(...runs.map((r) => {
+    const li = el('li');
+    const button = el('button', 'side-row');
+    const [tone, word] = runState(r);
+    button.type = 'button';
+    button.title = r.goal.slice(0, 300);
+    if (r.id === state.runId) button.setAttribute('aria-current', 'true');
+    button.append(el('span', `state-dot ${tone}`), el('span', 'side-name', r.name), el('span', 'side-when', word));
+    button.addEventListener('click', () => {
+      showRunMenu(false);
+      $('#run-button').focus();
+      openProject(state.projectId, r.id);
+    });
+    li.append(button);
+    return li;
+  }));
+}
+
+function showRunMenu(open) {
+  $('#run-menu').hidden = !open;
+  $('#run-button').setAttribute('aria-expanded', String(open));
 }
 
 let refreshTimer = null;
@@ -2967,8 +3148,7 @@ function scheduleRefresh(reloadModule = false) {
   refreshTimer = setTimeout(async () => {
     try {
       state.project = await api(`/api/v1/projects/${state.projectId}`);
-      $('#new-run').textContent = state.project.versions || state.project.has_module ? 'New feature' : 'New run';
-      syncDownload(state.project);
+      $('#new-run-text').textContent = state.project.versions || state.project.has_module ? 'New feature' : 'New run';
       populateRuns();
       if (reloadModule && (state.project.versions || state.project.files)) {
         $('#module-busy').hidden = true;
@@ -3073,8 +3253,11 @@ async function init() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && document.body.classList.contains('full-view')) setFullView(false);
   });
+  $('#full-screen').addEventListener('click', fillScreen);
   document.addEventListener('fullscreenchange', () => {
-    if (!document.fullscreenElement && document.body.classList.contains('full-view')) setFullView(false);
+    syncFillScreen();
+    // Esc ended the browser's full screen: the next Esc is for the page, not for the module's frame.
+    if (!document.fullscreenElement && document.body.classList.contains('full-view')) $('#full-exit').focus();
   });
   $('#editor-save').addEventListener('click', saveFile);
   $('#brief-form').addEventListener('submit', (e) => { e.preventDefault(); if (!$('#brief-confirm').disabled) submitBrief('confirm'); });
@@ -3093,7 +3276,7 @@ async function init() {
     $('#project-form').hidden = false;
     $('#project-error').textContent = '';
     syncProjectForm();
-    if (projectMode() === 'folder') loadFolders();
+    if (projectMode() === 'folder') browseFolders();
     $('#project-name').focus();
   });
   $('#editor-diff').addEventListener('click', toggleDiff);
@@ -3105,18 +3288,12 @@ async function init() {
   $('#project-form').addEventListener('submit', submitProject);
   document.querySelectorAll('input[name="project-mode"]').forEach((radio) => radio.addEventListener('change', () => {
     syncProjectForm();
-    if (projectMode() === 'folder') loadFolders();
+    if (projectMode() === 'folder') browseFolders(team.here?.path);
   }));
-  $('#folder-list').addEventListener('change', (e) => {
-    const item = team.folders[Number(e.target.value)];
-    if (!item) return;
-    $('#folder-path').value = item.path;
-    $('#project-submit').textContent = item.linked_project_id ? 'Open project' : 'Open';
-  });
-  $('#folder-path').addEventListener('input', () => {
-    if (!pickedFolder()) document.querySelectorAll('input[name="folder-pick"]').forEach((radio) => { radio.checked = false; });
-    $('#project-submit').textContent = 'Open';
-  });
+  $('#folder-up').addEventListener('click', () => browseFolders(team.here.parent));
+  // A typed path: Enter opens it as a module, leaving the box shows what is in it.
+  $('#folder-path').addEventListener('input', () => { $('#project-submit').disabled = false; });
+  $('#folder-path').addEventListener('change', (e) => { if (e.target.value.trim() && !pickedFolder()) browseFolders(e.target.value.trim()); });
   $('#team-check').addEventListener('click', () => loadTeam(true, false));
   $('#team-result-close').addEventListener('click', closeTeamResult);
   $('#team-result-try').addEventListener('click', () => showTab('module'));
@@ -3146,7 +3323,14 @@ async function init() {
   $('#pick-zip').addEventListener('click', () => $('#upload-zip').click());
   $('#upload-folder').addEventListener('change', (e) => { chooseUpload([...e.target.files].filter(keepForUpload), null); e.target.value = ''; });
   $('#upload-zip').addEventListener('change', (e) => { if (e.target.files[0]) chooseUpload([], e.target.files[0]); e.target.value = ''; });
-  $('#run-select').addEventListener('change', (e) => (e.target.value ? openProject(state.projectId, e.target.value) : resetConsole()));
+  $('#run-button').addEventListener('click', () => showRunMenu($('#run-menu').hidden));
+  $('#run-pick').addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || $('#run-menu').hidden) return;
+    showRunMenu(false);
+    $('#run-button').focus();
+  });
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#run-pick')) showRunMenu(false); });
+  $('#run-pick').addEventListener('focusout', (e) => { if (e.relatedTarget && !e.relatedTarget.closest('#run-pick')) showRunMenu(false); });
   [['accept', '#criterion-accept'], ['keep', '#criterion-keep'], ['stop', '#criterion-stop']].forEach(([decision, id]) => {
     $(id).addEventListener('click', async () => {
       if (decision === 'stop' && !confirm('Stop this build? The files are kept and you can still request changes.')) return;

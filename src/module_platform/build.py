@@ -32,6 +32,7 @@ from . import gitinfo
 from . import healing
 from . import history
 from . import layout
+from . import loose_ends
 from . import reports
 from . import shared_files
 from . import test_edits
@@ -52,6 +53,9 @@ BUILD_FORMAT = """
 Build mode: you write real files. Reply with one JSON object and nothing else:
 {"message": "at most 80 words: what you wrote or changed. Never claim it works; the orchestrator runs the tests and reports results", "question": null, "handoff_summary": "at most 40 words", "artifact": <file_set described below>}
 Every file is complete (never a diff or a fragment). Paths are relative to the module root.
+`unfinished`: one line for each thing this answer still needs in a file you did not write, without which what was asked does not work
+(a key no other file stores yet, a setting the engine does not read), with that file's path. Say it here, not only in `notes`: you are
+then given those files to finish it. [] when nothing is missing.
 """
 PROPOSAL_FORMAT = """
 Criterion check: tests tied to an acceptance criterion still fail after a repair. Decide honestly, from the real output, whether the
@@ -153,9 +157,18 @@ READ_ALL_LIMIT = 100_000
 READ_PICK_LIMIT = 90_000
 # Written by the platform and identical in every module: never worth the Builder's reading.
 UNREAD = checks.PLATFORM_FILES - {"module_theme.py", "module_tabs.py"}
+# Live (2026-12-27): "enable ensemble on uploaded data" passed 70 tests and failed for every upload, because each test handed
+# the engine its data directly and none uploaded a file, trained, and opened the other tab.
+FLOW_TEST = ("When the change lets the user do something new, or something that was refused before, add a test under tests/ that does it "
+             "the way the user does: build the tabs with one shared storage, start where the user starts (for an upload: give the file to the "
+             "FileInput, press Fit on the training tab, then open the tab that was changed; `value` is read-only in Python, so the test sets "
+             "`file_input._property_values[\"value\"] = base64_text`, and the tab needs no way in for tests), call the tabs' own actions, and assert on the "
+             "result that is shown (a tab has several Divs: search the text of all of them, not the first). Do not call the engine directly or put data into the storage by hand in that test: that hides a missing "
+             "connection between two tabs. A change of wording, colour or layout needs no test.")
 PICK_FORMAT = """
 File choice: the module is too large to read whole. From the file map, choose only the files you must read to do the task
-(the files you will change and the ones they depend on). Reply with one JSON object and nothing else:
+(the files you will change, the ones they depend on, and the ones that make or store the data the change uses, such as the tab
+where the user uploads or trains). Reply with one JSON object and nothing else:
 {"message": "at most 30 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {"paths": ["..."], "reason": "..."}}
 """
 
@@ -169,6 +182,8 @@ class ModuleBuilder:
         # (run, out_dir, tab_titles) -> visual.capture result; set by the API when a browser is available.
         self.screenshots = None
         self._shown: dict[str, dict] = {}  # run -> the files as the Builder saw them, until its answer is written
+        self._ends: dict[str, list] = {}  # run -> the module's loose ends before this work (see loose_ends)
+        self._left: dict[str, list[str]] = {}  # run -> what the Builder's last answer says is still missing
 
     # -- public entry points ----------------------------------------------
 
@@ -427,6 +442,8 @@ class ModuleBuilder:
         snapshot = self._change_snapshot(run)
         snapshot.begin({"why": f"continue {label}"})
         attempt = self._attempt_dir(run) if rolled_back else None
+        if rolled_back:
+            self._watch_ends(run_id, loose_ends.find(module))
         moved_on: list[str] = []
         if attempt is not None:  # put the failed attempt back, keeping the working version in the snapshot
             paths = [p.relative_to(attempt).as_posix() for p in attempt.rglob("*") if p.is_file()]
@@ -464,9 +481,15 @@ class ModuleBuilder:
         run = self.store.get(run_id)
         number = failure.data.get("number")
         if result["passed"]:
+            asked = next((e.data.get("request", "") for e in reversed(run.events) if e.type == "revision.requested"), "")
+            result, left, more = self._tie_ends(run_id, module, known, result, label, asked)
+            run = self.store.get(run_id)
+            files = sorted({p["path"] for p in written["files"] + more})
             snapshot.clear()
-            run.append_message(Message.create("agent", f"Revision {number} now passes its checks after continuing from the failed attempt.", agent_id=MANAGER))
-            run.append_event("revision.completed", {"number": number, "files": sorted(p["path"] for p in written["files"]), "checks_passed": True, "continued": True})
+            run.append_message(Message.create("agent", f"Revision {number} now passes its checks after continuing from the failed attempt."
+                                              + self._still_open(left) + (self._untested(files) if not left else ""), agent_id=MANAGER))
+            run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": True, "continued": True,
+                                                    **({"unfinished": left} if left else {})})
         else:
             self._diagnose(run_id, module, known, result, label)
             self._restore(self.store.get(run_id), f"{label} failed again")
@@ -803,6 +826,7 @@ class ModuleBuilder:
 
     def _build_files(self, run_id: str, run: RunRecord, feature: bool, label: str, module: Path) -> None:
         known = self.w.artifacts(run)
+        self._watch_ends(run_id, loose_ends.find(module) if feature else [])
         self._stage(run_id, RunStage.BUILDING, "plan approved")
         self._handoff(run_id, "builder", "Write the files from the approved design, then the orchestrator will run the tests." if not feature
                       else "Add the approved feature to the existing module, then the orchestrator will run all tests.")
@@ -816,7 +840,7 @@ class ModuleBuilder:
             must = planned | importers(module, planned & existing) | ({entry} if entry else set())
             context += "\n\nExisting module files (extend them; every existing test must keep passing):\n" + self._read_for(
                 run_id, module, existing, known, "Add this feature: " + run.goal, must=must)
-            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. Reply with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. " + FLOW_TEST + " Reply with the JSON object described in your instructions."
         else:
             context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply with the JSON object described in your instructions."
         # A feature's design lists existing files it builds on: they need not be rewritten.
@@ -843,6 +867,7 @@ class ModuleBuilder:
                                 else "A few tests still fail after the automatic repairs. The files are kept; keep going and the Builder picks up from here with its diagnosis.",
                                 rolled_back=feature)
             return
+        checks_result, left, _ = self._tie_ends(run_id, module, known, checks_result, label, self.store.get(run_id).goal)
         checks_result, seen = self._visual_check(run_id, module, known, checks_result)
         files = [f["path"] for f in self.list_files(self.store.get(run_id))]
         qa = self._verify_healing(run_id, known, checks_result, files)
@@ -866,6 +891,7 @@ class ModuleBuilder:
             text += f"\n\nThe Tester's report was not made ({skipped[:200].rstrip('.')}). The automated checks above passed without it."
         if seen:
             text += "\n\n" + seen
+        text += self._still_open(left)
         sizes = checks.magnitude_lines(known.get("ui_spec"), known.get("test_plan") or {}, qa)
         if sizes:
             text += "\n\nPlots whose size no test confirmed (check them by eye):\n" + "\n".join(f"- {line}" for line in sizes)
@@ -888,7 +914,7 @@ class ModuleBuilder:
                 baseline.take(module, "first build")
         run.append_event("build.completed", {"version": version, "files": files, "checks_passed": True, "kind": run.kind,
                                               "verdict": qa["verdict"] if qa else None, "module_path": str(module),
-                                              **({"features": features} if features else {})})
+                                              **({"features": features} if features else {}), **({"unfinished": left} if left else {})})
         self.store.save(run)
 
     def _note_for_the_team(self, run_id: str, module: Path) -> None:
@@ -966,6 +992,80 @@ class ModuleBuilder:
         return [r["case_id"] for r in qa.get("results", []) if r.get("status") == "not_run" and r["case_id"] in cases
                 and cases[r["case_id"]]["layer"] != "browser" and r["case_id"] not in skipped][:GAP_LIMIT]
 
+    def _watch_ends(self, run_id: str, before: list[dict]) -> None:
+        """Remember the loose ends the module already had: the developer's own are not this work's to report. Those the last
+        change left, and the developer was told about, stay open."""
+        done = next((e for e in reversed(self.store.get(run_id).events) if e.type in ("revision.completed", "build.completed")), None)
+        told = " ".join(done.data.get("unfinished") or []) if done else ""
+        self._ends[run_id] = [end for end in before if f'"{end["name"]}"' not in told]
+        self._left.pop(run_id, None)
+
+    def _tie_ends(self, run_id: str, module: Path, known: dict, result: dict, label: str, request: str) -> tuple[dict, list[str], list[dict]]:
+        """What passing tests do not show: a part this work left unconnected, found by code (`loose_ends`) or named by the
+        Builder itself (`unfinished`). The Builder gets one step to finish it, with the files it needs; when that cannot be
+        made to pass, the step is undone and the developer is told what does not work yet.
+
+        Returns the checks result, what is still open, and the files the step wrote."""
+        def still_open() -> list[str]:
+            found = loose_ends.added(self._ends[run_id], module) if run_id in self._ends else []
+            return [loose_ends.line(end) for end in found]
+
+        found, said = still_open(), self._left.pop(run_id, [])
+        if not found and not said:
+            self._ends.pop(run_id, None)
+            return result, [], []
+        self._emit(run_id, "change.unfinished", {"label": label, "found": found, "said": said})
+        self._handoff(run_id, "builder", f"Finish what {label} left unconnected ({len(found) + len(said)}).")
+        run = self.store.get(run_id)
+        snapshot = self._step_snapshot(run)
+        snapshot.begin({"why": "unfinished parts"})
+        existing = {f["path"] for f in self.list_files(run)}
+        missing = "\n".join(f"- {text}" for text in found + said)
+        # The files that name each other's data: the reader, the tabs and engine files the Builder mentions, and what it picks.
+        must = {path for path in existing if path.endswith(".py") and re.search(rf"(?<![\w/]){re.escape(path)}\b", missing)}
+        step = {"files": []}
+        try:
+            context = (self._design_context(run, known, condensed=True) + "\n\nCurrent module files:\n"
+                       + self._read_for(run_id, module, existing, known, f"Finish this change: {request}\nStill missing:\n{missing}", must=must)
+                       + f"\n\nThe user asked for:\n{request}\n\nYour change is written and the tests pass, but these parts are not connected yet, so "
+                         f"what the user asked for does not fully work:\n{missing}\n\nYour task: connect each one with the smallest edit, in the file that has "
+                         "the data or uses the setting. Do not remove the control or the feature, and do not hide the gap behind a default or an "
+                         "error message. " + FLOW_TEST + " Reply with the JSON object described in your instructions.")
+            step = self._builder(run_id, f"{label}: finish", context, known, initial=False, existing=existing, kind="finish")
+            self._apply(run_id, module, step, f"{label}: finish")
+            after, step = self._check_and_repair(run_id, module, known, step, f"{label}: finish", hint=(
+                "The module passed before this step, which connects parts an earlier step left unconnected:\n" + missing
+                + "\nIf a new test fails, it most likely shows that the connection is still missing: fix the code."))
+        except Exception as error:  # the change itself passes: whatever goes wrong here, it stands and the developer is told
+            after = {"passed": False, "output": str(error)}
+        if self.store.get(run_id).stage == RunStage.REPAIR:
+            self._stage(run_id, RunStage.QA, f"{label}: finish checked")
+        if after["passed"]:
+            snapshot.clear()
+            left = still_open() + self._left.pop(run_id, [])
+            result, files = after, step["files"]
+        else:
+            self._restore(self.store.get(run_id), "the unfinished parts could not be connected", step=True)
+            left, files = found + said, []
+        self._ends.pop(run_id, None)
+        self._left.pop(run_id, None)
+        self._emit(run_id, "change.finished", {"label": label, "passed": after["passed"], "files": [f["path"] for f in files], "left": left})
+        return result, left, files
+
+    @staticmethod
+    def _still_open(left: list[str]) -> str:
+        if not left:
+            return ""
+        return ("\n\nNot finished. The tests pass, but these parts are not connected, so they do not work yet:\n" + "\n".join(f"- {line}" for line in left)
+                + "\nAsk for them to be finished and the Builder goes on from here.\n\n")
+
+    @staticmethod
+    def _untested(files: list[str]) -> str:
+        """Said when a change to the module's code came without a test: passing then only means nothing else broke."""
+        if any(f.startswith("tests/") for f in files) or not any(f.startswith(("engine/", "tabs/")) and f.endswith(".py") for f in files):
+            return ""
+        return " No test was written for this change, so the checks only show that what worked before still works: try the change once yourself."
+
     def _close_gaps(self, run_id: str, module: Path, known: dict, gaps: list[str]) -> dict | None:
         """The Builder writes tests for planned cases nothing exercises; checks and repairs follow. Returns the new checks
         result, or None (the module is put back as it was) when the new tests cannot be made to pass."""
@@ -1031,6 +1131,7 @@ class ModuleBuilder:
         known = self.w.artifacts(run)
         module = self.module_dir(run)
         self._change_snapshot(run).begin({"why": f"revision {number}"})
+        self._watch_ends(run_id, loose_ends.find(module))
         if run.stage == RunStage.REPAIR:  # runs saved before failed builds were parked in review
             self._stage(run_id, RunStage.QA, "settling before the change")
         if self.store.get(run_id).stage == RunStage.QA:
@@ -1039,7 +1140,8 @@ class ModuleBuilder:
         self._handoff(run_id, "builder", f"Revision {number}: {request[:160]}")
         existing = {f["path"] for f in self.list_files(run)}
         context = (self._design_context(run, known, condensed=True) + "\n\nCurrent module files:\n" + self._read_for(run_id, module, existing, known, request)
-                   + f"\n\nChange request from the user:\n{request}\n\nYour task: apply exactly this change with the smallest edit. Return only the files you change or add (complete content) and list removed files in `delete`. Do not alter behaviour the user did not mention; keep the existing tests passing and update a test only if the behaviour it checks was requested to change. Reply with the JSON object described in your instructions.")
+                   + f"\n\nChange request from the user:\n{request}\n\nYour task: apply exactly this change with the smallest edit. Return only the files you change or add (complete content) and list removed files in `delete`. Do not alter behaviour the user did not mention; keep the existing tests passing and update a test only if the behaviour it checks was requested to change. "
+                   + FLOW_TEST + " Reply with the JSON object described in your instructions.")
         try:
             file_set = self._builder(run_id, f"revision {number}", context, known, initial=False, existing=existing, kind="revision")
             self._apply(run_id, module, file_set, f"revision {number}")
@@ -1048,6 +1150,10 @@ class ModuleBuilder:
             ok = result["passed"]
         except ArtifactRejected as error:
             ok, file_set, result = False, None, {"output": str(error)}
+        left: list[str] = []
+        if ok:
+            result, left, more = self._tie_ends(run_id, module, known, result, f"revision {number}", request)
+            file_set = {**file_set, "files": file_set["files"] + more}
         run = self.store.get(run_id)
         if not ok:
             if file_set is not None:
@@ -1057,10 +1163,11 @@ class ModuleBuilder:
             run.append_message(Message.create("agent", f"Revision {number} could not be applied safely, so the module was restored to its previous version. Reason: {str(result.get('output', ''))[-400:].strip()}\nThe attempt is kept; keep going and the Builder picks it up.", agent_id=MANAGER))
             run.append_event("revision.failed", {"number": number, "rolled_back": True})
         else:
-            files = [f["path"] for f in file_set["files"]]
-            run.append_message(Message.create("agent", f"Revision {number} applied to {len(files)} file(s): {', '.join(files)}. Automated checks: PASSED. Anything else to change?"
+            files = list(dict.fromkeys(f["path"] for f in file_set["files"]))
+            run.append_message(Message.create("agent", f"Revision {number} applied to {len(files)} file(s): {', '.join(files)}. Automated checks: PASSED."
+                                              + self._still_open(left) + (self._untested(files) if not left else "") + " Anything else to change?"
                                               + self._changed_expectations(run, module), agent_id=MANAGER))
-            run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": True})
+            run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": True, **({"unfinished": left} if left else {})})
             self._change_snapshot(run).clear()
         if run.stage == RunStage.REPAIR:
             run.transition(RunStage.QA, f"revision {number} checks finished")
@@ -1383,6 +1490,9 @@ class ModuleBuilder:
             # notes are for the human; a missing or terse one is not worth a repair round (a live feature lost one to "too short")
             artifact["notes"] = (artifact.get("notes") or "").strip() if isinstance(artifact.get("notes"), str) else ""
             artifact["notes"] = artifact["notes"] if len(artifact["notes"]) >= 3 else "(no notes)"
+        said = artifact.get("unfinished")
+        said = [said] if isinstance(said, str) else said if isinstance(said, list) else []
+        artifact["unfinished"] = [t.strip()[:400] for t in said if isinstance(t, str) and len(t.strip()) > 8][:8]  # not "none" or "[]"
         errors = self.w.schemas.validate("file_set", artifact)
         if not errors:
             # A hidden placeholder (data/.gitkeep) is harmless noise: drop it instead of rejecting the whole file set.
@@ -1413,8 +1523,13 @@ class ModuleBuilder:
         scaffolded = layout.scaffold(module)
         for snapshot in snapshots:
             snapshot.wrote(module, touched)
+        # A later answer settles what an earlier one named by writing that file; saying nothing about it does not.
+        written = {item["path"] for item in file_set["files"]}
+        self._left[run_id] = list(dict.fromkeys([text for text in self._left.get(run_id, []) if not any(path in text for path in written)]
+                                                + (file_set.get("unfinished") or [])))
         self._emit(run_id, "build.files_written", {"label": label, "files": [f["path"] for f in file_set["files"]],
-                                                    "deleted": file_set.get("delete", []), "scaffolded": scaffolded, "notes": file_set["notes"]})
+                                                    "deleted": file_set.get("delete", []), "scaffolded": scaffolded, "notes": file_set["notes"],
+                                                    **({"unfinished": file_set["unfinished"]} if file_set.get("unfinished") else {})})
 
     def _check_and_repair(self, run_id: str, module: Path, known: dict, file_set: dict, label: str,
                           allow_question: bool = False, hint: str = "", result: dict | None = None,
@@ -2437,31 +2552,50 @@ SQUEEZED = 0.3  # the widest plot of a tab under this share of the app's width: 
 OFF_CENTER = 0.2  # left and right space differing by more than this share of the width: content pushed to one side
 
 
+WIDTHS = {"wide": " on a large screen", "narrow": " in a narrow window"}
+
+
 def layout_problems(measured: dict) -> list[dict]:
-    """Layout faults the browser measured (visual.capture's `layout`): plots squeezed into a sliver of the page,
-    or pushed past its right edge. A Designer may miss them; code does not."""
+    """Layout faults the browser measured (visual.capture's `layout`): plots squeezed into a sliver of the page or pushed
+    past its right edge, an empty side, controls cut off. A Designer may miss them; code does not. Each kind of
+    fault is reported once per tab, with the first width that has it."""
     found = []
     for title, m in measured.items():
-        if not isinstance(m, dict) or not m.get("plots"):
+        if not isinstance(m, dict):
             continue
+        kinds = {}
+        for key in ("", *WIDTHS):
+            for kind, problem in _layout_at(title, m.get(key) or {} if key else m, key):
+                kinds.setdefault(kind, problem)
+        found += kinds.values()
+    return found
+
+
+def _layout_at(title: str, m: dict, key: str) -> list[tuple[str, dict]]:
+    found, at = [], WIDTHS.get(key, "")
+    if m.get("plots"):
         app, widest = m.get("app_width") or 0, m.get("widest_plot") or 0
         where = f"tab {title}" if title else "Bokeh app"
-        if app and widest < SQUEEZED * app:
+        if app and widest < SQUEEZED * app and key != "narrow":  # two small plots side by side are fine there
             root = f" (the app's tabs are {m['root_width']}px wide)" if m.get("root_width") else ""
-            found.append({"where": where, "problem": f"The plots are squeezed: the widest is {widest}px of the {app}px the app has{root}.",
+            found.append(("squeezed", {"where": where, "problem": f"The plots are squeezed{at}: the widest is {widest}px of the {app}px the app has{root}.",
                           "fix": "Give every container from the root down to the figures sizing_mode=\"stretch_width\": "
                                  "Tabs(..., sizing_mode=\"stretch_width\"), the tab's row and its plot column, and each figure; "
-                                 "only the controls column keeps width=CONTROL_WIDTH."})
+                                 "only the controls column keeps width=CONTROL_WIDTH."}))
         left, right = m.get("left_gap"), m.get("right_gap")
         if app and left is not None and right is not None and abs(left - right) > OFF_CENTER * app:
             side = "left" if left < right else "right"
-            found.append({"where": where, "problem": f"The content sits against the {side} edge: {left}px of space on the left, {right}px on the right.",
+            found.append(("side", {"where": where, "problem": f"The content sits against the {side} edge{at}: {left}px of space on the left, {right}px on the right.",
                           "fix": "Center it and use the page width: the root Tabs, the tab's row and its plot column get "
-                                 "sizing_mode=\"stretch_width\" so the plots fill the space beside the controls column."})
+                                 "sizing_mode=\"stretch_width\" so the plots fill the space beside the controls column."}))
         if m.get("past_right_edge"):
-            found.append({"where": where, "problem": f"{m['past_right_edge']} plot(s) run past the right edge of the app.",
+            found.append(("edge", {"where": where, "problem": f"{m['past_right_edge']} plot(s) run past the right edge of the app{at}.",
                           "fix": "Fixed widths add up to more than the page: give plots sizing_mode=\"stretch_width\" instead of width=..., "
-                                 "or put diagnostics in a column instead of a row."})
+                                 "or put diagnostics in a column instead of a row."}))
+        if m.get("cut_controls"):
+            found.append(("cut", {"where": where, "problem": f"{m['cut_controls']} control(s) lose their right end{at}: the column is narrower than its widgets with their margins.",
+                          "fix": "Give the controls column width=CONTROL_WIDTH + 20 for widgets of width=CONTROL_WIDTH, "
+                                 "without overflow hidden and without its own sizing_mode."}))
     return found
 
 

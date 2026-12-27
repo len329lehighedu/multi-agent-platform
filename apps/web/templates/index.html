@@ -37,6 +37,8 @@
     <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M9.5 5v14"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M4.5 11.2 12 4.8l7.5 6.4"/><path d="M6.8 9.6v9.6h3.9v-5.4h2.6v5.4h3.9V9.6"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-13M10.2 10.5v6M13.8 10.5v6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.5 10a5.5 5.5 0 0 1 11 0c0 5 2 6.5 2 6.5h-15s2-1.5 2-6.5"/><path d="M10.2 19.5h3.6"/></symbol>
     <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M14 9.5l-2 2.5 2 2.5"/></symbol>
   </svg>
 
@@ -50,144 +52,144 @@
       </nav>
     </div>
     <div class="controls">
-      <button id="delete-project" class="ghost danger icon-only" type="button" hidden aria-label="Delete project" title="Delete project"><svg class="icon"><use href="#i-trash"/></svg></button>
-      <a id="download-module" class="ghost button-link" hidden download><svg class="icon"><use href="#i-download"/></svg><span class="btn-label">Download .zip</span></a>
-      <button id="new-run" class="ghost" type="button" hidden>New run</button>
+      <button id="delete-project" class="tool-btn danger" type="button" hidden aria-label="Delete project" title="Delete project"><svg class="icon"><use href="#i-trash"/></svg></button>
     </div>
   </header>
 
   <div id="provider-notice" class="provider-notice" role="status" hidden><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><p id="provider-notice-text"></p></div>
 
   <main id="home" class="home" hidden>
-    <div class="lab-bar">
-      <h1>Module library</h1>
-      <p id="lab-stats" class="lab-stats"></p>
-      <div class="lab-actions">
-        <div id="lab-budget" class="lab-budget" hidden>
-          <span>API spend</span>
-          <span class="budget-meter" role="img" id="budget-meter"><i id="budget-fill"></i></span>
-          <span id="budget-text" class="budget-text"></span>
+    <aside class="side" aria-label="Modules and their features">
+      <img class="side-logo" src="{{ url_for('static', filename='logo.jpg') }}" alt="STEM VISUALIZATIONS">
+      <button id="new-project" class="side-row side-new" type="button" hidden><svg class="icon"><use href="#i-plus"/></svg><span class="side-name">New module</span></button>
+      <section class="side-needs" aria-labelledby="needs-title">
+        <h2 id="needs-title" class="side-row"><svg class="icon"><use href="#i-bell"/></svg><span class="side-name">Needs you</span><span id="needs-count" class="side-when"></span></h2>
+        <ul id="needs-list" class="side-list"></ul>
+      </section>
+      <nav id="side-groups" class="side-groups" aria-label="Features by module"></nav>
+      <div id="lab-budget" class="lab-budget" hidden>
+        <span>API spend</span>
+        <span id="budget-text" class="budget-text"></span>
+        <span class="budget-meter" role="img" id="budget-meter"><i id="budget-fill"></i></span>
+      </div>
+    </aside>
+    <div class="shelf">
+      <div class="shelf-top">
+        <h1>Module library</h1>
+        <p id="lab-stats" class="lab-stats"></p>
+      </div>
+      <form id="project-form" class="project-form" hidden>
+        <h2 class="form-title">New module</h2>
+        <fieldset class="mode-switch">
+          <legend class="visually-hidden">How to start</legend>
+          <label><input type="radio" name="project-mode" value="create" checked> Create new module</label>
+          <label><input type="radio" name="project-mode" value="upload"> Upload existing module</label>
+          <label><input type="radio" name="project-mode" value="github"> Open from GitHub</label>
+          <label><input type="radio" name="project-mode" value="folder"> Open a folder</label>
+        </fieldset>
+        <div id="github-field" class="field wide" hidden>
+          <label for="github-url">Link to the repo</label>
+          <input id="github-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/your-team/gas-laws" aria-describedby="github-note">
+          <span id="github-note" class="field-note">The address a teammate sent you, or the one under the green Code button on the repo page. The platform makes its own copy in the modules folder, next to the platform, and links it to this project.</span>
         </div>
-        <button id="new-project" class="primary" type="button" hidden><svg class="icon"><use href="#i-plus"/></svg>New module</button>
-      </div>
-    </div>
-    <form id="project-form" class="project-form" hidden>
-      <h2 class="form-title">New module</h2>
-      <fieldset class="mode-switch">
-        <legend class="visually-hidden">How to start</legend>
-        <label><input type="radio" name="project-mode" value="create" checked> Create new module</label>
-        <label><input type="radio" name="project-mode" value="upload"> Upload existing module</label>
-        <label><input type="radio" name="project-mode" value="github"> Open from GitHub</label>
-        <label><input type="radio" name="project-mode" value="folder"> Open a folder</label>
-      </fieldset>
-      <div id="github-field" class="field wide" hidden>
-        <label for="github-url">Link to the repo</label>
-        <input id="github-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/your-team/gas-laws" aria-describedby="github-note">
-        <span id="github-note" class="field-note">The address a teammate sent you, or the one under the green Code button on the repo page. The platform makes its own copy in the modules folder, next to the platform, and links it to this project.</span>
-      </div>
-      <div id="folder-field" class="field wide" hidden>
-        <span class="field-label" id="folder-label">Module folders found</span>
-        <div id="folder-list" class="folder-list" role="radiogroup" aria-labelledby="folder-label" aria-describedby="folder-root"></div>
-        <span id="folder-root" class="field-note"></span>
-        <label for="folder-path" class="folder-path-label">Or type a folder path</label>
-        <input id="folder-path" autocomplete="off" spellcheck="false" placeholder="/Users/you/work/modules/Gas_Laws" aria-describedby="folder-note">
-        <span id="folder-note" class="field-note">The folder stays where it is. Nothing goes to GitHub unless you press a team button, and each button says what it does.</span>
-      </div>
-      <div id="upload-field" class="field wide" hidden>
-        <span class="field-label" id="upload-label">Module files</span>
-        <div class="upload-pick" role="group" aria-labelledby="upload-label">
-          <button id="pick-folder" class="ghost" type="button">Choose folder</button>
-          <button id="pick-zip" class="ghost" type="button">Choose .zip</button>
-          <span id="upload-summary" class="field-note" role="status">Nothing chosen yet.</span>
+        <div id="folder-field" class="field wide" hidden>
+          <span class="field-label" id="folder-label">Find your module's folder</span>
+          <div class="browser">
+            <div id="folder-places" class="browser-places" role="group" aria-label="Places on this computer"></div>
+            <div class="browser-head">
+              <button id="folder-up" class="ghost small" type="button"><svg class="icon"><use href="#i-up"/></svg>Up</button>
+              <span id="folder-here" class="browser-here" role="status"></span>
+            </div>
+            <div id="folder-list" class="browser-list" role="group" aria-labelledby="folder-label"></div>
+          </div>
+          <label for="folder-path" class="folder-path-label">Chosen folder</label>
+          <input id="folder-path" autocomplete="off" spellcheck="false" aria-describedby="folder-hint folder-note">
+          <span id="folder-hint" class="field-note folder-hint" role="status"></span>
+          <span id="folder-note" class="field-note">The folder stays where it is. Nothing goes to GitHub unless you press a team button, and each button says what it does.</span>
         </div>
-        <input id="upload-folder" type="file" webkitdirectory multiple hidden>
-        <input id="upload-zip" type="file" accept=".zip,application/zip" hidden>
-      </div>
-      <div class="field">
-        <label for="project-name">Module name</label>
-        <input id="project-name" maxlength="80" autocomplete="off" aria-describedby="project-name-note">
-        <span id="project-name-note" class="field-note">Also the folder name in the download.</span>
-      </div>
-      <div class="form-actions">
-        <button id="project-submit" class="primary" type="submit">Create</button>
-        <button id="project-cancel" class="ghost" type="button">Cancel</button>
-      </div>
-      <span id="project-error" class="form-error" role="alert"></span>
-    </form>
-    <div class="home-grid">
-      <aside class="home-rail" aria-label="Activity">
-        <section class="rail-block" aria-labelledby="needs-title">
-          <h2 id="needs-title" class="rail-title">Needs you <span id="needs-count" class="count"></span></h2>
-          <ul id="needs-list" class="run-list"></ul>
-        </section>
-        <section class="rail-block" aria-labelledby="recent-title">
-          <h2 id="recent-title" class="rail-title">Recent runs</h2>
-          <ul id="recent-list" class="run-list"></ul>
-        </section>
-      </aside>
+        <div id="upload-field" class="field wide" hidden>
+          <span class="field-label" id="upload-label">Module files</span>
+          <div class="upload-pick" role="group" aria-labelledby="upload-label">
+            <button id="pick-folder" class="ghost" type="button">Choose folder</button>
+            <button id="pick-zip" class="ghost" type="button">Choose .zip</button>
+            <span id="upload-summary" class="field-note" role="status">Nothing chosen yet.</span>
+          </div>
+          <input id="upload-folder" type="file" webkitdirectory multiple hidden>
+          <input id="upload-zip" type="file" accept=".zip,application/zip" hidden>
+        </div>
+        <div class="field">
+          <label for="project-name">Module name</label>
+          <input id="project-name" maxlength="80" autocomplete="off" aria-describedby="project-name-note">
+          <span id="project-name-note" class="field-note">Also the folder name in the download.</span>
+        </div>
+        <div class="form-actions">
+          <button id="project-submit" class="primary" type="submit">Create</button>
+          <button id="project-cancel" class="ghost" type="button">Cancel</button>
+        </div>
+        <span id="project-error" class="form-error" role="alert"></span>
+      </form>
       <section id="module-library" class="module-library" aria-label="Learning modules"></section>
     </div>
   </main>
 
   <main id="console" class="console" hidden>
-    <div class="runbar">
+    <div id="project-bar" class="project-bar">
       <h1 id="project-name-label" class="visually-hidden">Conversation</h1>
-      <div class="runbar-tools">
+      <div class="bar-tools">
         <button id="chat-toggle" class="tool-btn" type="button" aria-controls="chat" aria-expanded="true" aria-label="Conversation" title="Hide the conversation"><svg class="icon"><use href="#i-sidebar"/></svg><span id="rail-dot" class="tool-dot" hidden></span></button>
         <button id="home-btn" class="tool-btn" type="button" aria-label="Module library" title="Back to the module library"><svg class="icon"><use href="#i-home"/></svg></button>
       </div>
-      <div class="run-pick">
-        <span id="run-title" class="run-title"></span>
-        <select id="run-select" hidden aria-label="Run in this project"></select>
-      </div>
-      <ol id="stages" class="stages" aria-label="Run stage"></ol>
-      <a id="run-report" class="tool-btn report-btn" hidden download title="Get a problem report: a file to send to whoever is helping you. No keys or passwords in it."><svg class="icon"><use href="#i-download"/></svg><span class="visually-hidden">Problem report</span></a>
-      <span id="status" class="status" role="status"><span id="status-short" aria-hidden="true">Ready</span><span id="status-long" class="visually-hidden">Ready</span></span>
-    </div>
-
-    <section id="team-strip" class="team-strip" aria-label="Team" hidden>
-      <svg class="icon team-icon" aria-hidden="true"><use href="#i-users"/></svg>
       <ol id="team-loop" class="team-loop" aria-label="How team work goes" hidden>
         <li data-step="latest" title="Get the newest version of the module from GitHub">Get latest</li>
         <li data-step="prompt" title="Ask the agents for a feature; they build and check it in your folder">Prompt</li>
         <li data-step="pr" title="Send your changes to GitHub as a pull request">Pull request</li>
         <li data-step="review" title="Teammates try it, review it and merge it on GitHub">Review</li>
       </ol>
-      <div class="team-main">
-        <p id="team-text" class="team-text" role="status"></p>
-        <details id="team-more" class="team-more" hidden><summary id="team-more-summary"></summary><ul id="team-incoming" class="team-incoming"></ul></details>
+      <div id="run-pick" class="run-pick">
+        <button id="run-button" class="bar-btn run-button" type="button" aria-expanded="false" aria-controls="run-menu"><span id="run-dot" class="state-dot"></span><span id="run-title" class="run-title"></span><svg class="icon"><use href="#i-down"/></svg></button>
+        <ul id="run-menu" class="run-menu" aria-label="Features of this module" hidden></ul>
       </div>
-      <p id="team-why" class="team-why"></p>
-      <div id="team-actions" class="team-actions"></div>
-      <details id="team-details" class="team-details"><summary>Details</summary><p id="team-git" class="team-git"></p></details>
-      <button id="team-mates-toggle" class="ghost small" type="button" aria-expanded="false" aria-controls="team-mates" hidden>Teammates' work <span id="team-mates-count" class="count"></span></button>
-      <button id="team-check" class="ghost small icon-only" type="button" aria-label="Check for updates" title="Check GitHub for updates"><svg class="icon"><use href="#i-refresh"/></svg></button>
-      <div id="team-result" class="team-result" role="region" aria-labelledby="team-result-title" hidden>
-        <div class="team-result-body">
-          <h2 id="team-result-title" class="team-result-title" tabindex="-1"></h2>
-          <p id="team-result-text" class="team-result-text"></p>
-          <p id="team-result-choices-label" class="team-result-label">Where one version had to win. Look at these:</p>
-          <ul id="team-result-choices" class="team-result-choices"></ul>
-          <details id="team-result-more" class="team-result-more" hidden><summary>Check output</summary><pre id="team-result-output"></pre></details>
-          <p id="team-result-next" class="team-result-next"></p>
+      <button id="new-run" class="bar-btn bar-new" type="button" hidden><svg class="icon"><use href="#i-plus"/></svg><span id="new-run-text">New run</span></button>
+      <span id="status-long" class="visually-hidden" role="status">Ready</span>
+      <section id="team-strip" class="team-strip" aria-label="Team" hidden>
+        <div class="team-main">
+          <p id="team-text" class="team-text" role="status"></p>
+          <details id="team-more" class="team-more" hidden><summary id="team-more-summary"></summary><ul id="team-incoming" class="team-incoming"></ul></details>
         </div>
-        <div class="team-result-actions">
-          <button id="team-result-try" class="primary small" type="button">Try the module</button>
-          <button id="team-result-close" class="ghost small" type="button">Got it</button>
+        <p id="team-why" class="team-why"></p>
+        <div id="team-actions" class="team-actions"></div>
+        <details id="team-details" class="team-details"><summary>Details</summary><p id="team-git" class="team-git"></p></details>
+        <button id="team-mates-toggle" class="bar-btn" type="button" title="Work your teammates sent to GitHub" aria-expanded="false" aria-controls="team-mates" hidden>Teammates <span id="team-mates-count" class="count"></span></button>
+        <button id="team-check" class="tool-btn" type="button" aria-label="Check for updates" title="Check GitHub for updates"><svg class="icon"><use href="#i-refresh"/></svg></button>
+        <div id="team-result" class="team-result" role="region" aria-labelledby="team-result-title" hidden>
+          <div class="team-result-body">
+            <h2 id="team-result-title" class="team-result-title" tabindex="-1"></h2>
+            <p id="team-result-text" class="team-result-text"></p>
+            <p id="team-result-choices-label" class="team-result-label">Where one version had to win. Look at these:</p>
+            <ul id="team-result-choices" class="team-result-choices"></ul>
+            <details id="team-result-more" class="team-result-more" hidden><summary>Check output</summary><pre id="team-result-output"></pre></details>
+            <p id="team-result-next" class="team-result-next"></p>
+          </div>
+          <div class="team-result-actions">
+            <button id="team-result-try" class="primary small" type="button">Try the module</button>
+            <button id="team-result-close" class="ghost small" type="button">Got it</button>
+          </div>
         </div>
-      </div>
-      <div id="team-mates" class="team-mates" hidden>
-        <p class="team-mates-note">Work your teammates sent to GitHub that nobody has merged yet. Try one to run its checks and see it here, without touching your own folder.</p>
-        <ul id="team-mates-list" class="team-mates-list"></ul>
-      </div>
-    </section>
+        <div id="team-mates" class="team-mates" hidden>
+          <p class="team-mates-note">Work your teammates sent to GitHub that nobody has merged yet. Try one to run its checks and see it here, without touching your own folder.</p>
+          <ul id="team-mates-list" class="team-mates-list"></ul>
+        </div>
+      </section>
+    </div>
 
     <div class="workbench">
       <section class="chat" id="chat" aria-label="Conversation">
         <div class="chat-head">
           <h2 class="pane-title">Conversation</h2>
+          <span id="status" class="status" aria-hidden="true"><span id="status-short">Ready</span></span>
           <label class="toggle"><input type="checkbox" id="show-activity" checked> Agent activity</label>
         </div>
+        <ol id="stages" class="stages" aria-label="Run stage"></ol>
         <div id="messages" class="messages" aria-live="polite">
         </div>
         <form id="composer" class="composer">
@@ -271,6 +273,7 @@
         <div id="full-bar" class="full-bar" role="toolbar" aria-label="Full view">
           <span id="full-title" class="full-title"></span>
           <a id="full-open" class="ghost small" href="#" target="_blank" rel="noopener" hidden><svg class="icon"><use href="#i-external"/></svg>Open in new tab</a>
+          <button id="full-screen" class="ghost small" type="button" title="Hide the browser's own bars too" hidden><svg class="icon"><use href="#i-expand"/></svg>Fill the screen</button>
           <button id="full-reload" class="ghost small" type="button"><svg class="icon"><use href="#i-refresh"/></svg>Reload</button>
           <button id="full-exit" class="ghost small" type="button" aria-keyshortcuts="Escape"><svg class="icon"><use href="#i-shrink"/></svg>Exit full view <kbd>Esc</kbd></button>
         </div>
@@ -308,6 +311,7 @@
         </div>
         <div id="panel-checks" class="panel checks-panel" role="tabpanel" aria-labelledby="tab-checks" hidden>
           <div id="checks-body" class="checks-body"></div>
+          <p id="run-report-line" class="checks-report" hidden><a id="run-report" class="report-link" download><svg class="icon"><use href="#i-download"/></svg>Get a problem report</a> A file to send to whoever is helping you with this run. It has no keys or passwords in it.</p>
         </div>
         <div id="panel-agents" class="panel graph-card" role="tabpanel" aria-labelledby="tab-agents">
           <svg id="graph" viewBox="0 0 680 440" role="img" aria-label="Agent workflow graph"></svg>

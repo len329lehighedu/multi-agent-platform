@@ -548,3 +548,64 @@ cross-validation, Carol residual diagnostics in an existing tab, Dan a tab on co
 - Real GitHub, `gh`, SSH, Windows and Linux have not been tried by a person; they are simulated in tests. The GitHub Actions workflow has never run.
 - A deep change inside an existing tab is still the hardest request for the Builder; a new tab is the easiest.
 - One module and one run per person show the kind of trouble, not a rate.
+
+## A change that passed and did not work (2026-12-27)
+
+The developer asked for "enable ensemble on uploaded data" in the SINDy module. The answer was "Automated checks: PASSED", and the tab
+failed for every uploaded file. They found it, not the campaign: the campaign had looked at whether tests passed and at new features,
+never at a small change request followed through as a user.
+
+What went wrong: the Builder was not shown the tab that reads the upload, wrote the other tab against a key nobody stores
+(`observed_full`), and said so in `notes`, which nobody reads. All 70 tests handed the engine its data directly. Two more controls of
+that tab (the seed and the aggregation) had never reached the engine, and one plot named after the ensemble drew the single fit.
+
+What changed:
+
+- Code finds data that is read but never stored and controls nothing reads (`loose_ends.py`). On the module folders of all campaigns
+  (163, many of them copies) it reported only the real gaps and folders with files missing: no false alarm on a complete module.
+- The Builder lists what is still missing in `unfinished` and gets one step to finish it. What stays open is told to the developer.
+- A change that lets the user do something new needs a test that does it as the user does, through the tabs. A change to code without a
+  test says so.
+
+The same request, six times on copies of the module as it was: all six now work with the developer's own Duffing file (time and random
+block splits), at $0.04 to $0.37 and 2 to 5 minutes each; the first answer, which did not work, took 35 seconds. Half of the first runs' time went into one
+fact of Bokeh (`FileInput.value` is read-only in Python), which the Builder is now told. One run said "Not finished" about a part a
+repair had already done; a later answer that writes the named file now settles it.
+
+Still open: a gap that has no missing name (a setting that is read and then ignored, a plot of the wrong result) is only found by a test
+that looks at it.
+
+## Every button pressed, on every module (2026-12-27)
+
+The developer found three faults by using the SINDy module in full view: a third of the screen empty beside cramped controls, the right end
+of every control cut off, and full view closing at "Choose file". Every test had passed. So all five modules were used in a browser as a
+learner would: every tab, button and choice, at 1536 and 860 px. No browser or server error in any of them, and still:
+
+- Fixed widths in three modules (SINDy, PINNs, OCM catalysis): empty on a large screen, wider than the preview beside the chat.
+- Controls cut off in two (SINDy, logistic map): a column as wide as its widgets, which have margins.
+- Two comparisons that mean nothing, in tabs whose tests pass. Logistic map, Forecast horizon: the "fitted growth line" is flat, because
+  the fit also uses points long after the orbits separated. SINDy, Test tab with an uploaded file: a simulation from t = 0 is scored
+  against held-out data that starts at t = 21.
+
+What changed: the browser check after a build measures each tab at 1280, at 1720 and at 860 px and reports empty sides, plots past the
+edge and controls that are cut off or covered. It saw 1280 px only, where these layouts look almost right. The design kit no longer
+stops at 1440 px. Curves drawn to be compared now need a test that they share x values and starting point.
+
+The developer then found another one: in SINDy's Test and Predict tabs, choosing another run changed nothing. The first run looked right,
+which is all the walk above had looked at. Fitting four systems and going from one to the next showed three faults:
+
+- Choosing a run did not redraw; the last run's curve stayed until the button was pressed, and nothing on the plot named its run.
+- A Lorenz run could never be simulated or forecast: two sliders and "2.0, 0.0" for three states. In Predict the old curve stayed.
+- The comparison from t = 0 against data from t = 21, listed above.
+
+Now a choice fills in a start that fits the run and redraws, an error clears the plot, the title names the run, and an upload starts at
+its first held-out measurement (RMSE 0.011 on a noisy Duffing file). The Builder and the Tester have a rule for each half of this.
+
+Before the platform went to a second person, their first hour was walked through with a fresh copy, no key, and links to three module
+repositories; then every module was deleted again.
+
+- The first start took 21 seconds (packages already in pip's cache). All three links opened and ran.
+- Opening one module right after another showed the earlier one for a moment under the new name. The frame is now empty until the
+  right module has started; going back to the same module still keeps its fitted runs.
+- Leaving a module while it was starting and opening another joined the first one's start. Each project now has its own.
+- Deleting the last module left "Needs you 0" in the left column. An empty library shows New module only.

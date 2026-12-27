@@ -89,9 +89,9 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
   command.txt            how to run it: python3 flask_app.py                        (platform)
 ```
 
-- Two ways in: **Create new module** (a name; the agents plan and build it) or **Upload existing
+- Ways in: **Create new module** (a name; the agents plan and build it) or **Upload existing
   module** (a folder or a .zip, copied into the platform). Either way the module lives under the data
-  root in a folder named after the project, and **Download .zip** (console header, library card) gives
+  root in a folder named after the project, and **Download .zip** (in the module library) gives
   it back as `<Name>/`. Agents never touch the developer's original files: to take changes home, unzip
   over the original and review them with `git diff`.
 - An uploaded module takes direct changes: with "Change this module" the Builder edits the files and the

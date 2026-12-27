@@ -251,6 +251,17 @@ class LedgerTests(unittest.TestCase):
         with locked(lock, timeout=5) as held:
             self.assertTrue(held)
 
+    def test_money_spent_outside_this_copy_is_shown_and_counts_against_the_budget(self):
+        ledger = SpendLedger(self.path, 10.0)
+        ledger.add("m", 1.5)
+        self.assertEqual((ledger.snapshot()["all_usd"], ledger.snapshot()["elsewhere"]), (1.5, []))
+        self.path.with_name("spend-elsewhere.json").write_text('[{"label": "Test rounds", "usd": 9}]', encoding="utf-8")
+        ledger.add("m", 0.25)
+        shown = ledger.snapshot()
+        self.assertEqual((shown["total_usd"], shown["all_usd"], shown["elsewhere"]), (1.75, 10.75, [{"label": "Test rounds", "usd": 9.0}]))
+        with self.assertRaisesRegex(ProviderError, r"\$10\.75 spent of \$10\.00"):
+            ledger.check()
+
     def test_a_damaged_record_does_not_reset_a_running_total(self):
         ledger = SpendLedger(self.path, 1.0)
         ledger.add("m", 0.4)

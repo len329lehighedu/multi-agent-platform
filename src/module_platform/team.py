@@ -26,7 +26,7 @@ from pathlib import Path
 from threading import RLock
 from urllib.parse import quote
 
-from . import combine_versions, gitinfo, history, module_repo, unshareable
+from . import combine_versions, folders, gitinfo, history, module_repo, unshareable
 from .domain import Refused
 from .layout import entry_stem, find_entry
 from .workspaces import module_files, resolve_module_path
@@ -215,6 +215,21 @@ class TeamService:
                           "remote_url": module_repo.public_url(gitinfo.read(path, "config", "remote.origin.url")) if repo else None,
                           "linked_project_id": linked.get(str(path.resolve()))})
         return {"root": str(self.modules_root), "items": items}
+
+    def browse(self, path: str = "") -> dict:
+        """One folder of this computer with the folders in it, for "Open a folder" (see `folders.py`)."""
+        found = folders.browse(path, self.modules_root)
+        linked = {str(Path(p.module_path).resolve()): p.id for p in self.orchestrator.projects.list() if p.module_path}
+        for item in [found, *found["items"]]:
+            item["linked_project_id"] = linked.get(str(Path(item["path"]).resolve()))
+            repo = item.get("module") and (Path(item["path"]) / ".git").exists()
+            item["remote_url"] = module_repo.public_url(gitinfo.read(Path(item["path"]), "config", "remote.origin.url")) if repo else None
+        try:
+            resolve_module_path(found["path"], self.forbidden)
+            found["blocked"] = None
+        except ValueError as problem:
+            found["blocked"] = str(problem)
+        return {**found, "places": folders.places(self.modules_root)}
 
     def clone(self, url: str, name: str = "", created_by: str = "local-user"):
         url = self._checked_url(url)

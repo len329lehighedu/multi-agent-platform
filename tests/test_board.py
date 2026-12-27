@@ -2,7 +2,8 @@
 
 import unittest
 
-from module_platform.board import short_goal
+from module_platform.board import run_names, short_goal
+from module_platform.domain import RunRecord
 from test_workflow import Helpers, Tweaked
 
 
@@ -30,6 +31,8 @@ class BoardTests(Helpers):
         self.wait_settled(client, run["id"])
         plan = self.summary(client, project["id"])
         self.assertEqual((plan["column"], plan["reason"]), ("needs_you", "Plan ready for your approval"))
+        # The run is stored as ready for review here, but the list must not call it built.
+        self.assertEqual((plan["runs"][0]["needs_you"], plan["runs"][0]["built"]), (True, False))
 
         client.post(f"/api/v1/runs/{run['id']}/approve")
         self.wait_settled(client, run["id"])
@@ -37,6 +40,7 @@ class BoardTests(Helpers):
         self.assertEqual(built["column"], "ready")
         self.assertEqual(built["strip"], ["done"] * 6)
         self.assertEqual(built["versions"], 1)
+        self.assertEqual((built["runs"][0]["needs_you"], built["runs"][0]["built"], built["runs"][0]["name"]), (False, True, "First module build"))
         self.assertTrue(built["has_module"])
         self.assertEqual(built["summary"], "Discover equations from pendulum data.")
 
@@ -45,6 +49,39 @@ class ShortGoalTests(unittest.TestCase):
     def test_drops_boilerplate_and_keeps_the_first_sentence(self):
         self.assertEqual(short_goal("Build a module where learners explore kNN. Train tab: sliders."), "Explore kNN.")
         self.assertTrue(short_goal("x" * 300).endswith("…"))
+
+
+class RunNameTests(unittest.TestCase):
+    """The names in the left column and in the module's feature list."""
+
+    def names(self, *runs, project="SINDy rebuild"):
+        records = []
+        for i, (kind, goal, title) in enumerate(runs):
+            day = f"2026-12-0{i + 1}"
+            run = RunRecord(id=str(i), goal=goal, created_by="t", created_at=day, updated_at=day, kind=kind)
+            if title:
+                run.append_event("artifact.accepted", {"name": "task_spec", "artifact": {"title": title}})
+            records.append(run)
+        named = run_names(records, project)
+        return [named[str(i)] for i in range(len(records))]
+
+    def test_a_feature_has_a_name_and_not_the_sentence_that_asked_for_it(self):
+        self.assertEqual(self.names(
+            ("module", "Build a module that teaches SINDy.", "Learning SINDy"),
+            ("feature", "I want to add splits.", "Train/validation split types for SINDy"),
+            ("feature", "I want to add it.", "Ensemble (bootstrap) SINDy feature for the SINDy module"),
+            ("feature", "Compare both.", "Small-angle vs nonlinear pendulum comparison tab"),
+            ("feature", "I want to add the bootstrap tab using ensembles. Then test it.", None),
+            ("change", "Make the title larger", None),
+        ), ["First module build", "Train/validation split types", "Ensemble (bootstrap) SINDy", "Small-angle vs nonlinear pendulum comparison tab",
+            "Bootstrap tab using ensembles", "Make the title larger"])
+
+    def test_a_name_that_says_something_else_after_for_is_kept(self):
+        self.assertEqual(self.names(("feature", "x", "Noise slider for the pendulum")), ["Noise slider for the pendulum"])
+
+    def test_the_same_feature_asked_for_again_is_told_apart(self):
+        self.assertEqual(self.names(("feature", "x", "Bootstrap tab"), ("feature", "x", "Noise slider"), ("feature", "x", "bootstrap tab")),
+                         ["Bootstrap tab, try 1", "Noise slider", "Bootstrap tab, try 2"])
 
 
 if __name__ == "__main__":
