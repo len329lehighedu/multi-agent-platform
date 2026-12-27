@@ -1,6 +1,7 @@
 """A fresh clone must work like the machine the platform was written on (2026-12-22: scipy, scikit-learn and
 playwright were installed here but in no requirements file, so a clone lost ODE fits and the browser check)."""
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -20,8 +21,17 @@ class SetupTests(unittest.TestCase):
         wanted, lock = names(ROOT / "requirements.in"), names(ROOT / "requirements.lock.txt")
         self.assertEqual(wanted - lock, set())
         self.assertLessEqual({"numpy", "scipy", "pandas", "scikit-learn", "playwright", "bokeh", "flask", "anthropic"}, wanted)
-        for line in (ROOT / "requirements.lock.txt").read_text().splitlines():
+        for line in (ROOT / "requirements.lock.txt").read_text(encoding="utf-8").splitlines():
             self.assertRegex(line, r"^\S+==\S+$")
+
+    def test_the_demo_module_installs_wherever_the_platform_does(self):
+        """Its old numpy pin had no wheel for Python 3.13, so the downloaded demo could not be installed."""
+        lock = {line.lower() for line in (ROOT / "requirements.lock.txt").read_text(encoding="utf-8").splitlines()}
+        demo = json.loads((ROOT / "config" / "replay" / "demo.json").read_text(encoding="utf-8"))
+        pins = [line for replies in demo.values() for reply in replies for item in (reply.get("artifact") or {}).get("files", [])
+                if isinstance(item, dict) and item.get("path") == "requirements.txt" and "content" in item for line in item["content"].splitlines()]
+        self.assertTrue(pins)
+        self.assertEqual([pin for pin in pins if pin not in lock], [])
 
     def test_the_example_env_holds_no_key(self):
         text = (ROOT / ".env.example").read_text(encoding="utf-8")
