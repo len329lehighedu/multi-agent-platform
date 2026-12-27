@@ -486,3 +486,58 @@ The A/B-testing build ended `needs_repair` only for the false layout alarm above
 - **Small numbers.** Two or three runs per module and model show the pattern, not a rate.
 
 Spent: $4.22 of $5.
+
+## Four people on one module, and a setup before the build (2026-12-27, budget $5)
+
+The aim changed: the platform is one GitHub repository that each person clones and runs with their own API key, and a module is a
+repository a team works in through pull requests. Four simulated developers (separate platform copies, data folders and clones, a local
+bare repository in place of GitHub) built one module about ridge and lasso regression together. Alice built it; Bob added
+cross-validation, Carol residual diagnostics in an existing tab, Dan a tab on correlated features, all three at the same time.
+
+### Results
+
+| | First test (code before this round) | Second test |
+| --- | --- | --- |
+| Alice, the module | built, $0.11 | built, $0.43 |
+| Bob, cross-validation | built, $0.15 | built, 52 of 52 tests, $0.21 (an earlier attempt: $0.59 and not finished) |
+| Carol, residual diagnostics | built, $0.18 | stopped at $0.45 with 4 failing tests; finished after the change of model below, 48 of 48, $0.74 in all (an earlier attempt: $0.53 and not finished) |
+| Dan, correlated features | built, $0.26 | built, $0.19 |
+| Merging the three | Dan conflicts in the entry file and in a test that counted tabs; none of the new page sections was in the menu | three clashing files, all combined by code without a model call; 97 of 97 tests, seven tabs, every section in the menu |
+
+"Make a module about PCA", with the guided setup, built in 6.7 minutes for $0.17 with 21 of 21 tests the first time.
+
+### Where the agents struggled, and what changed
+
+- **A referee can be too strict.** The test plan had asked ridge with a tiny penalty to equal least squares within 1e-6, which is
+  impossible; the referee refused the right correction three times because it was never shown the measured value, and Haiku then bent
+  the engine to pass. The referee now sees the measurement, the planned case and its own earlier refusals, and must work out what a
+  correct implementation gives. Size checks are wide (a factor of two) unless two things are equal by definition.
+- **An approved correction was thrown away with a refused one** in the same file. Each test is now put back on its own.
+- **Haiku went in circles** on Carol's four failures for five rounds. What the first self-fix round cannot repair now goes to the strong
+  model at low effort: it needed two repairs, 2.9 minutes and $0.29.
+- **A fix for the look changed the mathematics.** Every test passed, then the visual review asked for another reference line in the Q-Q
+  plot than the criterion states, and got it. The tests checked the engine's line, not the drawn one. The reviewer now reads the
+  criteria and may not ask for another formula; code compares how every plotted column is computed before and after the fix, and the
+  Tester rules when one changed ($0.005). Tests read values from the plot's data source.
+- **Example data on a perfect line** (added so that a table had enough points) made every residual plot flat. The summary of a change now
+  lists controls and example data that were there before and start differently.
+- **One tab under two names** (`corr` in the plan, `correlation_tab.py` in the files) became two tabs. Names are matched now.
+- **Ten tabs in one row** pushed the page past its right edge. Tab rows wrap, and the plan asks for three to six tabs.
+
+### Where the workflow was not natural, and what changed
+
+- **Everybody edited the same lines.** Tabs and page sections were listed in one file. They now register themselves: a new tab is a new file.
+- **Three people each adding a method to one class** is a conflict to Git. Code keeps both when both only added something whole; an agent is
+  asked only when the same thing was changed in two ways, and the result counts only when the module's checks pass.
+- **Dead ends.** A run whose platform was closed looked busy for ever; a spending limit ended a run. Both now say what happened and go on
+  from the attempt.
+- **Thin prompts.** The setup proposes features, asks up to three rounds of questions, and every feature chosen is tied to a criterion and
+  listed in the summary with whether it was built.
+- **Nobody could send a useful bug report.** Each run has a problem report without keys that can be downloaded and sent on.
+- **Starting it.** `./run.sh` finds Python, installs what is missing and starts the platform.
+
+### Still open
+
+- Real GitHub, `gh`, SSH, Windows and Linux have not been tried by a person; they are simulated in tests. The GitHub Actions workflow has never run.
+- A deep change inside an existing tab is still the hardest request for the Builder; a new tab is the easiest.
+- One module and one run per person show the kind of trouble, not a rate.
