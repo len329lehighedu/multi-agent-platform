@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-NOT_ENTRY = {"flask_app.py", "app_paths.py", "setup.py", "__init__.py", "conftest.py"}
+NOT_ENTRY = {"flask_app.py", "module_theme.py", "module_tabs.py", "app_paths.py", "setup.py", "__init__.py", "conftest.py"}
 LEGACY_ENTRY = "main.py"  # earlier platform modules: a Bokeh directory app
 
 
@@ -58,6 +58,7 @@ When BOKEH_URL is already set (the platform's preview, or a deployment), it only
 
 import atexit
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -83,9 +84,21 @@ def fragments() -> list[str]:
     return sorted(path.stem for path in (MODULE_DIR / "templates" / "fragment").glob("*.html"))
 
 
+def auto_sections() -> list[tuple[str, str]]:
+    """(name, label) of the sections that say where they belong in their first line:
+    {# section: order=30 label="Cross-validation" #}. A new section is a new file; index.html never changes."""
+    found = []
+    for name in fragments():
+        text = (MODULE_DIR / "templates" / "fragment" / f"{name}.html").read_text(encoding="utf-8")
+        match = re.match(r'\\s*{#\\s*section:\\s*order=(\\d+)\\s+label="([^"]*)"\\s*#}', text)
+        if match:
+            found.append((int(match.group(1)), name, match.group(2)))
+    return [(name, label) for _order, name, label in sorted(found)]
+
+
 @app.route("/")
 def index():
-    return render_template("index.html", script=server_document(BOKEH_URL), fragments=fragments())
+    return render_template("index.html", script=server_document(BOKEH_URL), fragments=fragments(), auto_sections=auto_sections())
 
 
 @app.route("/fragment/<name>")

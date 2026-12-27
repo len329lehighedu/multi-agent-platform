@@ -1,0 +1,119 @@
+"""Two people add a tab to one module at the same time and Git merges both; no page of theirs is lost.
+
+Live, 2026-12-27: four developers on one module. Everyone who added a tab edited the entry file's list and a test's tab
+count (a certain conflict), and seven page sections were written that never appeared in the menu."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from module_platform import artifacts, layout
+
+ENTRY = ("from bokeh.io import curdoc\nfrom module_tabs import build_tabs\nfrom module_theme import THEME\n\n\ndef build_app():\n    return build_tabs(None, {})\n\n\n"
+         "curdoc().theme = THEME\ncurdoc().add_root(build_app())\n")
+INDEX = '{% extends "base.html" %}\n{% block title %}T{% endblock %}\n{% block heading %}T{% endblock %}\n'
+
+
+def tab(name: str) -> str:
+    return (f"from bokeh.models import Div\nfrom module_theme import ok, status_div\n\n\ndef {name}_tab_layout(engine, storage):\n    status = status_div()\n"
+            f"    def refresh():\n        storage.setdefault('opened', []).append('{name}')\n        ok(status, 'opened')\n    return Div(text='{name}'), {{'refresh': refresh}}\n")
+
+
+def files(**named) -> dict:
+    return {"files": [{"path": path, "content": text} for path, text in named.pop("items").items()]}
+
+
+def ui(tabs=(), sections=()) -> dict:
+    return {"tabs": [{"id": i, "title": t} for i, t in tabs], "sections": [{"name": n, "label": l} for n, l in sections]}
+
+
+class PartsTests(unittest.TestCase):
+    def setUp(self):
+        self.module = Path(tempfile.mkdtemp()) / "Gas_Laws"
+        self.module.mkdir()
+        self.addCleanup(shutil.rmtree, self.module.parent, ignore_errors=True)
+
+    def write(self, module: Path, file_set: dict) -> None:
+        for item in file_set["files"]:
+            path = module / item["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(item["content"], encoding="utf-8")
+        layout.scaffold(module)
+
+    def first_version(self) -> None:
+        first = files(items={"Gas_Laws.py": ENTRY, "templates/index.html": INDEX, "tabs/__init__.py": '"""Tabs."""\n', "tabs/train_tab.py": tab("train"), "tabs/predict_tab.py": tab("predict"),
+                             "templates/fragment/storyline.html": "<p>story</p>\n", "templates/fragment/questions.html": "<p>q</p>\n",
+                             "tests/test_smoke.py": "self.assertEqual(len(tabs.tabs), 2)\nself.assertEqual(len(rows), 2)\n"})
+        artifacts.register_parts(first, ui([("train", "Train & Validate"), ("predict", "Predict")], [("storyline", "About"), ("questions", "Questions")]), self.module)
+        self.write(self.module, first)
+
+    def opened(self, module: Path) -> dict:
+        """What the running app and page show, asked in a fresh process."""
+        code = ("import json, re, os\nos.environ['BOKEH_URL'] = 'http://127.0.0.1:1/x'\nimport module_tabs, flask_app\nstorage = {}\ntabs = module_tabs.build_tabs(None, storage)\n"
+                "for i in list(range(1, len(tabs.tabs))) + [0]: tabs.active = i\n"
+                "page = flask_app.app.test_client().get('/').get_data(as_text=True)\n"
+                "print(json.dumps({'tabs': [t.title for t in tabs.tabs], 'opened': storage['opened'], 'menu': re.findall(r'data-page=\"(\\w+)\">([^<]+)<', page)}))")
+        done = subprocess.run([sys.executable, "-c", code], cwd=module, env={**os.environ, "PYTHONPATH": str(module)}, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr[-1500:])
+        import json
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    def feature(self, module: Path, name: str, title: str) -> dict:
+        made = files(items={f"tabs/{name}_tab.py": tab(name), f"templates/fragment/{name}.html": f"<p>{name}</p>\n"})
+        artifacts.register_parts(made, ui([(name, title)], [(name, title)]), module)
+        return made
+
+    def test_the_app_finds_its_tabs_and_sections_in_order(self):
+        self.first_version()
+        seen = self.opened(self.module)
+        self.assertEqual(seen["tabs"], ["Train & Validate", "Predict"])
+        self.assertEqual(seen["opened"], ["predict", "train"])  # opening a tab refreshes that tab, not its neighbour
+        self.assertEqual(seen["menu"], [["storyline", "About"], ["questions", "Questions"]])
+        smoke = (self.module / "tests/test_smoke.py").read_text()
+        self.assertIn("assertGreaterEqual(len(tabs.tabs), 2)", smoke)
+        self.assertIn("assertEqual(len(rows), 2)", smoke)
+
+    @unittest.skipUnless(shutil.which("git"), "git")
+    def test_two_people_add_a_tab_at_once_and_git_merges_both(self):
+        self.first_version()
+        git = lambda *args: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args], cwd=self.module, capture_output=True, text=True)
+        git("init", "-q", "-b", "main"), git("add", "-A"), git("commit", "-qm", "first")
+        for name, title in (("cv", "Cross-validation"), ("correlation", "Correlated \u201cfeatures\u201d")):
+            git("switch", "-q", "main"), git("switch", "-qc", name)
+            self.write(self.module, self.feature(self.module, name, title))
+            git("add", "-A"), git("commit", "-qm", name)
+        git("switch", "-q", "main")
+        for name in ("cv", "correlation"):
+            merged = git("merge", "-q", "--no-edit", name)
+            self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+        seen = self.opened(self.module)
+        self.assertEqual(seen["tabs"], ["Train & Validate", "Predict", "Correlated \u201cfeatures\u201d", "Cross-validation"])
+        self.assertEqual([name for name, _ in seen["menu"]], ["storyline", "correlation", "cv", "questions"])
+
+    def test_a_module_that_lists_its_sections_gets_the_new_one_in_the_list(self):
+        (self.module / "templates").mkdir()
+        (self.module / "templates/index.html").write_text(INDEX.replace("\n", '\n{% set sections = [("storyline", "About"), ("questions", "Questions")] %}\n', 1))
+        (self.module / "Gas_Laws.py").write_text("curdoc().add_root(Tabs(tabs=[a, b]))\n")
+        made = self.feature(self.module, "cv", "Cross-validation")
+        index = next(f["content"] for f in made["files"] if f["path"] == "templates/index.html")
+        self.assertIn('[("storyline", "About"), ("cv", "Cross-validation"), ("questions", "Questions")]', index)
+        self.assertNotIn("TAB = ", made["files"][0]["content"])  # its entry lists the tabs itself
+        again = artifacts.register_parts(made, ui([], [("cv", "Cross-validation")]), self.module)
+        self.assertEqual(again, [])
+
+    def test_a_rewritten_part_keeps_its_place(self):
+        self.first_version()
+        again = files(items={"templates/fragment/storyline.html": "<p>better</p>\n", "tabs/train_tab.py": tab("train") + '\nTAB = {"title": "Train", "order": 5}\n'})
+        artifacts.register_parts(again, ui([("train", "Train & Validate")], [("storyline", "About")]), self.module)
+        self.write(self.module, again)
+        seen = self.opened(self.module)
+        self.assertEqual(seen["menu"][0], ["storyline", "About"])
+        self.assertEqual(seen["tabs"], ["Train", "Predict"])
+
+
+if __name__ == "__main__":
+    unittest.main()

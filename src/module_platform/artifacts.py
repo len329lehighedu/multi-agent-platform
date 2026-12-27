@@ -269,7 +269,7 @@ def render_plan(task_spec: dict, plan: dict) -> str:
 
 ALLOWED_SUFFIXES = {".py", ".html", ".css", ".js", ".txt", ".md", ".json", ".sh", ".cfg", ".toml"}
 # Boilerplate the platform writes when a module lacks it (see layout.py); never part of a design.
-PLATFORM_FILES = {"flask_app.py", "command.txt", "templates/base.html", "static/css/module.css", "module_theme.py"}
+PLATFORM_FILES = {"flask_app.py", "command.txt", "templates/base.html", "static/css/module.css", "module_theme.py", "module_tabs.py"}
 MAX_FILE_CHARS = 200_000
 MAX_SET_CHARS = 600_000
 
@@ -385,11 +385,85 @@ def check_kit_usage(file_set: dict) -> list[str]:
     for item in file_set["files"]:
         path, text = item["path"], item["content"]
         if path == "templates/index.html" and not re.search(r"{%\s*extends\s+[\"']base\.html[\"']\s*%}", text):
-            errors.append('templates/index.html must start with {% extends "base.html" %} and set `sections`, `title` and `heading` '
+            errors.append('templates/index.html must start with {% extends "base.html" %} and set the `title` and `heading` blocks '
                           "(the design kit draws the page and embeds the app)")
         if path.startswith("templates/fragment/") and re.search(r"<style|<script", text, re.I):
             errors.append(f"{path}: no <style> or <script> in a section; use the design kit's sv-* classes")
     return errors
+
+
+TAB_LINE = re.compile(r"^TAB\s*=\s*\{", re.M)
+SECTION_LINE = re.compile(r'\s*\{#\s*section:\s*order=(\d+)')
+SECTION_LIST = re.compile(r"(\{%-?\s*set\s+sections\s*=\s*\[)(.*?)(\]\s*-?%\})", re.S)
+TAB_COUNT = re.compile(r"assertEqual\((\s*len\([\w.]*\btabs\)\s*,\s*\d+\s*[,)])")
+
+
+def register_parts(file_set: dict, ui: dict | None, module: Path) -> list[str]:
+    """Make every tab and page section of the ui_spec appear in the module without editing a shared file.
+
+    Three people added a feature to one module at the same time (live, 2026-12-27): the two who added a tab edited the
+    same lines of the entry file and the same tab count in a test, which Git cannot merge, and none of the pages the three
+    wrote was ever in the menu. So a tab carries its own title and order (`TAB = {...}`, see module_tabs.py), a section
+    its own label and order (first line of the fragment), and a test asks for at least so many tabs. A module whose
+    index.html lists its sections gets the new ones added to that list. Returns what was changed."""
+    files, changed, module = {f["path"]: f for f in file_set.get("files", [])}, [], Path(module)
+
+    def current(path: str) -> str:
+        if path in files:
+            return files[path].get("content") or ""
+        return (module / path).read_text(encoding="utf-8", errors="replace") if (module / path).is_file() else ""
+
+    entries = [p for p in files if "/" not in p and p.endswith(".py")] + [p.name for p in module.glob("*.py")]
+    self_registering = any("build_tabs(" in current(p) for p in entries if p not in PLATFORM_FILES)
+    if self_registering:
+        folder = module / "tabs"
+        orders = [int(m.group(1)) for p in (folder.glob("*_tab.py") if folder.is_dir() else []) if f"tabs/{p.name}" not in files
+                  for m in [re.search(r'"order"\s*:\s*(\d+)', p.read_text(encoding="utf-8", errors="replace"))] if m]
+        order = max(orders, default=0) // 10 * 10
+        for tab in (ui or {}).get("tabs", []):
+            path = f"tabs/{tab['id']}_tab.py"
+            order += 10
+            if path in files and not TAB_LINE.search(current(path)):
+                line = f'TAB = {{"title": {json.dumps(tab["title"], ensure_ascii=False)}, "order": {order}}}'
+                files[path]["content"] = current(path).rstrip("\n") + f"\n\n\n{line}\n"
+                changed.append(f"{path}: registered as tab '{tab['title']}'")
+    index = "templates/index.html"
+    listed = SECTION_LIST.search(current(index))
+    folder = module / "templates" / "fragment"
+    orders = {p.name: int(m.group(1)) for p in (folder.glob("*.html") if folder.is_dir() else [])
+              for m in [SECTION_LINE.match(p.read_text(encoding="utf-8", errors="replace"))] if m}
+    order = max((n for name, n in orders.items() if name != "questions.html"), default=0) // 10 * 10
+    for section in (ui or {}).get("sections", []):
+        name, path = section["name"], f"templates/fragment/{section['name']}.html"
+        if path not in files:
+            continue
+        label = str(section.get("label") or name).replace('"', "'")
+        if listed:
+            text = current(index)
+            found = SECTION_LIST.search(text)
+            if not re.search(rf"[\"']{re.escape(name)}[\"']", found.group(2)):
+                items = re.findall(r"\([^()]*\)", found.group(2))
+                last = [i for i in items if re.match(r"\(\s*[\"']questions[\"']", i)]
+                items = [i for i in items if i not in last] + [f'("{name}", "{label}")'] + last
+                text = text[:found.start()] + found.group(1) + ", ".join(items) + found.group(3) + text[found.end():]
+                if index not in files:
+                    files[index] = {"path": index, "content": text}
+                    file_set["files"].append(files[index])
+                files[index]["content"] = text
+                changed.append(f"{index}: section '{label}' added to the menu")
+        elif self_registering and not SECTION_LINE.match(current(path)):
+            if f"{name}.html" in orders:  # rewritten: it keeps its place
+                place = orders[f"{name}.html"]
+            else:
+                order += 10
+                place = 900 if name == "questions" else order
+            files[path]["content"] = f'{{# section: order={place} label="{label}" #}}\n' + current(path)
+            changed.append(f"{path}: registered as section '{label}'")
+    for path, item in files.items():
+        if path.startswith("tests/") and path.endswith(".py") and TAB_COUNT.search(item.get("content") or ""):
+            item["content"] = TAB_COUNT.sub(r"assertGreaterEqual(\1", item["content"])
+            changed.append(f"{path}: counts at least so many tabs, since a teammate may add one")
+    return changed
 
 
 SMALL_PLOT = 450  # px: a plot this narrow (a square lattice, an image) keeps the size the Builder chose

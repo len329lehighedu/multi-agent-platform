@@ -120,7 +120,7 @@ NATIVE_TEXT = re.compile(r"(file input|file picker|file upload|choose file|uploa
 READ_ALL_LIMIT = 100_000
 READ_PICK_LIMIT = 90_000
 # Written by the platform and identical in every module: never worth the Builder's reading.
-UNREAD = checks.PLATFORM_FILES - {"module_theme.py"}
+UNREAD = checks.PLATFORM_FILES - {"module_theme.py", "module_tabs.py"}
 PICK_FORMAT = """
 File choice: the module is too large to read whole. From the file map, choose only the files you must read to do the task
 (the files you will change and the ones they depend on). Reply with one JSON object and nothing else:
@@ -976,6 +976,10 @@ class ModuleBuilder:
             widened = checks.stretch_layout(reply["artifact"])
             if widened:
                 self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: plots fill the page width" for path in widened]})
+        if run.kind in ("module", "feature") and kind != "revision":
+            registered = checks.register_parts(reply["artifact"], known.get("ui_spec"), self.module_dir(run))
+            if registered:
+                self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": registered[:12]})
         run = self.store.get(run_id)
         run.append_message(Message.create("agent", reply["message"], agent_id="builder"))
         run.append_event("agent.completed", {"agent_id": "builder", "step": label, "latency_ms": int((time.monotonic() - started) * 1000),

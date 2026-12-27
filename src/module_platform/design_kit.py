@@ -1,12 +1,13 @@
 """The STEM VISUALIZATION design kit, distilled from the SINDy module.
 
-Three boilerplate files give every generated module the same page and plot style without the
+Four boilerplate files give every generated module the same page and plot style without the
 agents spending tokens on it (and without the mistakes seen in real builds, such as the Bokeh
 app embedded in <head> or equations left as raw $...$):
 
 - templates/base.html    page shell: header, section navigation, section area, app area, MathJax
 - static/css/module.css  page styles and the components section HTML uses (sv-* classes)
 - module_theme.py        Bokeh theme and layout constants (sizes, colours) used by the tabs
+- module_tabs.py         finds the tabs (`tabs/*_tab.py`) and puts them in the app, so a new tab is a new file
 
 The platform writes a kit file only when the module refers to it (index.html extends base.html,
 a tab imports module_theme) and never replaces an existing one, so an uploaded module with its
@@ -32,7 +33,7 @@ BASE_HTML = r"""<!DOCTYPE html>
   <!-- Written by Module Foundry (design kit). The module's index.html extends this file. -->
   <header class="sv-header"><h1>{% block heading %}Module{% endblock %}</h1></header>
   <nav class="sv-navbar" aria-label="Module sections">
-    {% for name, label in sections %}
+    {% for name, label in (sections if sections is defined else auto_sections) %}
     <a href="#" class="sv-nav-link" data-page="{{ name }}">{{ label }}</a>
     {% endfor %}
   </nav>
@@ -213,15 +214,73 @@ def status_div(text: str = "") -> Div:
     return Div(text=text, styles={"font-size": "13px", "color": "#4f5f6f", "padding": "4px 0"})
 
 
-def ok(message: str) -> str:
-    return f"<span style='color:#247008'>{message}</span>"
+def _status(color: str, mark: str, target, message) -> str:
+    text = f"<span style='color:{color}'>{mark}{target if message is None else message}</span>"
+    if message is not None:  # ok(status, "Fitted") also sets the status line it is given
+        target.text = text
+    return text
 
 
-def error(message: str) -> str:
-    return f"<span style='color:#c0392b'>&#9888; {message}</span>"
+def ok(target, message: str | None = None) -> str:
+    """Green status text: `status.text = ok("Fitted")`, or `ok(status, "Fitted")`."""
+    return _status("#247008", "", target, message)
+
+
+def error(target, message: str | None = None) -> str:
+    """Red status text with a warning sign: `status.text = error("n must be positive")`, or `error(status, "...")`."""
+    return _status("#c0392b", "&#9888; ", target, message)
 '''
 
-KIT_FILES = {"templates/base.html": BASE_HTML, "static/css/module.css": MODULE_CSS, "module_theme.py": MODULE_THEME}
+MODULE_TABS = '''"""Puts every tab of tabs/ into the app (Module Foundry design kit).
+
+A tab is one file, `tabs/<id>_tab.py`, with
+
+    TAB = {"title": "Cross-validation", "order": 50}
+
+    def <id>_tab_layout(engine, storage):
+        ...
+        return layout, {"fit": fit, "refresh": refresh}
+
+Adding a tab is adding a file: the entry never changes, so two people can add tabs at the same time.
+"""
+
+import importlib
+from pathlib import Path
+
+from bokeh.models import TabPanel, Tabs
+
+FOLDER = Path(__file__).resolve().parent / "tabs"
+
+
+def find_tabs() -> list[tuple[str, str]]:
+    """(id, title) of every tab in reading order: by `order`, then by name."""
+    found = []
+    for path in sorted(FOLDER.glob("*_tab.py")):
+        name = path.stem.removesuffix("_tab")
+        info = getattr(importlib.import_module(f"tabs.{path.stem}"), "TAB", {})
+        found.append((info.get("order", 1000), name, info.get("title") or name.replace("_", " ").capitalize()))
+    return [(name, title) for _order, name, title in sorted(found)]
+
+
+def build_tabs(engine, storage) -> Tabs:
+    """The app: one panel per tab file. Opening a tab calls its `refresh` action, when it has one."""
+    panels, refreshers = [], []
+    for name, title in find_tabs():
+        built = getattr(importlib.import_module(f"tabs.{name}_tab"), f"{name}_tab_layout")(engine, storage)
+        layout, actions = built if isinstance(built, tuple) else (built, {})
+        panels.append(TabPanel(child=layout, title=title))
+        refreshers.append((actions or {}).get("refresh"))
+    tabs = Tabs(tabs=panels, sizing_mode="stretch_width")
+
+    def opened(attr, old, new):
+        if refreshers[new]:
+            refreshers[new]()
+
+    tabs.on_change("active", opened)
+    return tabs
+'''
+
+KIT_FILES = {"templates/base.html": BASE_HTML, "static/css/module.css": MODULE_CSS, "module_theme.py": MODULE_THEME, "module_tabs.py": MODULE_TABS}
 
 
 def wanted(module: Path) -> list[str]:
@@ -231,15 +290,14 @@ def wanted(module: Path) -> list[str]:
     uses_base = index.is_file() and "base.html" in index.read_text(encoding="utf-8", errors="replace")
     base = module / "templates" / "base.html"
     ours = uses_base and (not base.exists() or "Module Foundry (design kit)" in base.read_text(encoding="utf-8", errors="replace"))
-    uses_theme = any("module_theme" in path.read_text(encoding="utf-8", errors="replace")
-                     for path in module.rglob("*.py") if path.name != "module_theme.py" and "__pycache__" not in path.parts)
+    uses = lambda kit: any(kit in path.read_text(encoding="utf-8", errors="replace")
+                           for path in module.rglob("*.py") if path.name != f"{kit}.py" and "__pycache__" not in path.parts)
     paths = []
     if uses_base:
         paths.append("templates/base.html")
     if ours:
         paths.append("static/css/module.css")
-    if uses_theme:
-        paths.append("module_theme.py")
+    paths += [f"{kit}.py" for kit in ("module_theme", "module_tabs") if uses(kit)]
     return [p for p in paths if not (module / p).exists()]
 
 
