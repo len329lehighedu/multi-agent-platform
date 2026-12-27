@@ -14,12 +14,12 @@ from flask import Flask, Response, jsonify, render_template, request, stream_wit
 from .agents import AgentCatalog
 from .orchestrator import Orchestrator
 from .store import JsonProjectStore, JsonRunStore, ProjectNotFound, RunNotFound
-from .workspaces import Baseline, WorkspaceManager, module_files as list_module_files, resolve_module_path
+from .workspaces import Baseline, WorkspaceManager, fingerprint, module_files as list_module_files, resolve_module_path
 from . import transfer
 from . import gitinfo
 from . import recovery
 from .layout import COMMANDS, COMMANDS_BOKEH_ONLY, COMMANDS_OWN_PAGE, SELF_START_MARK, entry_stem, find_entry, has_page, python_for
-from .domain import RunStatus
+from .domain import Refused, RunStatus
 from .providers import AnthropicProvider, OpenAIProvider, ReplayProvider
 from .workflow import PlanningWorkflow
 from .skills import SkillLibrary
@@ -109,6 +109,14 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     def invalid(exception):
         return error("invalid_request", str(exception), 400)
 
+    @app.errorhandler(Refused)
+    def refused(exception):
+        return jsonify(error={"code": exception.code, "message": str(exception), **exception.data}), 409
+
+    def file_text(target: Path):
+        """A module file as text, with its hash: the editor sends it back so a save never overwrites a newer version."""
+        return Response(target.read_text(encoding="utf-8", errors="replace"), mimetype="text/plain", headers={"X-File-Hash": fingerprint(target)})
+
     @app.get("/api/v1/health")
     def health():
         return jsonify(status="ok", service="module-foundry")
@@ -149,7 +157,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         state = board.project_state(runs, files, project_spend(project.id))
         external = orchestrator.is_external(project)
         return {**project.to_dict(), **state, "runs": [run_summary(r) for r in runs], "run_count": len(runs), "files": files,
-                "module_dir": str(module), "external": external, "entry": find_entry(module), "has_page": has_page(module),
+                "module_dir": str(module), "external": external, "folder_missing": external and not module.is_dir(), "entry": find_entry(module), "has_page": has_page(module),
                 "python": python_for(module) if files else None, "download_name": entry_stem(project.name)}
 
     @app.get("/api/v1/runs/<run_id>/report")
@@ -204,7 +212,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.get("/api/v1/projects/<project_id>/download")
     def download_project(project_id: str):
         project = orchestrator.projects.get(project_id)
-        module = orchestrator.module_dir(project_id)
+        module = orchestrator.usable_module(project_id)
         if not list_module_files(module):
             raise ValueError("this project has no module files yet")
         name = entry_stem(project.name)
@@ -256,16 +264,29 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         target = orchestrator.module_dir(project_id) / file_path
         if not target.is_file():
             return error("file_not_found", "file was not found", 404)
-        return Response(target.read_text(encoding="utf-8", errors="replace"), mimetype="text/plain")
+        return file_text(target)
+
+    @app.put("/api/v1/projects/<project_id>/files/<path:file_path>")
+    def save_project_file(project_id: str, file_path: str):
+        """A manual edit of a module that has no run yet (just linked or uploaded)."""
+        payload = json_object()
+        return jsonify(builder.save_project_file(project_id, file_path, payload.get("content"), str(payload.get("by", "local-user")), base_hash(payload)))
+
+    @app.post("/api/v1/projects/<project_id>/revert-edit")
+    def revert_project_edit(project_id: str):
+        return jsonify(builder.revert_project_edit(project_id, str(json_object().get("edit", ""))))
+
+    def base_hash(payload: Mapping) -> str | None:
+        return str(payload["base_hash"]) if payload.get("base_hash") is not None else None
 
     @app.get("/api/v1/projects/<project_id>/diff")
     def module_diff(project_id: str):
-        orchestrator.projects.get(project_id)
+        project, module = orchestrator.projects.get(project_id), orchestrator.module_dir(project_id)
         path = str(request.args.get("path", ""))
-        if not checks.safe_relative_path(path):
+        # A linked module's hidden files (.gitignore) are among its changes, so their diff can be read too.
+        if not checks.safe_relative_path(path) and not (orchestrator.is_external(project) and path in
+                                                        {c["path"] for c in gitinfo.status(module)["changes"]}):
             raise ValueError("invalid file path")
-        project = orchestrator.projects.get(project_id)
-        module = orchestrator.module_dir(project_id)
         if orchestrator.is_external(project):
             return Response(gitinfo.diff(module, path), mimetype="text/plain")
         return Response(Baseline(orchestrator.workspaces.project_dir(project_id) / "baseline").diff(module, path), mimetype="text/plain")
@@ -277,11 +298,13 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.get("/api/v1/projects/<project_id>/preview")
     def preview_status(project_id: str):
         orchestrator.projects.get(project_id)
+        if not builder.writing(project_id):
+            previews.refresh(project_id, orchestrator.module_dir(project_id), orchestrator.workspaces.project_dir(project_id))
         return jsonify(previews.status(project_id, orchestrator.module_dir(project_id), orchestrator.workspaces.project_dir(project_id)))
 
     @app.post("/api/v1/projects/<project_id>/preview")
     def preview_start(project_id: str):
-        orchestrator.projects.get(project_id)
+        orchestrator.usable_module(project_id)
         return jsonify(previews.start(project_id, orchestrator.module_dir(project_id), orchestrator.workspaces.project_dir(project_id)))
 
     @app.delete("/api/v1/projects/<project_id>/preview")
@@ -303,7 +326,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     def get_run(run_id: str):
         run = orchestrator.store.get(run_id)
         can_retry = workflow.can_retry(run) or builder.can_retry(run) or builder.can_continue(run)
-        return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry)})
+        return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry),
+                        "module_changed": builder.changed_since_plan(run)})
 
     @app.post("/api/v1/runs/<run_id>/messages")
     def add_message(run_id: str):
@@ -316,6 +340,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         payload = json_object()
         content = str(payload.get("content", ""))
         current = orchestrator.store.get(run_id)
+        if current.project_id:
+            orchestrator.usable_module(current.project_id)
         if builder.pending_criterion(current):
             raise ValueError("answer the criterion question first: accept, keep or stop")
         run = builder.revise(run_id, content) if builder.has_build(current) else workflow.submit(run_id, content)
@@ -323,7 +349,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
 
     @app.post("/api/v1/runs/<run_id>/approve")
     def approve(run_id: str):
-        return jsonify(builder.approve(run_id).to_dict()), 202
+        run = builder.approve(run_id)
+        return jsonify({**run.to_dict(), "module_changed": builder.changed_since_plan(run)}), 202
 
     @app.post("/api/v1/runs/<run_id>/criterion")
     def answer_criterion(run_id: str):
@@ -333,6 +360,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.post("/api/v1/runs/<run_id>/retry")
     def retry(run_id: str):
         run = orchestrator.store.get(run_id)
+        if run.project_id:
+            orchestrator.usable_module(run.project_id)
         payload = request.get_json(silent=True) or {}
         note = str(payload.get("note", ""))[:1000] if isinstance(payload, dict) else ""
         if workflow.can_retry(run):  # a planning step failed: run it again, keeping the accepted artifacts
@@ -353,12 +382,12 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         target = builder.module_dir(run) / file_path
         if not target.is_file():
             return error("file_not_found", "file was not found", 404)
-        return Response(target.read_text(encoding="utf-8", errors="replace"), mimetype="text/plain")
+        return file_text(target)
 
     @app.put("/api/v1/runs/<run_id>/files/<path:file_path>")
     def save_module_file(run_id: str, file_path: str):
         payload = json_object()
-        return jsonify(builder.save_file(run_id, file_path, payload.get("content"), str(payload.get("by", "local-user"))))
+        return jsonify(builder.save_file(run_id, file_path, payload.get("content"), str(payload.get("by", "local-user")), base_hash(payload)))
 
     @app.post("/api/v1/runs/<run_id>/revert-edit")
     def revert_module_edit(run_id: str):

@@ -259,6 +259,10 @@ class Snapshot:
         data = self._read()
         for path in paths:
             if path in data["files"]:
+                # Written before, and no longer as it was written: someone else's work is in it now (a git pull, an
+                # editor), and the kept original is older than that work, so an undo must leave the file alone.
+                if not self._ours(Path(module), path, data):
+                    data["foreign"] = sorted({*data.get("foreign", []), path})
                 continue
             source = Path(module) / path
             if source.is_file():
@@ -269,6 +273,31 @@ class Snapshot:
             else:
                 data["files"][path] = "absent"
         self._manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    def wrote(self, module: Path, paths) -> None:
+        """Note what the platform itself just left in these files, so an undo can tell its own work from anyone else's."""
+        import json
+        if not self.active:
+            return
+        data = self._read()
+        for path in paths:
+            if path in data["files"]:
+                data.setdefault("wrote", {})[path] = fingerprint(Path(module) / path)
+        self._manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    def _ours(self, module: Path, path: str, data: dict) -> bool:
+        """The file is as the platform last wrote it, or as it was before the change."""
+        if path not in data.get("wrote", {}):
+            return True  # recorded and not written (or a snapshot from before this was noted)
+        original = fingerprint(self.folder / "files" / path) if data["files"][path] == "present" else None
+        return fingerprint(module / path) in (data["wrote"][path], original)
+
+    def foreign(self, module: Path) -> list[str]:
+        """Recorded files that someone other than the platform changed since: an undo leaves them as they are."""
+        if not self.active:
+            return []
+        data = self._read()
+        return sorted(p for p in data["files"] if p in data.get("foreign", []) or not self._ours(Path(module), p, data))
 
     def keep_attempt(self, module: Path, dest: Path) -> list[str]:
         """Copy what the change wrote (the current content of every recorded file) to `dest`, before an undo.
@@ -287,10 +316,12 @@ class Snapshot:
         return sorted(kept)
 
     def restore(self, module: Path) -> list[str]:
-        """Put every recorded file back as it was, then forget the snapshot. Returns the paths restored."""
+        """Put every recorded file back as it was, then forget the snapshot. Returns the paths restored; files
+        changed by someone else in the meantime (`foreign`) are not touched."""
         if not self.active:
             return []
-        files = self._read()["files"]
+        kept = set(self.foreign(module))
+        files = {path: state for path, state in self._read()["files"].items() if path not in kept}
         for path, state in files.items():
             target = Path(module) / path
             if state == "present":
@@ -354,6 +385,11 @@ class Baseline:
         old = old_file.read_text(encoding="utf-8", errors="replace").splitlines() if old_file.is_file() else []
         new = new_file.read_text(encoding="utf-8", errors="replace").splitlines() if new_file.is_file() else []
         return "\n".join(difflib.unified_diff(old, new, f"a/{path}", f"b/{path}", lineterm=""))[:60_000]
+
+
+def fingerprint(path: Path) -> str | None:
+    """What identifies a file's content, or None when there is no such file."""
+    return _digest(path) if Path(path).is_file() else None
 
 
 def _digest(path: Path) -> str:

@@ -3,7 +3,8 @@
 from pathlib import Path
 
 from .agents import AgentCatalog
-from .domain import Message, RunRecord, RunStage, RunStatus
+from . import gitinfo
+from .domain import Message, Refused, RunRecord, RunStage, RunStatus
 from .store import JsonRunStore
 from .store import JsonProjectStore
 from .layout import find_entry
@@ -36,13 +37,32 @@ class Orchestrator:
         return bool(project.module_path) and self.workspaces.root.resolve() not in Path(project.module_path).resolve().parents
 
     def module_dir(self, project_id: str) -> Path:
-        """The project's module folder: its own folder when it has one, else the earlier location in the data root."""
+        """The project's module folder: its own folder when it has one, else the earlier location in the data root.
+
+        A linked folder that is gone (moved, renamed, a disk not mounted) is never made again: an empty folder in its
+        place would turn the next run into the build of a new module."""
         project = self.projects.get(project_id)
         if project.module_path:
             path = Path(project.module_path)
-            path.mkdir(parents=True, exist_ok=True)
+            if not self.is_external(project):
+                path.mkdir(parents=True, exist_ok=True)
             return path
         return self.workspaces.project_module(project_id)
+
+    def usable_module(self, project_id: str) -> Path:
+        """The module folder, refused when agents or a download would work on something that is not a module: a linked
+        folder that is missing, or one in the middle of a merge with unresolved files."""
+        path = self.module_dir(project_id)
+        if not self.is_external(self.projects.get(project_id)):
+            return path
+        if not path.is_dir():
+            raise Refused(f"The module folder is missing: {path}. Put it back where it was, or link the project to its new place.", "folder_missing")
+        unresolved = gitinfo.conflicts(path)
+        if unresolved:
+            raise Refused(f"{', '.join(unresolved[:4])}{'…' if len(unresolved) > 4 else ''} {'has' if len(unresolved) == 1 else 'have'} "
+                          "unresolved merge conflicts. Open the folder in GitHub Desktop or your editor, choose what to keep, and commit; "
+                          "then come back.", "unresolved_conflicts", files=unresolved)
+        return path
 
     def create_run(self, goal: str, created_by: str = "local-user", provider: str | None = None, project_id: str | None = None,
                    mode: str | None = None) -> RunRecord:
@@ -55,7 +75,7 @@ class Orchestrator:
         if project_id:
             if self.projects is None:
                 raise ValueError("projects are not enabled")
-            module = self.module_dir(project_id)
+            module = self.usable_module(project_id)
             run.project_id, run.module_path = project_id, str(module)
             # A folder with a Bokeh entry is a module to extend; files without one (a dataset) are the input of a new module.
             run.kind = "feature" if module_files(module) and find_entry(module) else "module"

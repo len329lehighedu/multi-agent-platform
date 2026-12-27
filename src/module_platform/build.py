@@ -28,13 +28,15 @@ from . import gitinfo
 from . import healing
 from . import layout
 from . import reports
+from . import shared_files
 from . import visual
-from .domain import Message, RunRecord, RunStage, RunStatus
+from .domain import Message, Refused, RunRecord, RunStage, RunStatus
 from .environment import module_environment_note
 from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
-from .workspaces import (Baseline, Snapshot, file_index, importers, module_files, provided_files, provided_files_note,
+from .shared_files import ModuleChanged
+from .workspaces import (Baseline, Snapshot, file_index, fingerprint, importers, module_files, provided_files, provided_files_note,
                          related_files)
-from .workflow import MANAGER, ArtifactRejected, PlanningWorkflow, _add_usage, condense, parse_agent_reply
+from .workflow import MANAGER, PLANNED_FROM, ArtifactRejected, PlanningWorkflow, _add_usage, condense, parse_agent_reply
 
 MAX_REPAIRS = 2
 CHECK_TIMEOUT = 180
@@ -135,6 +137,7 @@ class ModuleBuilder:
         self._writing: set[str] = set()
         # (run, out_dir, tab_titles) -> visual.capture result; set by the API when a browser is available.
         self.screenshots = None
+        self._shown: dict[str, dict] = {}  # run -> the files as the Builder saw them, until its answer is written
 
     # -- public entry points ----------------------------------------------
 
@@ -155,8 +158,14 @@ class ModuleBuilder:
                 raise ValueError("this project already has a module: start a new feature instead")
             self._claim_project(run)
             claimed = True
+            moved = self.changed_since_plan(run)
             run.append_event("plan.approved", {"by": run.created_by})
             self._note_uncommitted(run)
+            if moved:
+                run.append_event("module.changed_since_plan", moved)
+                run.append_message(Message.create("agent", f"Note: the module changed after this plan was made ({', '.join(moved['files'][:6])}"
+                                                  f"{'…' if len(moved['files']) > 6 else ''}). The Builder reads the new version, but the plan does not "
+                                                  "know about it; start a new feature run if the change affects this one. The build continues.", agent_id=MANAGER))
             run.status = RunStatus.ACTIVE
             self.store.save(run)
             Thread(target=self._guarded, args=(run_id, self._build, None), daemon=True).start()
@@ -169,8 +178,31 @@ class ModuleBuilder:
 
     # -- manual edits ------------------------------------------------------
 
-    def save_file(self, run_id: str, path: str, content: str, author: str = "developer") -> dict:
-        """A developer's edit: same path/suffix/size rules as the Builder, snapshotted, then checked like a build."""
+    def save_file(self, run_id: str, path: str, content: str, author: str = "developer", base_hash: str | None = None) -> dict:
+        """A developer's edit: same path/suffix/size rules as the Builder, snapshotted, then checked like a build.
+
+        `base_hash` is the hash of the file the editor opened (empty: a new file). When the file on disk is another one by
+        now, a teammate's change was pulled in meanwhile and saving would undo it, so the edit is refused."""
+        return self._save_file(self.store.get(run_id), path, content, author, base_hash)
+
+    def save_project_file(self, project_id: str, path: str, content: str, author: str = "developer", base_hash: str | None = None) -> dict:
+        """The same for a project that has no run yet (a module just linked)."""
+        return self._save_file(self._no_run(project_id), path, content, author, base_hash)
+
+    def _no_run(self, project_id: str) -> RunRecord:
+        """Stands in for a run where the developer, not an agent, works on the module; it is never stored."""
+        orchestrator = self.w.orchestrator
+        run = RunRecord.create("the developer's own work")
+        run.project_id, run.module_path = project_id, str(orchestrator.module_dir(project_id))
+        run.workspace_path = str(orchestrator.workspaces.project_dir(project_id))
+        return run
+
+    def _record_edit(self, run: RunRecord, event: str, data: dict) -> None:
+        """An event of the run the edit was made in; an edit made before any run has none to belong to."""
+        if any(e.type == "run.created" for e in run.events):
+            self._emit(run.id, event, data)
+
+    def _save_file(self, run: RunRecord, path: str, content: str, author: str, base_hash: str | None) -> dict:
         if not isinstance(content, str):
             raise ValueError("content must be text")
         if not checks.safe_relative_path(path):
@@ -179,12 +211,14 @@ class ModuleBuilder:
             raise ValueError(f"file type not allowed (use {', '.join(sorted(checks.ALLOWED_SUFFIXES))})")
         if len(content) > checks.MAX_FILE_CHARS:
             raise ValueError("file too large")
-        run = self.store.get(run_id)
         module = self.module_dir(run)
-        if not module.is_dir():
+        if not module.is_dir() and not run.project_id:
             raise ValueError("this run has no module yet")
         self._claim_project(run)  # one writer per project: refuses while an agent is writing
         try:
+            if base_hash is not None and (fingerprint(module / path) or "") != base_hash.strip():
+                raise Refused(f"{path} changed after you opened it (a teammate's update, or an agent). Copy your edit, open the file again and "
+                              "make the edit on the new version; nothing was saved.", "file_changed", path=path)
             edit = uuid4().hex[:10]
             snapshot = self._edit_snapshot(run)
             snapshot.begin({"edit": edit, "path": path, "sha": _sha(content)})
@@ -193,16 +227,19 @@ class ModuleBuilder:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
             result = self._run_checks(module)
-            run = self.store.get(run_id)
-            run.append_event("file.edited", {"path": path, "by": author, "edit": edit, "checks_passed": result["passed"]})
-            self.store.save(run)
-            return {"saved": True, "path": path, "edit": edit, "checks": result}
+            self._record_edit(run, "file.edited", {"path": path, "by": author, "edit": edit, "checks_passed": result["passed"]})
+            return {"saved": True, "path": path, "edit": edit, "hash": fingerprint(target), "checks": result}
         finally:
             self._release_project(run.project_id)
 
     def revert_edit(self, run_id: str, edit: str) -> dict:
         """Undo the latest manual edit, only while the file is still exactly as that edit left it (nothing else is lost)."""
-        run = self.store.get(run_id)
+        return self._revert_edit(self.store.get(run_id), edit)
+
+    def revert_project_edit(self, project_id: str, edit: str) -> dict:
+        return self._revert_edit(self._no_run(project_id), edit)
+
+    def _revert_edit(self, run: RunRecord, edit: str) -> dict:
         module = self.module_dir(run)
         self._claim_project(run)
         try:
@@ -215,9 +252,7 @@ class ModuleBuilder:
                 raise ValueError("the file changed after this edit, so it cannot be reverted safely")
             snapshot.restore(module)
             result = self._run_checks(module)
-            run = self.store.get(run_id)
-            run.append_event("file.edit_reverted", {"edit": edit, "path": meta["path"], "checks_passed": result["passed"]})
-            self.store.save(run)
+            self._record_edit(run, "file.edit_reverted", {"edit": edit, "path": meta["path"], "checks_passed": result["passed"]})
             return {"reverted": True, "checks": result}
         finally:
             self._release_project(run.project_id)
@@ -316,13 +351,18 @@ class ModuleBuilder:
         snapshot = self._change_snapshot(run)
         snapshot.begin({"why": f"continue {label}"})
         attempt = self._attempt_dir(run) if rolled_back else None
+        moved_on: list[str] = []
         if attempt is not None:  # put the failed attempt back, keeping the working version in the snapshot
             paths = [p.relative_to(attempt).as_posix() for p in attempt.rglob("*") if p.is_file()]
+            moved_on = changed_since_attempt(module, attempt)
+            paths = [p for p in paths if p not in moved_on]
             snapshot.record(module, paths)
             for path in paths:
                 (module / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(attempt / path, module / path)
-            self._emit(run_id, "build.files_written", {"files": sorted(paths), "deleted": [], "label": f"{label}: attempt put back"})
+            snapshot.wrote(module, paths)
+            self._emit(run_id, "build.files_written", {"files": sorted(paths), "deleted": [], "label": f"{label}: attempt put back",
+                                                        **({"skipped": moved_on} if moved_on else {})})
         diagnosis = next((e.data for e in reversed(run.events) if e.type == "build.diagnosed"), None)
         hint = "\n".join(part for part in (
             f"Diagnosis of the earlier attempt: {diagnosis.get('cause', '')} Fix: {diagnosis.get('fix', '')}" if diagnosis else "",
@@ -331,6 +371,8 @@ class ModuleBuilder:
             self._stage(run_id, RunStage.REPAIR, f"{label}: continuing")
         if self.store.get(run_id).stage in (RunStage.REPAIR, RunStage.BUILDING):
             self._stage(run_id, RunStage.QA, f"{label}: continuing")
+        if moved_on:
+            hint = "\n".join(part for part in (hint, self._merge_attempt(run_id, module, known, attempt, moved_on, label)) if part)
         written = {"files": [{"path": p} for p in (attempt and [p.relative_to(attempt).as_posix() for p in attempt.rglob("*") if p.is_file()] or [])], "notes": ""}
         # The first round runs the checks as the attempt left them; then the repair rounds follow, with the diagnosis.
         result, written = self._check_and_repair(run_id, module, known, written, f"{label} (continued)", hint=hint,
@@ -361,6 +403,30 @@ class ModuleBuilder:
             run.transition(RunStage.REVIEW, f"{label} finished")
         run.status = RunStatus.READY_FOR_REVIEW
         self.store.save(run)
+
+    def _merge_attempt(self, run_id: str, module: Path, known: dict, attempt: Path, paths: list[str], label: str) -> str:
+        """Files the attempt had changed and someone else has changed since: the Builder makes the attempt's change again
+        on the newer version. Returns a line for the repairs that follow."""
+        run = self.store.get(run_id)
+        self._say(run_id, f"{', '.join(paths)} changed since the last attempt (a teammate's update), so the attempt's version was not "
+                          "put over it. The Builder makes its change again on the new version.")
+        existing = {f["path"] for f in self.list_files(run)}
+        earlier = "\n".join(f"=== attempt: {path}\n{(attempt / path).read_text(encoding='utf-8', errors='replace')}" for path in paths
+                            if Path(path).suffix in checks.ALLOWED_SUFFIXES)
+        context = (self._design_context(run, known, condensed=True) + "\n\nA teammate changed these files after the last attempt. Current files:\n"
+                   + self._files_block(module, set(paths) & existing) + "\n\nThe attempt's versions, made from the older files:\n" + earlier
+                   + "\n\nYour task: bring what the attempt changed into the current files, keeping everything the teammate changed. Return only "
+                     "these files (complete content). Reply with the JSON object described in your instructions.")
+        try:
+            fix = self._builder(run_id, f"{label}: on top of the team's update", context, known, initial=False, existing=existing, kind="repair")
+            self._apply(run_id, module, fix, f"{label}: on top of the team's update")
+        except Exception as error:
+            if not healing.retryable(error):
+                raise
+            self._emit(run_id, "build.repair_skipped", {"label": label, "round": 0, "error": str(error)[:400]})
+            return (f"A teammate changed {', '.join(paths)} after the earlier attempt, so the attempt's changes to it are missing: "
+                    "make them again on the current version, keeping the teammate's.")
+        return f"A teammate changed {', '.join(paths)} meanwhile; keep their changes."
 
     def _diagnose(self, run_id: str, module: Path, known: dict, result: dict, label: str, tried: list | None = None) -> dict | None:
         """Before a failed attempt is given up: why it fails, in plain words, and what would fix it. `tried`: earlier
@@ -449,6 +515,24 @@ class ModuleBuilder:
                                           "The agents' edits will mix with them; commit first if you want to review the build separately. The build continues.",
                                           agent_id=MANAGER))
 
+    def changed_since_plan(self, run: RunRecord) -> dict | None:
+        """What changed in a linked module between the planning of this run and now (a pull, a commit of new work), or None.
+
+        Once the plan is approved it is what was reported then."""
+        reported = next((e.data for e in run.events if e.type == "module.changed_since_plan"), None)
+        types = {e.type for e in run.events}
+        if reported or "plan.approved" in types or not {"plan.ready", "module.version"} <= types:
+            return reported
+        planned = json.loads((Path(run.workspace_path) / "artifacts" / PLANNED_FROM).read_text(encoding="utf-8"))
+        module = self.module_dir(run)
+        now = gitinfo.head(module)
+        if now is None or now == planned["head"]:
+            return None
+        # A commit alone changes no file: only files whose content is not what the planning agents saw count.
+        files = sorted(p for p, known in {**{f["path"]: None for f in self.list_files(run)}, **planned["files"]}.items()
+                       if (fingerprint(module / p) or "")[:16] != (known or ""))
+        return {"head_then": planned["head"], "head_now": now, "files": files, "commits": gitinfo.commits(module, f"{planned['head']}..{now}")} if files else None
+
     def has_build(self, run: RunRecord) -> bool:
         if run.kind == "change":  # a direct change to an existing module: there is a module, no plan
             return True
@@ -468,6 +552,7 @@ class ModuleBuilder:
         no longer runs is taken over."""
         if not run.project_id:
             return
+        self.w.orchestrator.usable_module(run.project_id)
         with self._guard:
             # A run that has just finished releases the module a moment after its last event: a request sent the
             # instant the run settles waits for that instead of being refused.
@@ -480,6 +565,10 @@ class ModuleBuilder:
                                  f"{str(holder.get('run_id', '?'))[:8]}); wait for it to finish")
             lock.write_text(json.dumps({"pid": os.getpid(), "run_id": run.id, "since": time.time()}), encoding="utf-8")
             self._writing.add(run.project_id)
+
+    def writing(self, project_id: str) -> bool:
+        with self._guard:
+            return project_id in self._writing
 
     def _release_project(self, project_id: str | None) -> None:
         with self._guard:
@@ -708,13 +797,23 @@ class ModuleBuilder:
         """Undo this change (or, with `step`, only the step inside it): every file it wrote goes back to its earlier
         content, files it created are removed.
 
-        Files the change never touched (the developer's own work, data, git) are left exactly as they are."""
+        Files the change never touched (the developer's own work, data, git) are left exactly as they are, and so are
+        files someone else changed after the platform wrote them: their earlier content would undo that work."""
         snapshot, module = (self._step_snapshot(run) if step else self._change_snapshot(run)), self.module_dir(run)
         attempt = Path(run.workspace_path) / "attempts" / str(sum(e.type == "module.restored" for e in run.events) + 1)
+        skipped = snapshot.foreign(module)
         kept = snapshot.keep_attempt(module, attempt)
         restored = snapshot.restore(module)
-        self._emit(run.id, "module.restored", {"why": why, "files": restored,
+        if step:
+            self._change_snapshot(run).wrote(module, restored)
+        if kept:  # what each file holds now, so that continuing can tell whether someone changed it since
+            attempt.with_suffix(".json").write_text(json.dumps({path: fingerprint(module / path) for path in kept}), encoding="utf-8")
+        self._emit(run.id, "module.restored", {"why": why, "files": restored, **({"skipped": skipped} if skipped else {}),
                                                **({"attempt": str(attempt), "attempt_files": kept} if kept else {})})
+        if skipped:
+            self._say(run.id, f"{', '.join(skipped)} changed while the agents were working (for example a git pull), so "
+                              f"{'it was' if len(skipped) == 1 else 'they were'} left as {'it is' if len(skipped) == 1 else 'they are'} and not "
+                              "put back. Look at them before you go on: they may still hold part of the undone change.")
 
     def _revise(self, run_id: str, number: int, request: str) -> None:
         run = self.store.get(run_id)
@@ -766,15 +865,31 @@ class ModuleBuilder:
         busy service is tried once more in a fresh conversation that names the problem."""
         for turn in range(healing.AUTO_RETRIES + 1):
             try:
-                return self._call_builder(run_id, label, context, known, initial, existing, kind=kind)
+                return self._on_current_files(run_id, label, context, lambda text: self._call_builder(
+                    run_id, label, text, known, initial, existing, kind=kind))
             except Exception as error:
-                if turn == healing.AUTO_RETRIES or not healing.retryable(error):
+                if turn == healing.AUTO_RETRIES or isinstance(error, ModuleChanged) or not healing.retryable(error):
                     raise
                 self._emit(run_id, "agent.retried", {"agent_id": "builder", "step": label, "auto": True, "error": str(error)[:400]})
                 healing.pause(error, turn)
                 hint = healing.note(error)
                 context = context + (f"\n\n{hint}" if hint else "")
         raise AssertionError("unreachable")
+
+    def _on_current_files(self, run_id: str, label: str, context: str, ask) -> dict:
+        """The Builder's answer, made from the files as they are now: when one it wants to write changed meanwhile, it is
+        shown the new version and asked again. `_apply` compares once more before it writes."""
+        module = self.module_dir(self.store.get(run_id))
+        for turn in range(shared_files.ASK_AGAIN + 1):
+            seen = shared_files.shown(module, context)
+            file_set = ask(context)
+            stale = shared_files.changed(module, seen, shared_files.touched(file_set))
+            if not stale:
+                self._shown[run_id] = seen
+                return file_set
+            self._emit(run_id, "module.changed_during_run", {"step": label, "files": stale, "asked_again": turn < shared_files.ASK_AGAIN})
+            context += "\n\n" + shared_files.note(module, stale)
+        raise ModuleChanged(shared_files.stopped(stale))
 
     def _weakened(self, module: Path, known: dict, result: dict, fix: dict, redesign: bool = False) -> list[str]:
         """Failing criterion tests whose numbers this repair changes (see artifacts.weakened_tests)."""
@@ -1009,8 +1124,16 @@ class ModuleBuilder:
 
     def _apply(self, run_id: str, module: Path, file_set: dict, label: str) -> None:
         touched = [item["path"] for item in file_set["files"]] + list(file_set.get("delete", [])) + ["flask_app.py", "command.txt", *design_kit.KIT_FILES]
+        if not module.is_dir():
+            raise ModuleChanged(f"The module folder is missing: {module}. Put it back, then keep going.")
+        seen = self._shown.pop(run_id, None)
+        stale = shared_files.changed(module, seen, shared_files.touched(file_set)) if seen is not None else []
+        if stale:
+            self._emit(run_id, "module.changed_during_run", {"step": label, "files": stale, "asked_again": False})
+            raise ModuleChanged(shared_files.stopped(stale))
         run = self.store.get(run_id)
-        for snapshot in (self._change_snapshot(run), self._step_snapshot(run)):  # either is a no-op when not begun
+        snapshots = (self._change_snapshot(run), self._step_snapshot(run))  # either is a no-op when not begun
+        for snapshot in snapshots:
             snapshot.record(module, touched)
         for item in file_set["files"]:
             target = module / item["path"]
@@ -1019,6 +1142,8 @@ class ModuleBuilder:
         for path in file_set.get("delete", []):
             (module / path).unlink(missing_ok=True)
         scaffolded = layout.scaffold(module)
+        for snapshot in snapshots:
+            snapshot.wrote(module, touched)
         self._emit(run_id, "build.files_written", {"label": label, "files": [f["path"] for f in file_set["files"]],
                                                     "deleted": file_set.get("delete", []), "scaffolded": scaffolded, "notes": file_set["notes"]})
 
@@ -1085,7 +1210,13 @@ class ModuleBuilder:
                 if not kept:
                     continue
                 fix = {**fix, "files": kept}
-            self._apply(run_id, module, fix, f"{label} repair {round_number + 1}")
+            try:
+                self._apply(run_id, module, fix, f"{label} repair {round_number + 1}")
+            except ModuleChanged as error:  # changed while the repair was judged: the next round reads the new files
+                self._emit(run_id, "build.repair_skipped", {"label": label, "round": round_number + 1, "error": str(error)[:400]})
+                self._stage(run_id, RunStage.QA, f"{label}: re-running tests")
+                result = self._run_checks(module)
+                continue
             self._stage(run_id, RunStage.QA, f"{label}: re-running tests")
             result = self._run_checks(module)
             file_set = {"files": file_set["files"] + fix["files"], "notes": fix["notes"]}
@@ -1533,6 +1664,11 @@ class ModuleBuilder:
             run.transition(stage, reason)
             self.store.save(run)
 
+    def _say(self, run_id: str, text: str) -> None:
+        run = self.store.get(run_id)
+        run.append_message(Message.create("agent", text, agent_id=MANAGER))
+        self.store.save(run)
+
     def _handoff(self, run_id: str, to: str, task: str) -> None:
         self._emit(run_id, "handoff.requested", {"from": MANAGER, "to": to, "task": task})
 
@@ -1916,6 +2052,15 @@ def salvage_files(text: str) -> list[dict]:
 def _sha(text: str) -> str:
     import hashlib
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def changed_since_attempt(module: Path, attempt: Path) -> list[str]:
+    """Files of a kept attempt that are no longer as the rollback left them (nothing is known about older attempts)."""
+    try:
+        left = json.loads(attempt.with_suffix(".json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return sorted(path for path, known in left.items() if fingerprint(module / path) != known)
 
 
 def _read_lock(lock: Path) -> dict | None:
