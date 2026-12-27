@@ -44,6 +44,10 @@ A finished or already-working run returns 400. The workflow ends with a project 
 `GET /config` lists available providers and the default. The default is `replay` unless
 `MODULE_FOUNDRY_PROVIDER` names another, so a paid provider is never used by accident.
 
+`GET /runs/{id}/problem-report` returns a Markdown file to send to someone who can help: the request, where the run stands and why
+(the recovery card), the last failing checks, the last 60 steps, uncommitted files, and the versions of the platform, Python and
+packages. API keys, tokens and passwords are removed and the home folder is shortened to `~`.
+
 ## Projects
 
 `POST /projects` `{"name": "..."}` creates a project for a new module (names are unique,

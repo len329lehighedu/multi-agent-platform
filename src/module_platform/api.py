@@ -18,6 +18,7 @@ from .workspaces import Baseline, WorkspaceManager, module_files as list_module_
 from . import transfer
 from . import gitinfo
 from . import recovery
+from . import diagnostics
 from .layout import COMMANDS, COMMANDS_BOKEH_ONLY, COMMANDS_OWN_PAGE, SELF_START_MARK, entry_stem, find_entry, has_page, python_for
 from .domain import RunStatus
 from .providers import AnthropicProvider, OpenAIProvider, ReplayProvider
@@ -304,6 +305,16 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         run = orchestrator.store.get(run_id)
         can_retry = workflow.can_retry(run) or builder.can_retry(run) or builder.can_continue(run)
         return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry)})
+
+    @app.get("/api/v1/runs/<run_id>/problem-report")
+    def problem_report(run_id: str):
+        """A text file for whoever helps: what was asked, where it stopped and why, the last steps, the versions; no keys."""
+        run = orchestrator.store.get(run_id)
+        can_retry = workflow.can_retry(run) or builder.can_retry(run) or builder.can_continue(run)
+        changes = gitinfo.status(Path(run.module_path)) if run.module_path else None
+        text = diagnostics.report(run, root, can_retry, workflow._provider_id(run), visual.available(), changes)
+        return Response(text, mimetype="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="problem-report-{run.id[:8]}.md"'})
 
     @app.post("/api/v1/runs/<run_id>/messages")
     def add_message(run_id: str):
