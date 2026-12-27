@@ -35,10 +35,11 @@ class ArtifactSchemas:
         _check(self._schemas[name], data, name, errors)
         return errors
 
-    def describe(self, name: str) -> str:
-        """Compact, token-cheap description of a schema for the prompt."""
+    def describe(self, name: str, omit: tuple[str, ...] = ()) -> str:
+        """Compact, token-cheap description of a schema for the prompt, without the top-level fields in `omit`."""
         lines: list[str] = []
-        _describe(self._schemas[name], 0, lines)
+        schema = self._schemas[name]
+        _describe({**schema, "properties": {k: v for k, v in schema.get("properties", {}).items() if k not in omit}}, 0, lines)
         return "\n".join(lines)
 
 

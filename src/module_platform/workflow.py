@@ -6,6 +6,9 @@ checks (schema, cross-artifact consistency) run in code; a failure triggers one
 targeted repair request, and a second failure ends the run. Downstream agents
 receive artifacts, not chat history.
 
+A run created with a guided setup first agrees on a brief with the user (brief.py) and
+plans from it.
+
 A specialist may ask the user one question; that pauses the run in a persisted
 `awaiting_user` state and the answer resumes the same step. This workflow produces
 a plan only: no agent writes code or runs tools yet.
@@ -20,6 +23,7 @@ from pathlib import Path
 from threading import Condition, Thread
 
 from . import artifacts as checks
+from . import brief as setup
 from . import healing
 from .recovery import retry_note
 from .artifacts import ArtifactSchemas
@@ -139,6 +143,7 @@ class PlanningWorkflow:
         self.schemas = schemas
         self._lock = Condition()  # also signalled when a run is released
         self._active: set[str] = set()
+        self.setup = setup.GuidedSetup(self, skills.root.parent / "agents" / "guided-setup.md")
 
     # -- entry point -------------------------------------------------------
 
@@ -146,6 +151,8 @@ class PlanningWorkflow:
         """Start the workflow with the first message, or answer a pending question."""
         if not content.strip():
             raise ValueError("content is required")
+        if setup.in_setup(self.orchestrator.store.get(run_id)):
+            return self.setup.chat(run_id, content)
         with self._lock:
             if not self._lock.wait_for(lambda: run_id not in self._active, timeout=RELEASE_WAIT):
                 raise ValueError("this run is already working")
@@ -166,7 +173,7 @@ class PlanningWorkflow:
             if paused is not None:
                 run.append_event("question.answered", {"agent_id": STEPS[start].agent_id, "step": start})
             else:
-                run.append_event("workflow.started", {"steps": [s.agent_id for s in STEPS], "provider": provider_id})
+                self.begin(run)
             run.status = RunStatus.ACTIVE
             self.orchestrator.store.save(run)
             Thread(target=self._execute, args=(run_id, start), daemon=True).start()
@@ -176,6 +183,10 @@ class PlanningWorkflow:
                 self._lock.notify_all()
             raise
         return run
+
+    def begin(self, run: RunRecord) -> None:
+        """Record that planning starts (at once, or from a confirmed brief)."""
+        run.append_event("workflow.started", {"steps": [s.agent_id for s in STEPS], "provider": self._provider_id(run)})
 
     def can_retry(self, run: RunRecord) -> bool:
         """A planning step that failed (a provider error, or an artifact rejected after its repair) can run again,
@@ -274,6 +285,7 @@ class PlanningWorkflow:
         known = self.artifacts(run)
         tags = tuple(known.get("task_spec", {}).get("tags", ()))
         agent = self.orchestrator.agents.get(step.agent_id)
+        agreed = setup.confirmed(run)
         composed = self.skills.compose(agent, tags, step.only_skills)
 
         if run.stage != step.stage:
@@ -288,7 +300,7 @@ class PlanningWorkflow:
 
         system_prompt = f"{composed.text}\n\n{REPLY_FORMAT}"
         if step.artifact:
-            system_prompt += f"\nThe `artifact` is a {step.artifact} with these fields (`?` = optional):\n{self.schemas.describe(step.artifact)}\n"
+            system_prompt += f"\nThe `artifact` is a {step.artifact} with these fields (`?` = optional):\n{self.schemas.describe(step.artifact, () if agreed else ('feature_criteria',))}\n"
         existing = {f["path"] for f in module_files(Path(run.module_path))} if run.kind == "feature" and run.module_path else None
         prefix = module_environment_note(run.module_path) if agent.id in ("researcher", "builder") else ""
         if existing is None and run.module_path and agent.id == "builder":
@@ -303,7 +315,8 @@ class PlanningWorkflow:
         attempts = 0
         while True:
             attempts += 1
-            request = ModelRequest(run_id, agent.id, system_prompt, tuple(messages), metadata={"json": True, "tier": agent.tier, "key": step.artifact, "project_id": run.project_id})
+            request = ModelRequest(run_id, agent.id, system_prompt, tuple(messages), metadata={"json": True, "tier": agent.tier, "key": step.artifact, "project_id": run.project_id,
+                                                                                                         **({"guided": True} if agreed else {})})
             response = self.providers[self._provider_id(run)].generate(request)
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
@@ -319,7 +332,16 @@ class PlanningWorkflow:
             tidied = checks.tidy_names(step.artifact, reply["artifact"])
             if tidied:
                 self._emit(run_id, "artifact.tidied", {"agent_id": agent.id, "name": step.artifact, "changes": tidied[:12]})
+            chosen = agreed if step.artifact == "task_spec" and isinstance(reply["artifact"], dict) else None
+            if chosen:
+                setup.link_features(chosen, reply["artifact"])
             errors = self._validate(step, reply["artifact"], known, existing)
+            if chosen and attempts == 1:
+                errors += setup.feature_gaps(chosen, reply["artifact"])
+            elif chosen and not errors:  # asked once already: a feature the user chose gets its criterion from code
+                added = setup.add_criteria(chosen, reply["artifact"])
+                if added:
+                    self._emit(run_id, "artifact.tidied", {"agent_id": agent.id, "name": step.artifact, "changes": [f"added {a}" for a in added]})
             if not errors:
                 break
             self._emit(run_id, "artifact.rejected", {"agent_id": agent.id, "name": step.artifact, "attempt": attempts, "errors": errors[:8],
@@ -420,11 +442,16 @@ class PlanningWorkflow:
     def _context(run: RunRecord, step: Step, resumed: bool, known: dict[str, dict]) -> str:
         users = [m.content for m in run.messages if m.role == "user"]
         parts = [f"Goal: {run.goal}", "User messages:\n" + "\n".join(f"- {text}" for text in users)]
+        agreed = setup.confirmed(run)
+        if agreed:
+            parts.append(setup.compact(agreed))
         for name in step.needs:
             artifact = condense(name, known[name]) if step.digest else known[name]
             parts.append(f"{name} (accepted):\n{json.dumps(artifact, separators=(',', ':'))}")
-        parts.append(f"Your task: {step.task}")
-        if step.may_ask:
+        parts.append(f"Your task: {step.task}" + (f" {setup.MAP_FEATURES}" if agreed and step.artifact == "task_spec" else ""))
+        if step.may_ask and agreed and not resumed:
+            parts.append(setup.ASK_ONLY_CONFLICTS)
+        elif step.may_ask:
             parts.append("The user has answered your question; do not ask another. Set question to null and return the artifact." if resumed
                          else f"Ask the user exactly one question (and set artifact to null) only if {step.ask_about or 'one decision would materially change the data source, required output or an acceptance criterion'}. Give the reason and your recommended answer in the question. Otherwise set question to null and return the artifact.")
         else:
