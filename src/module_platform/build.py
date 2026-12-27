@@ -26,6 +26,7 @@ from . import artifacts as checks
 from . import design_kit
 from . import gitinfo
 from . import healing
+from . import history
 from . import layout
 from . import reports
 from . import shared_files
@@ -158,14 +159,12 @@ class ModuleBuilder:
                 raise ValueError("this project already has a module: start a new feature instead")
             self._claim_project(run)
             claimed = True
-            moved = self.changed_since_plan(run)
+            moved = self.stale_plan(run)
             run.append_event("plan.approved", {"by": run.created_by})
             self._note_uncommitted(run)
             if moved:
-                run.append_event("module.changed_since_plan", moved)
-                run.append_message(Message.create("agent", f"Note: the module changed after this plan was made ({', '.join(moved['files'][:6])}"
-                                                  f"{'…' if len(moved['files']) > 6 else ''}). The Builder reads the new version, but the plan does not "
-                                                  "know about it; start a new feature run if the change affects this one. The build continues.", agent_id=MANAGER))
+                run.append_event("plan.stale", moved)
+                run.append_message(Message.create("agent", f"Note: {moved['message']}", agent_id=MANAGER))
             run.status = RunStatus.ACTIVE
             self.store.save(run)
             Thread(target=self._guarded, args=(run_id, self._build, None), daemon=True).start()
@@ -515,11 +514,11 @@ class ModuleBuilder:
                                           "The agents' edits will mix with them; commit first if you want to review the build separately. The build continues.",
                                           agent_id=MANAGER))
 
-    def changed_since_plan(self, run: RunRecord) -> dict | None:
+    def stale_plan(self, run: RunRecord) -> dict | None:
         """What changed in a linked module between the planning of this run and now (a pull, a commit of new work), or None.
 
         Once the plan is approved it is what was reported then."""
-        reported = next((e.data for e in run.events if e.type == "module.changed_since_plan"), None)
+        reported = next((e.data for e in run.events if e.type == "plan.stale"), None)
         types = {e.type for e in run.events}
         if reported or "plan.approved" in types or not {"plan.ready", "module.version"} <= types:
             return reported
@@ -531,7 +530,11 @@ class ModuleBuilder:
         # A commit alone changes no file: only files whose content is not what the planning agents saw count.
         files = sorted(p for p, known in {**{f["path"]: None for f in self.list_files(run)}, **planned["files"]}.items()
                        if (fingerprint(module / p) or "")[:16] != (known or ""))
-        return {"head_then": planned["head"], "head_now": now, "files": files, "commits": gitinfo.commits(module, f"{planned['head']}..{now}")} if files else None
+        if not files:
+            return None
+        return {"message": f"The module changed after this plan was made ({', '.join(files[:6])}{'…' if len(files) > 6 else ''}). The Builder reads the "
+                           "new version, but the plan does not know about it: plan again if the change affects this feature.",
+                "files": files, "head_then": planned["head"], "head_now": now, "commits": gitinfo.commits(module, f"{planned['head']}..{now}")}
 
     def has_build(self, run: RunRecord) -> bool:
         if run.kind == "change":  # a direct change to an existing module: there is a module, no plan
@@ -565,6 +568,28 @@ class ModuleBuilder:
                                  f"{str(holder.get('run_id', '?'))[:8]}); wait for it to finish")
             lock.write_text(json.dumps({"pid": os.getpid(), "run_id": run.id, "since": time.time()}), encoding="utf-8")
             self._writing.add(run.project_id)
+
+    def claim_module(self, project_id: str) -> None:
+        """For work on the module that no run does (git on the developer's click): the same single writer rule."""
+        self._claim_project(self._no_run(project_id))
+
+    def release_module(self, project_id: str) -> None:
+        self._release_project(project_id)
+
+    def busy(self, project_id: str, wait: bool = False) -> str | None:
+        """Why the module must not change under the agents right now, or None. `wait`: a run that has just settled is
+        still letting go of the module for a moment."""
+        runs = {run.id: run for run in self.store.list() if run.project_id == project_id}
+        with self.w._lock:
+            free = self.w._lock.wait_for(lambda: not self.w._active & set(runs), timeout=RELEASE_WAIT if wait else 0)
+        if not free:
+            return "The agents are working on this module. Wait until they are finished."
+        if any(self.pending_criterion(run) for run in runs.values()):
+            return "A build is waiting for your answer about a criterion. Answer it first, so the build can finish."
+        holder = _read_lock(self._lock_file(project_id))
+        if holder and holder.get("pid") != os.getpid() and _alive(holder.get("pid")):
+            return "Another platform window is working on this module. Wait until it is finished."
+        return None
 
     def writing(self, project_id: str) -> bool:
         with self._guard:
@@ -670,6 +695,7 @@ class ModuleBuilder:
                 checks_result = closed
                 files = [f["path"] for f in self.list_files(self.store.get(run_id))]
                 qa = self._verify_healing(run_id, known, checks_result, files) or qa
+        self._note_for_the_team(run_id, module)
         run = self.store.get(run_id)
         version = self._version(run)
         text = checks.render_build_summary(known["task_spec"], qa, files, checks_result, version)
@@ -694,6 +720,18 @@ class ModuleBuilder:
         run.append_event("build.completed", {"version": version, "files": files, "checks_passed": True, "kind": run.kind,
                                               "verdict": qa["verdict"] if qa else None, "module_path": str(module)})
         self.store.save(run)
+
+    def _note_for_the_team(self, run_id: str, module: Path) -> None:
+        """A linked module carries a short note about what was built and why: this platform's records stay on this computer."""
+        run, orchestrator = self.store.get(run_id), self.w.orchestrator
+        if not run.project_id or not orchestrator.is_external(orchestrator.projects.get(run.project_id)):
+            return
+        try:
+            path = history.write_note(module, run, gitinfo.read(module, "config", "user.name") or run.created_by, self._version(run))
+        except OSError as error:  # the build is done; a note is not worth failing it
+            self._emit(run_id, "history.skipped", {"reason": str(error)[:200]})
+            return
+        self._emit(run_id, "history.written", {"path": path})
 
     def _verify_healing(self, run_id: str, known: dict, checks_result: dict, files: list[str]) -> dict | None:
         """The Tester's report, retried once on its own; None when it will not validate (the passing build stands)."""
@@ -1699,7 +1737,7 @@ class ModuleBuilder:
 
     def _read_for(self, run_id: str, module: Path, existing: set[str], known: dict, task: str, must: set[str] | None = None) -> str:
         """The module's files for a task: all of them when the module is small, else the ones the Builder picks from a file map."""
-        own = {p for p in existing if p not in UNREAD}
+        own = {p for p in existing if p not in UNREAD and not history.is_note(p)}  # the notes are for planning
         if sum(item["bytes"] for item in module_files(module) if item["path"] in own and Path(item["path"]).suffix in checks.ALLOWED_SUFFIXES) <= READ_ALL_LIMIT:
             return self._files_block(module, own) + "\n\nAlso in the module, written by the platform (do not rewrite): " + ", ".join(sorted(existing & UNREAD))
         try:
@@ -2071,6 +2109,10 @@ def _read_lock(lock: Path) -> dict | None:
 
 
 def _alive(pid) -> bool:
+    if os.name == "nt":  # there, os.kill(pid, 0) is not a question: it sends Ctrl+C
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid or 0))  # PROCESS_QUERY_LIMITED_INFORMATION
+        return bool(handle and ctypes.windll.kernel32.CloseHandle(handle))
     try:
         os.kill(int(pid), 0)
     except (OSError, TypeError, ValueError):

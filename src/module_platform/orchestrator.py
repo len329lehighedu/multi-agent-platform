@@ -49,6 +49,14 @@ class Orchestrator:
             return path
         return self.workspaces.project_module(project_id)
 
+    def move_module(self, project_id: str, folder: Path) -> None:
+        """The module now lives in `folder` (it was published): the project and its earlier runs work there from now on."""
+        for run in self.store.list():
+            if run.project_id == project_id:
+                run.module_path = str(folder)
+                self.store.save(run)
+        self.projects.set_module_path(project_id, str(folder))
+
     def usable_module(self, project_id: str) -> Path:
         """The module folder, refused when agents or a download would work on something that is not a module: a linked
         folder that is missing, or one in the middle of a merge with unresolved files."""

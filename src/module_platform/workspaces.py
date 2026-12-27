@@ -80,7 +80,7 @@ def file_index(root: Path, limit: int = 120) -> str:
     for item in module_files(root)[:limit * 3]:
         path = Path(root) / item["path"]
         suffix = path.suffix
-        if suffix not in TEXT_SUFFIXES:
+        if suffix not in TEXT_SUFFIXES or item["path"].startswith("docs/history/"):  # the team's notes are given on their own
             continue
         summary = ""
         if suffix == ".py":

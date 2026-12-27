@@ -115,6 +115,29 @@ class RunsKeepPulledWork(LinkedModule):
         self.assertIn(f"{TAB} changed while the agents were working", self.events(run, "agent.failed")[-1]["error"])
         self.assertTrue(client.get(f"/api/v1/runs/{run['id']}").get_json()["can_retry"])
 
+    def test_a_file_pulled_while_a_repair_is_judged_is_not_overwritten(self):
+        """Between the Builder's answer and the write the Tester may rule on it, which takes a model call."""
+        from unittest import mock
+        from module_platform.build import ModuleBuilder
+
+        def judge(_builder, *_args):
+            if "BOB" not in (self.mine / TAB).read_text():
+                (self.mine / TAB).write_text(tab("BOB"))
+
+        seen = []
+
+        def repair(content):
+            seen.append(content)
+            return reply({TAB: tab("BOB and ALICE" if '"BOB"' in content else "ALICE"), "engine/val.py": "def v():\n    return 2\n"})
+
+        client = self.make_client({"replay": Scripted(on_build=lambda _: reply({"engine/val.py": "def v():\n    return 1\n", "tests/test_val.py": FAILING, TAB: tab("ALICE")}),
+                                                      on_repair=repair)})
+        with mock.patch.object(ModuleBuilder, "_judge_tests", judge):
+            run = self.build(client, self.link(client))
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-3:])
+        self.assertIn("BOB and ALICE", (self.mine / TAB).read_text())
+        self.assertEqual(len(seen), 2)  # the first answer was not written; the next round read the new file
+
     def test_rollback_leaves_a_file_someone_changed_after_the_platform_wrote_it(self):
         def repair(_content):
             if "BOB" not in (self.mine / "engine/val.py").read_text():  # `git pull --autostash`: both changes are in the file now
@@ -174,20 +197,20 @@ class RunsKeepPulledWork(LinkedModule):
         client = self.make_client({"replay": Scripted(on_build=lambda _: reply({"engine/extra.py": "X = 1\n"}))})
         project = self.link(client)
         run_id = self.plan(client, project)
-        self.assertIsNone(client.get(f"/api/v1/runs/{run_id}").get_json()["module_changed"])
+        self.assertIsNone(client.get(f"/api/v1/runs/{run_id}").get_json()["stale"])
         self.teammate({TAB: tab("BOB")}, "Bob's tab")
         self.pull()
-        self.assertEqual(client.get(f"/api/v1/runs/{run_id}").get_json()["module_changed"]["files"], [TAB])
+        self.assertEqual(client.get(f"/api/v1/runs/{run_id}").get_json()["stale"]["files"], [TAB])
         approved = client.post(f"/api/v1/runs/{run_id}/approve")
-        self.assertEqual((approved.status_code, approved.get_json()["module_changed"]["commits"][0]["subject"]), (202, "Bob's tab"))
+        self.assertEqual((approved.status_code, approved.get_json()["stale"]["commits"][0]["subject"]), (202, "Bob's tab"))
         run = self.wait_settled(client, run_id)
         self.assertEqual(run["status"], "ready_for_review")
-        self.assertEqual([d["files"] for d in self.events(run, "module.changed_since_plan")], [[TAB]])
+        self.assertEqual([d["files"] for d in self.events(run, "plan.stale")], [[TAB]])
         # Committing one's own earlier work changes the commit but no file: nothing to report.
         second = self.plan(client, project)
         git(self.mine, "add", "-A")
         git(self.mine, "commit", "-q", "-m", "the feature")
-        self.assertIsNone(client.post(f"/api/v1/runs/{second}/approve").get_json()["module_changed"])
+        self.assertIsNone(client.post(f"/api/v1/runs/{second}/approve").get_json()["stale"])
         self.wait_settled(client, second)
 
 

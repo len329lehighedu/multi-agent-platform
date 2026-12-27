@@ -31,9 +31,12 @@ from . import visual
 from .environment import available_packages
 from . import reports
 from . import board
+from .team import TeamService
+from .team_api import team_routes
 
 
-def create_app(project_root: Path | None = None, data_root: Path | None = None, providers: dict | None = None, stream_poll: float = 0.25, previews: PreviewManager | None = None) -> Flask:
+def create_app(project_root: Path | None = None, data_root: Path | None = None, providers: dict | None = None, stream_poll: float = 0.25, previews: PreviewManager | None = None,
+               modules_root: Path | None = None) -> Flask:
     root = Path(project_root or Path(__file__).resolve().parents[2])
     from dotenv import load_dotenv
     load_dotenv(root / ".env")
@@ -80,7 +83,10 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         builder.screenshots = screenshots
     app = Flask(__name__, template_folder=str(root / "apps" / "web" / "templates"), static_folder=str(root / "apps" / "web" / "static"))
     app.config["MAX_CONTENT_LENGTH"] = transfer.MAX_UPLOAD_BYTES + 10 * 1024 * 1024
-    app.extensions["module_foundry"] = {"builder": builder, "workflow": workflow, "orchestrator": orchestrator}
+    # Each module is a repository of its own next to the platform, never inside it.
+    team = TeamService(orchestrator, builder, previews, Path(modules_root or os.environ.get("MODULE_FOUNDRY_MODULES") or root.parent / "modules").expanduser().absolute(),
+                       [root, data])
+    app.extensions["module_foundry"] = {"builder": builder, "workflow": workflow, "orchestrator": orchestrator, "team": team}
 
     @app.get("/")
     def home():
@@ -159,6 +165,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         return {**project.to_dict(), **state, "runs": [run_summary(r) for r in runs], "run_count": len(runs), "files": files,
                 "module_dir": str(module), "external": external, "folder_missing": external and not module.is_dir(), "entry": find_entry(module), "has_page": has_page(module),
                 "python": python_for(module) if files else None, "download_name": entry_stem(project.name)}
+
+    app.register_blueprint(team_routes(team, project_summary))
 
     @app.get("/api/v1/runs/<run_id>/report")
     def run_report(run_id: str):
@@ -316,6 +324,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.delete("/api/v1/projects/<project_id>")
     def delete_project(project_id: str):
         previews.stop(project_id)
+        team.end_review(project_id)
         return jsonify(deleted=True, runs_removed=orchestrator.delete_project(project_id))
 
     @app.get("/api/v1/runs")
@@ -327,7 +336,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         run = orchestrator.store.get(run_id)
         can_retry = workflow.can_retry(run) or builder.can_retry(run) or builder.can_continue(run)
         return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry),
-                        "module_changed": builder.changed_since_plan(run)})
+                        "stale": builder.stale_plan(run)})
 
     @app.post("/api/v1/runs/<run_id>/messages")
     def add_message(run_id: str):
@@ -350,7 +359,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.post("/api/v1/runs/<run_id>/approve")
     def approve(run_id: str):
         run = builder.approve(run_id)
-        return jsonify({**run.to_dict(), "module_changed": builder.changed_since_plan(run)}), 202
+        return jsonify({**run.to_dict(), "stale": builder.stale_plan(run)}), 202
 
     @app.post("/api/v1/runs/<run_id>/criterion")
     def answer_criterion(run_id: str):

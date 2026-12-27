@@ -22,6 +22,7 @@ from threading import Condition, Thread
 from . import artifacts as checks
 from . import gitinfo
 from . import healing
+from . import history
 from .recovery import retry_note
 from .artifacts import ArtifactSchemas
 from .domain import Message, RunRecord, RunStage, RunStatus
@@ -403,10 +404,14 @@ class PlanningWorkflow:
         earlier = [r.goal for r in self.orchestrator.store.list()
                    if r.project_id == run.project_id and r.id != run.id and any(e.type == "build.completed" for e in r.events)]
         listing = file_index(Path(run.module_path), limit=80)
-        history = "\n".join(f"- {goal[:160]}" for goal in reversed(earlier)) or "- (none: an existing module opened in the platform)"
+        earlier_goals = "\n".join(f"- {goal[:160]}" for goal in reversed(earlier)) or "- (none: an existing module opened in the platform)"
         return ("This run adds a NEW FEATURE to an existing, working module. Scope, research and design only the addition: reuse "
                 "the existing code and its conventions, do not redesign or rebuild what exists, and list in the design only files "
-                f"you add or change.\nExisting module files:\n{listing}\nWhat was built before:\n{history}\n\n")
+                f"you add or change.\nExisting module files:\n{listing}\nWhat was built before:\n{earlier_goals}\n{self._team_notes(run)}\n")
+
+    def _team_notes(self, run: RunRecord) -> str:
+        """What teammates' builds left in a linked module about why it is as it is (their run records are on their computers)."""
+        return history.latest_notes(Path(run.module_path)) if self.orchestrator.is_external(self.orchestrator.projects.get(run.project_id)) else ""
 
     def _note_version(self, run_id: str) -> None:
         """What a linked module looked like when its planning began, so approval can say that it changed since (a pull)."""

@@ -119,14 +119,14 @@ def diff(module: Path, path: str) -> str:
     return (f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n" + "\n".join("+" + line for line in lines))[:MAX_DIFF]
 
 
-def changed_between(module: Path, before: str, after: str) -> list[str]:
-    """Files of the module that differ between two commits (paths relative to the module)."""
-    listed = read(module, "diff", "--name-only", "--no-renames", "--relative", "-z", before, after, "--", ".")
+def changed_between(module: Path, *span: str) -> list[str]:
+    """Files of the module that differ between two commits (paths relative to the module); `a...b` is what b changed since they parted."""
+    listed = read(module, "diff", "--name-only", "--no-renames", "--relative", "-z", *span, "--", ".")
     return [path for path in (listed or "").split("\0") if path]
 
 
-def commits(module: Path, span: str, limit: int = 20) -> list[dict]:
+def commits(module: Path, *span: str, limit: int = 20) -> list[dict]:
     """The commits in `span` (`old..new`), newest first: author, subject and time."""
-    text = read(module, "-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", f"-n{limit}", "--format=%an%x1f%s%x1f%aI%x1e", span)
+    text = read(module, "-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", f"-n{limit}", "--format=%an%x1f%s%x1f%aI%x1e", *span)
     rows = [row.strip("\n").split("\x1f") for row in (text or "").split("\x1e")]
     return [{"author": row[0], "subject": row[1], "when": row[2]} for row in rows if len(row) == 3]

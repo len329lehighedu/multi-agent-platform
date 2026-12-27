@@ -129,7 +129,8 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
 - Large modules: above about 40,000 characters of source, the Builder first chooses files from a map
   (each file with its size, docstring and definitions) and reads only those (`build.files_read`).
 - Through the API a project can instead point at a developer's own folder (see api-contract.md); the
-  platform then reads git status and diffs only and never commits.
+  platform then reads git status and diffs only; it commits, pulls and pushes only when the developer clicks (see Team work
+  in the API contract).
 
 ## Projects and features
 
