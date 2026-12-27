@@ -511,6 +511,95 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 
 
 /* ---------- responsive ---------- */
+/* Guided setup: the brief reads like a planning sheet. Features and questions are real form controls; the
+   developer's own changes are the only thing that turns blue. One sticky action bar at the bottom. */
+.status[data-phase=brief] { color: var(--amber-ink); } .status[data-phase=brief]::before { background: var(--amber); }
+.stages[data-phase=brief] li.current { color: var(--amber-ink); }
+.stages[data-phase=brief] li.current::before { border-color: var(--amber); background: var(--amber); }
+.brief-panel { display: flex; flex-direction: column; }
+.brief { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.brief-body { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; align-content: start; padding: 22px clamp(16px, 3vw, 32px) 32px; }
+.brief-body > * { max-width: 780px; min-width: 0; }
+.brief.is-busy .brief-body { opacity: .55; pointer-events: none; transition: opacity .2s var(--ease); }
+.brief-head h2 { margin: 0 0 6px; font-size: 22px; line-height: 1.25; letter-spacing: -.01em; }
+.brief-head h2:focus { outline: none; }
+.brief-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; color: var(--muted); font-size: 13px; }
+.brief-hurry { margin: 12px 0 0; color: var(--ink); font-size: 13.5px; }
+.brief-tag { display: inline-flex; align-items: center; padding: 0 8px; border: 1px solid transparent; border-radius: 99px; font-size: 11.5px; font-weight: 650; line-height: 19px; white-space: nowrap; }
+.brief-tag.amber { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-ink); }
+.brief-tag.green { border-color: #bfdccc; background: var(--green-soft); color: var(--green); }
+.brief-tag.blue { border-color: #c9dcf3; background: var(--blue-soft); color: var(--blue-ink); }
+.brief-section h3 { margin: 0 0 4px; font-size: 15.5px; }
+.brief-sub { margin: 0 0 4px; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.brief-text { margin: 0; max-width: 70ch; }
+.brief-section:has(.brief-changes) { padding: 14px 16px; border: 1px solid #c9dcf3; border-radius: 12px; background: var(--blue-soft); }
+.brief-changes { display: grid; gap: 4px; margin: 6px 0 8px; padding: 0; list-style: none; font-size: 14px; }
+.brief-changes li { display: flex; gap: 8px; align-items: flex-start; }
+.brief-changes .icon { margin-top: 3px; color: var(--blue-ink); }
+.brief-list { margin: 4px 0 0; padding-left: 18px; font-size: 14px; }
+.brief-list li + li { margin-top: 3px; }
+.brief-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 22px 32px; }
+
+.brief-group { margin: 16px 0 0; padding: 0; border: 0; min-width: 0; }
+.brief-group legend { margin-bottom: 8px; padding: 0; font-weight: 650; font-size: 13.5px; }
+.feature-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 8px; }
+.legend-note { margin-left: 8px; color: var(--muted); font-weight: 400; }
+.feature { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); cursor: pointer; transition: border-color .15s var(--ease), background .15s var(--ease); }
+.feature:hover { border-color: var(--line-2); }
+.feature:has(input:checked) { border-color: var(--blue); background: #fff; box-shadow: var(--shadow-1); }
+.feature:has(input:focus-visible), .option:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
+.feature input, .option input, .q-unsure input { margin: 3px 0 0; accent-color: var(--blue); }
+.feature input:focus-visible, .option input:focus-visible { outline: none; }
+.feature-text { display: grid; gap: 2px; min-width: 0; }
+.feature-title { font-weight: 650; font-size: 14px; color: var(--muted); }
+.feature:has(input:checked) .feature-title { color: var(--ink); }
+.feature-why { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+
+.q-group { margin-top: 16px; }
+.q-group-title { margin: 0 0 8px; color: var(--muted); font-size: 13px; font-weight: 650; }
+.question { margin: 0 0 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; min-width: 0; }
+.question > legend { float: left; width: 100%; padding: 0; font-weight: 650; font-size: 14.5px; line-height: 1.4; }
+.question > legend + * { clear: both; }
+.q-multi { margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.q-why { margin: 2px 0 10px; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.q-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 6px; }
+.option { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; transition: border-color .15s var(--ease), background .15s var(--ease); }
+.option:hover { border-color: var(--line-2); }
+.option:has(input:checked) { border-color: var(--blue); background: var(--blue-soft); }
+.option:has(input:disabled) { cursor: default; }
+.opt-text { display: grid; gap: 1px; min-width: 0; }
+.opt-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 600; font-size: 14px; }
+.opt-explain { color: var(--muted); font-size: 12.5px; }
+.q-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-top: 10px; }
+.q-other { flex: 1 1 260px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.q-other-label { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.q-other input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: #fff; font-size: 14px; }
+.q-other input:focus, .brief-notes textarea:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-ring); }
+.q-other input::placeholder, .brief-notes textarea::placeholder { color: var(--faint); }
+.q-unsure { display: inline-flex; align-items: center; gap: 7px; color: var(--ink); font-size: 13.5px; cursor: pointer; white-space: nowrap; }
+.q-unsure input { margin: 0; }
+.question.is-unsure { background: var(--panel-2); }
+.question.is-unsure .q-options, .question.is-unsure .q-other { opacity: .5; }
+.brief-answers { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 6px 18px; margin: 6px 0 0; font-size: 14px; }
+.brief-answers dt { color: var(--muted); }
+.brief-answers dd { margin: 0; font-weight: 600; }
+.brief-notes label { display: block; margin-bottom: 6px; font-weight: 650; font-size: 15px; }
+.brief-notes textarea { width: 100%; min-height: 76px; padding: 9px 12px; border: 1px solid var(--line-2); border-radius: 10px; background: #fff; font: 14px/1.5 var(--sans); resize: vertical; }
+.brief input:disabled, .brief textarea:disabled { cursor: not-allowed; }
+.brief-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px clamp(16px, 3vw, 32px); border-top: 1px solid var(--line); background: var(--panel); }
+.brief-hint { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 13px; }
+.brief-actions button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* The new-run guide: a few words on what helps, and starters that only fill the box. */
+.empty.guide { max-width: 440px; margin-top: 7%; text-align: left; }
+.empty.guide h2 { font-size: 20px; }
+.guide-lead { margin: 0 0 16px; }
+.guide-label { margin: 0 0 4px; color: var(--ink); font-size: 13px; font-weight: 650; }
+.guide-points { display: grid; gap: 1px; margin: 0 0 16px; padding-left: 18px; font-size: 13.5px; }
+.starters { display: grid; gap: 6px; }
+.starter { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: #fff; color: var(--ink); font-size: 13.5px; text-align: left; transition: border-color .15s var(--ease), background .15s var(--ease); }
+.starter:hover { border-color: var(--blue); background: var(--blue-soft); }
+
 @media (max-width: 1200px) {
   .home-grid { grid-template-columns: 300px minmax(0, 1fr); }
   .stages li { font-size: 0; gap: 0; }
@@ -539,6 +628,8 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
   .chat { min-height: 520px; max-height: 80vh; }
   .panel { min-height: 420px; }
   .files-panel { grid-template-columns: 1fr; }
+  .brief-body { overflow: visible; }
+  .brief-actions { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 -6px 16px rgba(15, 23, 34, .06); }
   .tabs { flex-wrap: wrap; }
   .home { padding: 20px 14px 32px; }
   .lab-bar h1 { font-size: 24px; }

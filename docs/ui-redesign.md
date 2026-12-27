@@ -144,6 +144,32 @@ UI sends the developer to start over (owner feedback, December 2026):
   blank run with `prefill` as the goal; `wait` has no button and reads as the hint line. The run bar
   reads "Stopped", and its long form "The agents stopped. Keep going, or give them a hint." Each action's `hint` shows under the buttons for the focused or hovered one.
 
+## Guided setup (December 2026)
+
+Most people type a thin prompt and are not sure yet what they want. A new run now plans with them first
+(contract: docs/team-and-setup-design.md). The aim is one or two minutes with a knowledgeable colleague.
+
+- New run: the bare prompt box gets a light guide instead of a long form. It has one line on what helps
+  (topic or method, who it is for, data, what learners should be able to do) and three example starters
+  that only fill the box. Change and feature runs keep their own short text.
+- The console sends `setup: true` for every run that plans first, so not for "Change this module". A
+  `brief.proposed` event opens a Brief tab (first in the workspace) and an amber gate in the composer with
+  "Open the brief".
+- The brief, top to bottom: the topic, round and status; one line for someone in a hurry (the recommended
+  answers are already picked); what the agents understood; from round 2, what changed since the round
+  before (computed in the console from the two briefs); features grouped core, recommended and advanced,
+  each a checkbox card with its one-line why; questions grouped as fieldsets, with options side by side
+  where they fit, the recommendation preselected and tagged, "Pick any" where several answers are allowed,
+  and a "Something else" field and "I don't know yet" on every question; assumptions and what is left out;
+  one notes field. A sticky bar holds "Ask me more / update" (refine, off in round 3) and
+  "Looks right, make the plan" (confirm).
+- A chat message while the brief is open goes out as refine, with the form's current choices and the text
+  as notes, so typing never throws the ticks away.
+- What the developer changes is stored per run in localStorage (only what they touched), so a reload keeps
+  it and the next round keeps their answers to questions it still asks. A question they were unsure about
+  takes the new recommendation. Confirming clears it.
+- After confirm the tab reads as a short record: the features kept and dropped, each answer, the notes.
+
 ## Accessibility
 
 - Keyboard: tabs follow the ARIA tab pattern (arrow keys, Home, End); activity groups are native

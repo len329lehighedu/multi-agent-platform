@@ -1,7 +1,6 @@
 const $ = (selector) => document.querySelector(selector);
 const SVG = 'http://www.w3.org/2000/svg';
 const STAGES = ['intake', 'planning', 'architecture', 'building', 'qa', 'review'];
-const EXAMPLE = 'Build a module where learners fit a SINDy model to noisy pendulum data, test it on held-out data, and predict future motion.';
 const HUB = { id: 'project_manager', name: 'Project Manager', role: 'Scopes, routes, owns the plan' };
 const SPECIALISTS = [
   { id: 'researcher', name: 'Researcher', role: 'Model, inputs, algorithm' },
@@ -15,7 +14,7 @@ const LABELS = { idle: 'Idle', running: 'Working', waiting: 'Needs you', done: '
 const STAGE_LABELS = { intake: 'Scope', planning: 'Plan', architecture: 'Design', building: 'Build', qa: 'Test', review: 'Review' };
 const TONE_ICON = { blue: 'arrow', green: 'check', amber: 'alert', red: 'x', '': 'dot' };
 
-const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {}, eventTime: null, failure: null, pendingFailure: null, pendingMessages: new Map(), replayUntil: 0 };
+const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {}, eventTime: null, failure: null, pendingFailure: null, pendingMessages: new Map(), replayUntil: 0, brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null };
 
 function icon(name, className = '') {
   const node = svg('svg', { class: `icon ${className}`.trim(), 'aria-hidden': 'true' });
@@ -444,6 +443,7 @@ function setPhase(phase, hint = '') {
   $('#prompt').disabled = locked;
   $('#send').disabled = locked;
   $('#plan-gate').hidden = phase !== 'plan';
+  $('#brief-gate').hidden = phase !== 'brief';
   if (phase !== 'failed') state.canRetry = false;
   // Without a card (a run reopened mid-failure, an older event), Retry still gets one.
   if (phase === 'failed' && !state.failure) {
@@ -462,6 +462,7 @@ function setPhase(phase, hint = '') {
     idle: 'Ready',
     running: 'Agents are working…',
     waiting: 'Waiting for your answer',
+    brief: 'The agents drafted a brief. Tick the features and answer what you can.',
     plan: 'Plan ready. Approve it to start the build.',
     built: 'Module built. Describe a change, or start a new run.',
     criterion: 'A threshold needs your decision.',
@@ -475,8 +476,9 @@ function setPhase(phase, hint = '') {
   $('#module-busy').hidden = !(phase === 'running' && state.project?.versions);
   syncEditor();
   $('#prompt').placeholder = {
-    idle: 'Describe the module: what learners explore, the data, the method, how you will know it works…',
+    idle: 'What should learners explore? A sentence is enough.',
     waiting: 'Type your answer…',
+    brief: 'Or say it in your own words: the agents update the brief.',
     running: 'Agents are working. You can answer when they ask.',
     plan: 'The chat reopens after you approve the plan, or start a new run.',
     criterion: 'Decide on the threshold above.',
@@ -489,7 +491,7 @@ function setPhase(phase, hint = '') {
 }
 
 /* ---------- workspace: tabs, live module, files, collapsible chat ---------- */
-const TABS = ['module', 'checks', 'agents', 'files', 'usage'];
+const TABS = ['brief', 'module', 'checks', 'agents', 'files', 'usage'];
 
 function showTab(name) {
   state.tab = name;
@@ -508,11 +510,12 @@ function showTab(name) {
 
 // ARIA tab pattern: arrows, Home and End move between tabs and select them.
 function tabKeys(event) {
-  const at = TABS.indexOf(state.tab);
-  const next = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: TABS.length - 1 }[event.key];
+  const shown = TABS.filter((tab) => !$(`#tab-${tab}`).hidden);
+  const at = shown.indexOf(state.tab);
+  const next = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: shown.length - 1 }[event.key];
   if (next === undefined) return;
   event.preventDefault();
-  const name = TABS[(next + TABS.length) % TABS.length];
+  const name = shown[(next + shown.length) % shown.length];
   showTab(name);
   $(`#tab-${name}`).focus();
 }
@@ -538,7 +541,7 @@ function setChat(open) {
 }
 
 // The run bar shows a short state; screen readers hear the full sentence.
-const STATUS_SHORT = { idle: 'Ready', running: 'Working', waiting: 'Needs your answer', plan: 'Plan to approve',
+const STATUS_SHORT = { idle: 'Ready', running: 'Working', waiting: 'Needs your answer', brief: 'Brief to review', plan: 'Plan to approve',
   built: 'Built', criterion: 'Decision needed', failed: 'Stopped' };
 function setRunStatus(long, short = STATUS_SHORT[state.phase] || long) {
   $('#status-short').textContent = short;
@@ -1137,6 +1140,31 @@ function handle(event) {
       setNode(hub, 'running', 'Coordinating');
       addTimeline('Workflow started', 'blue', `Steps: ${[...new Set(data.steps)].map((id) => NAMES[id]).join(' → ')}`);
       break;
+    case 'brief.proposed': {
+      const brief = data.brief || data;
+      state.briefs[brief.round] = brief;
+      state.brief = { ...brief, status: 'proposed' };
+      state.briefBusy = null;
+      renderBrief();
+      setNode(hub, 'waiting', 'Needs you');
+      addTimeline(brief.round > 1 ? `Brief updated (round ${brief.round})` : `${NAMES[hub]} drafted a brief`, 'amber',
+        `${plural(brief.features.length, 'feature')} to tick${brief.questions.length ? ` · ${plural(brief.questions.length, 'question')}` : ''}`);
+      $('#brief-gate-title').textContent = brief.round > 1 ? `The agents updated the brief (round ${brief.round})` : 'The agents drafted a brief';
+      setPhase('brief');
+      // Live, or the open brief of a reopened run: show it. An older round replayed from history stays put.
+      if (event.sequence > state.replayUntil || brief.round === state.briefRound) showTab('brief');
+      break;
+    }
+    case 'brief.confirmed':
+      if (state.brief) state.brief.status = 'confirmed';
+      if (data.features || data.answers) state.briefConfirmed = { ...state.briefConfirmed, ...data };
+      state.briefBusy = null;
+      if (event.sequence > state.replayUntil) dropDraft();
+      renderBrief();
+      setNode(hub, 'running', 'Writing plan');
+      addTimeline('You confirmed the brief', 'blue', 'The agents plan the module from it.');
+      setPhase('running');
+      break;
     case 'run.stage_changed':
       renderStages(data.to);
       break;
@@ -1351,17 +1379,398 @@ function openStream(after) {
   source.addEventListener('end', () => source.close());
 }
 
+/* ---------- guided setup: the brief ---------- */
+// A run started with setup: true answers the first message with a brief (brief.proposed): what the agents
+// understood, features to tick and questions with a recommended answer. What the developer changes is kept
+// per run in localStorage until they confirm, so a reload or the next round never loses it.
+const LEVELS = [
+  ['core', 'Core', 'The lesson needs these.'],
+  ['recommended', 'Recommended', 'Worth having. Untick to keep the module small.'],
+  ['advanced', 'Advanced', 'For a deeper module; each one adds build time.'],
+];
+const BRIEF_ROUNDS = 3;
+const briefKey = () => `mf-brief:${state.runId}`;
+
+function loadDraft() {
+  try { return JSON.parse(localStorage.getItem(briefKey())) || {}; } catch { return {}; }
+}
+
+function storeDraft(draft) {
+  try { localStorage.setItem(briefKey(), JSON.stringify(draft)); } catch { /* storage off: choices last until a reload */ }
+}
+
+function dropDraft() {
+  try { localStorage.removeItem(briefKey()); } catch { /* nothing stored */ }
+}
+
+// What the form shows: the developer's own changes where they still fit this round, else the brief's defaults.
+// A question they were unsure about takes the agents' new recommendation.
+function briefChoices(brief) {
+  const draft = loadDraft();
+  const sameRound = draft.round === brief.round;
+  const features = Object.fromEntries(brief.features.map((f) => [f.id, draft.features && f.id in draft.features ? draft.features[f.id] : !!f.selected]));
+  const answers = {};
+  brief.questions.forEach((q) => {
+    const known = new Set(q.options.map((o) => o.value));
+    const mine = draft.answers?.[q.id] && !(draft.unsure || []).includes(q.id) ? draft.answers[q.id].filter((v) => known.has(v)) : null;
+    answers[q.id] = mine ?? q.recommended.filter((v) => known.has(v));
+    if (!q.multiple) answers[q.id] = answers[q.id].slice(0, 1);
+  });
+  return { features, answers, other: draft.other || {}, unsure: sameRound ? draft.unsure || [] : [], notes: sameRound ? draft.notes || '' : '' };
+}
+
+function briefTag(text, tone) {
+  return el('span', `brief-tag ${tone}`, text);
+}
+
+function briefSection(title, note) {
+  const section = el('section', 'brief-section');
+  const id = `brief-${title.toLowerCase().replace(/[^a-z]+/g, '-')}`;
+  const heading = el('h3', '', title);
+  heading.id = id;
+  section.setAttribute('aria-labelledby', id);
+  section.append(heading);
+  if (note) section.append(el('p', 'brief-sub', note));
+  return section;
+}
+
+function briefList(items, empty) {
+  const list = el('ul', 'brief-list');
+  (items.length ? items : [empty]).forEach((text) => list.append(el('li', items.length ? '' : 'muted', text)));
+  return list;
+}
+
+// Round 2 and later: what the agents changed since the round before, from the two briefs.
+function briefChanges(before, now) {
+  const items = [];
+  const titles = (list) => new Map(list.map((x) => [x.id, x]));
+  const oldF = titles(before.features);
+  const newF = titles(now.features);
+  now.features.filter((f) => !oldF.has(f.id)).forEach((f) => items.push(['plus', `New feature: ${f.title}`]));
+  before.features.filter((f) => !newF.has(f.id)).forEach((f) => items.push(['minus', `Feature dropped: ${f.title}`]));
+  const oldQ = titles(before.questions);
+  const newQ = titles(now.questions);
+  before.questions.filter((q) => !newQ.has(q.id)).forEach((q) => items.push(['check', `Settled for you: ${q.question}`]));
+  now.questions.filter((q) => !oldQ.has(q.id)).forEach((q) => items.push(['help', `New question: ${q.question}`]));
+  now.questions.filter((q) => oldQ.has(q.id) && String(oldQ.get(q.id).recommended) !== String(q.recommended))
+    .forEach((q) => items.push(['edit', `New recommendation for: ${q.question}`]));
+  if (before.understanding !== now.understanding) items.push(['edit', 'Their understanding of the module is updated (above).']);
+  now.assumptions.filter((a) => !before.assumptions.includes(a)).forEach((a) => items.push(['plus', `Assumption: ${a}`]));
+  now.out_of_scope.filter((a) => !before.out_of_scope.includes(a)).forEach((a) => items.push(['minus', `Left out: ${a}`]));
+  return items;
+}
+
+function renderFeatures(brief, choices, open) {
+  const section = briefSection('Features', open ? 'Untick what you do not want. Every feature you keep becomes a check the Tester runs.' : '');
+  LEVELS.forEach(([level, name, note]) => {
+    const features = brief.features.filter((f) => (f.level || 'recommended') === level);
+    if (!features.length) return;
+    const group = el('fieldset', `brief-group level-${level}`);
+    const legend = el('legend', '', name);
+    legend.append(el('span', 'legend-note', note));
+    const list = el('div', 'feature-list');
+    group.append(legend, list);
+    features.forEach((feature) => {
+      const row = el('label', 'feature');
+      const box = el('input');
+      Object.assign(box, { type: 'checkbox', checked: choices.features[feature.id], disabled: !open });
+      box.dataset.feature = feature.id;
+      const text = el('span', 'feature-text');
+      text.append(el('span', 'feature-title', feature.title), el('span', 'feature-why', feature.why || ''));
+      row.append(box, text);
+      list.append(row);
+    });
+    section.append(group);
+  });
+  return section;
+}
+
+function renderQuestion(question, choices, open) {
+  const box = el('fieldset', 'question');
+  box.dataset.question = question.id;
+  const legend = el('legend', 'q-title', question.question);
+  if (question.multiple) legend.append(el('span', 'q-multi', 'Pick any'));
+  box.append(legend);
+  if (question.why) {
+    const why = el('p', 'q-why', question.why);
+    why.id = `why-${question.id}`;
+    box.setAttribute('aria-describedby', why.id);
+    box.append(why);
+  }
+  const unsure = choices.unsure.includes(question.id);
+  const options = el('div', 'q-options');
+  question.options.forEach((option) => {
+    const row = el('label', 'option');
+    const input = el('input');
+    Object.assign(input, { type: question.multiple ? 'checkbox' : 'radio', name: `q-${question.id}`, value: option.value,
+      checked: choices.answers[question.id].includes(option.value), disabled: !open || unsure });
+    const text = el('span', 'opt-text');
+    const label = el('span', 'opt-label', option.label);
+    if (question.recommended.includes(option.value)) label.append(briefTag('Recommended', 'blue'));
+    text.append(label);
+    if (option.explain) text.append(el('span', 'opt-explain', option.explain));
+    row.append(input, text);
+    options.append(row);
+  });
+  box.append(options);
+  const extra = el('div', 'q-extra');
+  const otherRow = el('label', 'q-other');
+  const other = el('input');
+  Object.assign(other, { type: 'text', value: choices.other[question.id] || '', placeholder: question.multiple ? 'Add your own' : 'Your own answer',
+    maxLength: 300, disabled: !open || unsure, autocomplete: 'off' });
+  other.dataset.other = question.id;
+  otherRow.append(el('span', 'q-other-label', 'Something else'), other);
+  const unsureRow = el('label', 'q-unsure');
+  const toggle = el('input');
+  Object.assign(toggle, { type: 'checkbox', checked: unsure, disabled: !open });
+  toggle.dataset.unsure = question.id;
+  unsureRow.append(toggle, 'I don\u2019t know yet');
+  extra.append(otherRow, unsureRow);
+  box.append(extra);
+  box.classList.toggle('is-unsure', unsure);
+  return box;
+}
+
+function renderQuestions(brief, choices, open) {
+  const section = briefSection('Questions', 'Answer what you can. Anything you leave takes the recommended choice; \u201cI don\u2019t know yet\u201d asks the agents to suggest one.');
+  const groups = [...new Set(brief.questions.map((q) => q.group || 'Other'))];
+  groups.forEach((name) => {
+    const group = el('div', 'q-group');
+    group.append(el('h4', 'q-group-title', name));
+    brief.questions.filter((q) => (q.group || 'Other') === name).forEach((q) => group.append(renderQuestion(q, choices, open)));
+    section.append(group);
+  });
+  return section;
+}
+
+// A confirmed brief reads as a short record: what is in, what was answered, what was left out.
+function renderBriefRecord(brief, body) {
+  const picked = state.briefConfirmed || briefChoices(brief);
+  const kept = brief.features.filter((f) => picked.features?.[f.id] ?? f.selected);
+  const dropped = brief.features.filter((f) => !kept.includes(f));
+  const features = briefSection('Features');
+  features.append(briefList(kept.map((f) => f.title), 'None'));
+  if (dropped.length) features.append(el('p', 'brief-sub', `Not included: ${dropped.map((f) => f.title).join(', ')}.`));
+  body.append(features);
+  if (brief.questions.length) {
+    const answers = briefSection('Answers');
+    const list = el('dl', 'brief-answers');
+    brief.questions.forEach((q) => {
+      const values = picked.answers?.[q.id];
+      const labels = q.options.filter((o) => (values?.length ? values : q.recommended).includes(o.value)).map((o) => o.label);
+      const own = picked.other?.[q.id];
+      let text = [...labels, ...(own ? [own] : [])].join(', ');
+      if ((picked.unsure || []).includes(q.id)) text = 'Left to the agents';
+      else if (!values?.length && !own) text = `${text} (recommended)`;
+      list.append(el('dt', '', q.question), el('dd', '', text || '\u2014'));
+    });
+    answers.append(list);
+    body.append(answers);
+  }
+  if (picked.notes) {
+    const notes = briefSection('Your notes');
+    notes.append(el('p', 'brief-text', picked.notes));
+    body.append(notes);
+  }
+}
+
+function renderBrief() {
+  const brief = state.brief;
+  const body = $('#brief-body');
+  $('#tab-brief').hidden = !brief;
+  if (!brief) {
+    body.replaceChildren();
+    return;
+  }
+  const busy = !!state.briefBusy;
+  const open = brief.status === 'proposed' && !busy;
+  const confirmed = brief.status === 'confirmed';
+  const choices = briefChoices(brief);
+  body.replaceChildren();
+  $('#brief-form').classList.toggle('is-busy', busy);
+  $('#brief-form').setAttribute('aria-busy', String(busy));
+
+  const head = el('header', 'brief-head');
+  const title = el('h2', 'brief-topic', brief.topic || 'Your module');
+  title.id = 'brief-topic';
+  title.tabIndex = -1;
+  const meta = el('p', 'brief-meta');
+  meta.append(confirmed ? briefTag('Confirmed', 'green') : busy ? briefTag('Updating', 'blue') : briefTag('Needs your choices', 'amber'),
+    `Round ${brief.round} of up to ${BRIEF_ROUNDS} \u00b7 drafted by the Project Manager`);
+  head.append(title, meta);
+  if (open) head.append(el('p', 'brief-hurry', 'In a hurry? The recommended choices are already picked: press \u201cLooks right, make the plan\u201d.'));
+  if (confirmed) head.append(el('p', 'brief-hurry', 'The agents plan the module from this brief. Nothing is built until you approve the plan.'));
+  body.append(head);
+
+  const understood = briefSection('What the agents understood');
+  understood.append(el('p', 'brief-text', brief.understanding || ''));
+  body.append(understood);
+
+  const before = state.briefs[brief.round - 1];
+  if (before && !confirmed) {
+    const changes = briefSection(`What changed since round ${brief.round - 1}`);
+    const items = briefChanges(before, brief);
+    const list = el('ul', 'brief-changes');
+    if (!items.length) list.append(el('li', 'muted', 'No changes to the features or questions. Your choices are kept.'));
+    items.forEach(([name, text]) => {
+      const item = el('li');
+      item.append(icon(name), el('span', '', text));
+      list.append(item);
+    });
+    changes.append(list);
+    if (items.length) changes.append(el('p', 'brief-sub', 'Your earlier choices are kept where the question is the same.'));
+    body.append(changes);
+  }
+
+  if (confirmed) renderBriefRecord(brief, body);
+  else {
+    body.append(renderFeatures(brief, choices, open));
+    if (brief.questions.length) body.append(renderQuestions(brief, choices, open));
+  }
+
+  const scope = el('div', 'brief-two');
+  const assumptions = briefSection('Assumptions', open ? 'Correct any of these in the notes.' : '');
+  assumptions.append(briefList(brief.assumptions || [], 'None'));
+  const out = briefSection('Left out');
+  out.append(briefList(brief.out_of_scope || [], 'Nothing'));
+  scope.append(assumptions, out);
+  body.append(scope);
+
+  if (!confirmed) {
+    const notes = el('div', 'brief-notes');
+    const label = el('label', '', 'Notes for the agents');
+    label.htmlFor = 'brief-notes';
+    const area = el('textarea');
+    Object.assign(area, { id: 'brief-notes', rows: 3, maxLength: 2000, value: choices.notes, disabled: !open,
+      placeholder: 'Anything the brief missed, or something to change' });
+    notes.append(label, area);
+    body.append(notes);
+  }
+  $('#brief-actions').hidden = confirmed;
+  syncBriefActions();
+}
+
+function syncBriefActions() {
+  const brief = state.brief;
+  if (!brief) return;
+  const open = brief.status === 'proposed' && !state.briefBusy;
+  const last = brief.round >= BRIEF_ROUNDS;
+  $('#brief-confirm').disabled = !open;
+  $('#brief-refine').disabled = !open || last;
+  const unsure = document.querySelectorAll('#brief-body [data-unsure]:checked').length;
+  let hint = 'Anything you leave takes the recommended choice.';
+  if (state.briefBusy === 'refine') hint = 'The agents are updating the brief\u2026';
+  else if (state.briefBusy === 'confirm') hint = 'Starting the plan\u2026';
+  else if (last) hint = 'This is the last round: make the plan, or add notes and the agents take them into the plan.';
+  else if (unsure) hint = `You are unsure about ${plural(unsure, 'question')}: \u201cAsk me more\u201d gets a suggestion first.`;
+  $('#brief-hint').textContent = hint;
+}
+
+function collectBrief() {
+  const body = $('#brief-body');
+  const features = {};
+  body.querySelectorAll('[data-feature]').forEach((box) => { features[box.dataset.feature] = box.checked; });
+  const answers = {};
+  const other = {};
+  const unsure = [];
+  state.brief.questions.forEach((q) => {
+    const box = body.querySelector(`[data-question="${CSS.escape(q.id)}"]`);
+    if (!box) return;
+    if (box.querySelector('[data-unsure]').checked) unsure.push(q.id);
+    else answers[q.id] = [...box.querySelectorAll('input[name^="q-"]:checked')].map((input) => input.value);
+    const text = box.querySelector('[data-other]').value.trim();
+    if (text) other[q.id] = text;
+  });
+  return { features, answers, other, unsure, notes: $('#brief-notes')?.value.trim() || '' };
+}
+
+// Keep only what the developer changed, so the agents' next round can still move the rest.
+function saveBriefInput(target) {
+  const brief = state.brief;
+  const draft = loadDraft();
+  const now = collectBrief();
+  draft.round = brief.round;
+  draft.features = { ...(draft.features || {}) };
+  draft.answers = { ...(draft.answers || {}) };
+  if (target?.dataset.feature) draft.features[target.dataset.feature] = target.checked;
+  const box = target?.closest('[data-question]');
+  if (box) {
+    const id = box.dataset.question;
+    if (target.name?.startsWith('q-')) draft.answers[id] = now.answers[id] || [];
+  }
+  Object.assign(draft, { other: now.other, unsure: now.unsure, notes: now.notes });
+  storeDraft(draft);
+}
+
+function briefInput(event) {
+  const target = event.target;
+  const box = target.closest('[data-question]');
+  if (box && target.dataset.unsure !== undefined) {
+    box.classList.toggle('is-unsure', target.checked);
+    box.querySelectorAll('input[name^="q-"], [data-other]').forEach((input) => { input.disabled = target.checked; });
+  }
+  // One answer per single-choice question: typing your own replaces the picked option, and picking one clears yours.
+  if (box && !box.querySelector('input[type=checkbox][name^="q-"]')) {
+    if (target.dataset.other !== undefined && target.value.trim()) box.querySelectorAll('input[name^="q-"]').forEach((input) => { input.checked = false; });
+    if (target.name?.startsWith('q-') && target.checked) box.querySelector('[data-other]').value = '';
+  }
+  saveBriefInput(target);
+  syncBriefActions();
+}
+
+function questionText(id) {
+  return state.brief.questions.find((q) => q.id === id)?.question || id;
+}
+
+// said: a chat message sent while the brief is open; it travels as notes with the form's choices.
+async function submitBrief(action, said = '') {
+  const choices = collectBrief();
+  const ownAnswers = Object.entries(choices.other).map(([id, text]) => `My answer to “${questionText(id)}”: ${text}`);
+  const notes = [said, choices.notes, ...ownAnswers].filter(Boolean).join('\n').slice(0, 4000);
+  state.briefBusy = action;
+  renderBrief();
+  setPhase('running');
+  setRunStatus(action === 'confirm' ? 'Brief confirmed. The agents start the plan\u2026' : 'The agents are updating the brief\u2026', 'Working');
+  try {
+    await api(`/api/v1/runs/${state.runId}/brief`, { method: 'POST', body: JSON.stringify({
+      action, features: choices.features, answers: choices.answers, unsure: choices.unsure, other: choices.other, notes }) });
+    if (action === 'confirm') {
+      state.briefConfirmed = choices;
+      dropDraft();
+    } else {
+      const draft = loadDraft();
+      storeDraft({ ...draft, notes: '' });
+    }
+    openStream(state.cursor);
+  } catch (error) {
+    state.briefBusy = null;
+    renderBrief();
+    setPhase('brief');
+    showError(error.message);
+  }
+}
+
+function openBrief() {
+  showTab('brief');
+  $('#brief-topic')?.focus({ preventScroll: true });
+  $('#panel-brief').scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+
 /* ---------- actions ---------- */
 function emptyState() {
   const node = $('#empty-template').content.cloneNode(true);
+  const plain = () => {
+    node.querySelector('.empty').classList.remove('guide');
+    node.querySelectorAll('.guide-label, .guide-points, .starters').forEach((part) => part.remove());
+  };
   if (state.project?.has_module && !state.project?.versions) {
     node.querySelector('h2').textContent = `Change ${state.project.name}`;
+    plain();
     node.querySelector('p').textContent = 'Change this module: the Builder edits the files directly and the tests run. New feature: the agents research and plan it first. Edits happen in the platform\'s copy; download the .zip to take them home.';
   } else if (state.project?.versions > 0) {
+    plain();
     node.querySelector('h2').textContent = 'Describe a feature to add';
     node.querySelector('p').textContent = 'The agents research and plan the feature first, exactly like the first build, using the module that already exists in this project.';
-  } else if (state.project) {
-    node.querySelector('h2').textContent = `Describe the module for ${state.project.name}`;
   }
   return node;
 }
@@ -1378,7 +1787,9 @@ function resetConsole() {
   state.approved = false;
   state.built = false;
   state.canRetry = false;
-  Object.assign(state, { runId: null, cursor: 0, shown: new Set(), queue: Promise.resolve(), pendingMessages: new Map(), replayUntil: 0 });
+  Object.assign(state, { runId: null, cursor: 0, shown: new Set(), queue: Promise.resolve(), pendingMessages: new Map(), replayUntil: 0,
+    brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null });
+  renderBrief();
   $('#messages').replaceChildren(emptyState());
   $('#prompt').value = '';
   buildGraph();
@@ -1862,12 +2273,17 @@ async function send(event) {
   const content = $('#prompt').value.trim();
   if (!content) return;
   const previous = state.phase;
+  if (previous === 'brief') {
+    $('#prompt').value = '';
+    return submitBrief('refine', content);
+  }
   if (previous === 'built' && document.querySelector('input[name=mode]:checked').value === 'feature') resetConsole();
   setPhase('running');
   try {
     if (!state.runId) {
       const mode = !$('#mode-row').hidden ? document.querySelector('input[name=mode]:checked').value : null;
-      const run = await api('/api/v1/runs', { method: 'POST', body: JSON.stringify({ goal: content, project_id: state.projectId, mode }) });
+      // Everything that plans first starts with the guided setup; a direct change to an existing module does not.
+      const run = await api('/api/v1/runs', { method: 'POST', body: JSON.stringify({ goal: content, project_id: state.projectId, mode, setup: mode !== 'change' }) });
       state.runId = run.id;
       syncUrl();
       scheduleRefresh();
@@ -1889,6 +2305,7 @@ async function restore(runId) {
     populateRuns();
     state.pendingMessages = new Map(run.messages.map((m) => [m.id, m]));
     state.replayUntil = run.events.at(-1)?.sequence ?? 0;
+    state.briefRound = run.brief?.status === 'proposed' ? run.brief.round : null;
     flushPending(0);
     openStream(0);
   } catch (error) {
@@ -1932,6 +2349,11 @@ async function init() {
     if (!document.fullscreenElement && document.body.classList.contains('full-view')) setFullView(false);
   });
   $('#editor-save').addEventListener('click', saveFile);
+  $('#brief-form').addEventListener('submit', (e) => { e.preventDefault(); if (!$('#brief-confirm').disabled) submitBrief('confirm'); });
+  $('#brief-refine').addEventListener('click', () => submitBrief('refine'));
+  $('#brief-form').addEventListener('change', briefInput);
+  $('#brief-form').addEventListener('input', (e) => { if (e.target.matches('[data-other], textarea')) briefInput(e); });
+  $('#brief-open').addEventListener('click', openBrief);
   $('#editor-revert').addEventListener('click', revertEdit);
   $('#file-editor').addEventListener('input', syncEditor);
   $('#file-editor').addEventListener('keydown', (e) => {
@@ -1986,7 +2408,8 @@ async function init() {
   });
   // The example button is re-created by resetConsole(), so listen on the container.
   $('#messages').addEventListener('click', (e) => {
-    if (e.target.id === 'example') { $('#prompt').value = EXAMPLE; $('#prompt').focus(); }
+    const starter = e.target.closest('[data-starter]');
+    if (starter) { $('#prompt').value = starter.dataset.starter; $('#prompt').focus(); }
     const chip = e.target.closest('[data-open-file]');
     if (chip) openFromChat(chip.dataset.openFile);
   });

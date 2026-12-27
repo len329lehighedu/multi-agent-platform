@@ -19,6 +19,9 @@
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9.5 6.5h10M9.5 12h10M9.5 17.5h10"/><path d="M4.5 5.5l1.2 1.2 2-2.2M4.5 11l1.2 1.2 2-2.2"/><circle cx="5.6" cy="17.5" r="1"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L15.8 5a2 2 0 0 1 2.9 0l.3.3a2 2 0 0 1 0 2.9L8.7 18.5z"/><path d="M13.8 7l3.2 3.2"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/></symbol>
     <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6.5 3.5h11v17h-11z"/><path d="M9.5 8h5M9.5 11.5h5M9.5 15h3"/></symbol>
     <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/></symbol>
@@ -126,14 +129,17 @@
           <label class="toggle"><input type="checkbox" id="show-activity" checked> Agent activity</label>
         </div>
         <div id="messages" class="messages" aria-live="polite">
-          <div class="empty">
-            <h2>Describe a module to build</h2>
-            <p>The orchestrator hands the work to specialist agents. You will see every handoff on the right.</p>
-            <button id="example" class="ghost" type="button">Use an example prompt</button>
-          </div>
         </div>
         <form id="composer" class="composer">
           <div id="hint" class="gate amber" hidden><svg class="icon gate-icon"><use href="#i-help"/></svg><p id="hint-text" class="gate-text"></p></div>
+          <div id="brief-gate" class="gate amber" role="group" aria-labelledby="brief-gate-title" hidden>
+            <svg class="icon gate-icon"><use href="#i-list"/></svg>
+            <div class="gate-body">
+              <p id="brief-gate-title" class="gate-title">The agents drafted a brief</p>
+              <p id="brief-gate-text" class="gate-text">Tick the features and answer what you can. The recommended answers are already picked, so it can also go as it is.</p>
+              <div class="gate-actions"><button id="brief-open" class="ghost" type="button">Open the brief</button></div>
+            </div>
+          </div>
           <div id="plan-gate" class="gate amber" role="group" aria-labelledby="plan-gate-title" hidden>
             <svg class="icon gate-icon"><use href="#i-doc"/></svg>
             <div class="gate-body">
@@ -202,6 +208,7 @@
           <button id="full-exit" class="ghost small" type="button" aria-keyshortcuts="Escape"><svg class="icon"><use href="#i-shrink"/></svg>Exit full view <kbd>Esc</kbd></button>
         </div>
         <div class="tabs" role="tablist" aria-label="Workspace">
+          <button class="tab" role="tab" id="tab-brief" data-tab="brief" aria-controls="panel-brief" aria-selected="false" tabindex="-1" hidden>Brief</button>
           <button class="tab" role="tab" id="tab-module" data-tab="module" aria-controls="panel-module" aria-selected="false" tabindex="-1">Module</button>
           <button class="tab" role="tab" id="tab-checks" data-tab="checks" aria-controls="panel-checks" aria-selected="false" tabindex="-1">Checks <span id="checks-badge" class="tab-badge" hidden></span></button>
           <button class="tab" role="tab" id="tab-agents" data-tab="agents" aria-controls="panel-agents" aria-selected="true">Agents</button>
@@ -210,6 +217,16 @@
           <span id="preview-state" class="preview-state"></span>
           <button id="preview-reload" class="ghost small" type="button" hidden><svg class="icon"><use href="#i-refresh"/></svg>Reload</button>
           <button id="full-view" class="ghost small" type="button" title="Show only the module, filling the screen" hidden><svg class="icon"><use href="#i-expand"/></svg>Full view</button>
+        </div>
+        <div id="panel-brief" class="panel brief-panel" role="tabpanel" aria-labelledby="tab-brief" hidden>
+          <form id="brief-form" class="brief" novalidate>
+            <div id="brief-body" class="brief-body"></div>
+            <div id="brief-actions" class="brief-actions">
+              <p id="brief-hint" class="brief-hint" aria-live="polite"></p>
+              <button id="brief-refine" class="ghost" type="button">Ask me more / update</button>
+              <button id="brief-confirm" class="primary" type="submit">Looks right, make the plan</button>
+            </div>
+          </form>
         </div>
         <div id="panel-module" class="panel module-panel" role="tabpanel" aria-labelledby="tab-module" hidden>
           <iframe id="module-frame" title="Live module preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"></iframe>
@@ -265,10 +282,19 @@
     </div>
   </main>
   <template id="empty-template">
-    <div class="empty">
-      <h2>Describe a module to build</h2>
-      <p>The orchestrator hands the work to specialist agents. You will see every handoff on the right.</p>
-      <button id="example" class="ghost" type="button">Use an example prompt</button>
+    <div class="empty guide">
+      <h2>What should learners explore?</h2>
+      <p class="guide-lead">A sentence is enough. The agents ask the rest and draft a brief you can tick through in a minute or two.</p>
+      <p class="guide-label" id="guide-label">Worth mentioning, if you know</p>
+      <ul class="guide-points" aria-labelledby="guide-label">
+        <li>the topic or method</li><li>who it is for</li><li>data to use</li><li>what learners should be able to do</li>
+      </ul>
+      <p class="guide-label" id="starters-label">Or start from an example</p>
+      <div class="starters" role="group" aria-labelledby="starters-label">
+        <button class="starter" type="button" data-starter="Principal component analysis for first-year students">Principal component analysis for first-year students</button>
+        <button class="starter" type="button" data-starter="Projectile motion with air resistance, for high-school physics">Projectile motion with air resistance</button>
+        <button class="starter" type="button" data-starter="Build a module where learners fit a SINDy model to noisy pendulum data, test it on held-out data, and predict future motion.">Fit a SINDy model to pendulum data</button>
+      </div>
     </div>
   </template>
   <dialog id="delete-dialog" class="confirm-dialog" aria-labelledby="delete-title" aria-describedby="delete-text">
