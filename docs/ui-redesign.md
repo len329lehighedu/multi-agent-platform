@@ -144,6 +144,80 @@ UI sends the developer to start over (owner feedback, December 2026):
   blank run with `prefill` as the goal; `wait` has no button and reads as the hint line. The run bar
   reads "Stopped", and its long form "The agents stopped. Keep going, or give them a hint." Each action's `hint` shows under the buttons for the focused or hovered one.
 
+## Guided setup (December 2026)
+
+Most people type a thin prompt and are not sure yet what they want. A new run now plans with them first
+(contract: docs/team-and-setup-design.md). The aim is one or two minutes with a knowledgeable colleague.
+
+- New run: the bare prompt box gets a light guide instead of a long form. It has one line on what helps
+  (topic or method, who it is for, data, what learners should be able to do) and three example starters
+  that only fill the box. Change and feature runs keep their own short text.
+- The console sends `setup: true` for every run that plans first, so not for "Change this module". A
+  `brief.proposed` event opens a Brief tab (first in the workspace) and an amber gate in the composer with
+  "Open the brief".
+- The brief, top to bottom: the topic, round and status; one line for someone in a hurry (the recommended
+  answers are already picked); what the agents understood; from round 2, what changed since the round
+  before (computed in the console from the two briefs); features grouped core, recommended and advanced,
+  each a checkbox card with its one-line why; questions grouped as fieldsets, with options side by side
+  where they fit, the recommendation preselected and tagged, "Pick any" where several answers are allowed,
+  and a "Something else" field and "I don't know yet" on every question; assumptions and what is left out;
+  one notes field. A sticky bar holds "Ask me more / update" (refine, off in round 3) and
+  "Looks right, make the plan" (confirm).
+- A chat message while the brief is open goes out as refine, with the form's current choices and the text
+  as notes, so typing never throws the ticks away.
+- The brief on `GET /runs/{id}` carries what was sent before (`answers`, `unsure`, `other`, and `selected`
+  on features), so the next round shows the developer's answers on any computer. localStorage only keeps
+  edits not sent yet in this round, so a reload loses nothing. A question they were unsure about takes the
+  new recommendation. Each question's own answer travels as `other`. From round 2, the server's
+  `changes` (text and why) are shown when present, and otherwise the console works them out.
+- After confirm the tab reads as a short record: the features kept and dropped, each answer, the notes.
+
+## Team work on a shared module repo (December 2026)
+
+Four students, no subscription each, working the way a coding agent does: get latest, prompt, open a pull
+request on the module's GitHub repo, review, merge (contract: docs/team-and-setup-design.md, "The loop").
+The words stay plain: "Get latest", "Open a pull request", "2 new from the team". Git terms only appear
+under Details.
+
+- New module has two more ways to start. "Open from GitHub" takes a pasted repo link (https or SSH) and
+  posts `/projects/clone`. "Open a folder" lists `GET /module-folders`, each tagged "Already open here",
+  "Shared on GitHub" or "No flask_app.py", and also takes a typed path.
+- A quiet strip under the run bar comes from `GET /projects/{id}/team`. On a linked project it starts with
+  the loop as four small steps (Get latest, Prompt, Pull request, Review), with the current one marked, so
+  a newcomer sees the shape without a tutorial. It then reads one of:
+  - "Up to date with the team"
+  - "2 new from the team" (first author and subject, the rest folded)
+  - "3 changes not shared yet", with Open a pull request
+  - "Your pull request is open" with its link, and Update the pull request when there are newer changes
+  - "main has moved", with Bring it in (combine)
+  - "Merged. Get latest to go back to main."
+
+  It turns amber when GitHub cannot be reached and red on a conflict. A button shows only when its action
+  is `ok`; otherwise the server's `why` appears. Checked with `fetch=1` when a linked project opens and on
+  the refresh button, and without fetch after a build, a change or a saved file. Never in a loop.
+- Open a pull request is a dialog. The title and description come from `team/share-draft`; the files have
+  checkboxes, with the draft's paths ticked and blocked files left out with their reason. One button sends
+  it. "Send straight to the shared version (main)" is a small choice folded under "Other ways to share".
+  The result step links to GitHub: either the pull request itself, or GitHub's page with everything filled
+  in and "one step left".
+- Teammates' work (`team/branches`, hidden when the endpoint is missing) lists open pull requests with
+  who, what, the number of files and when. "Try it" starts a review (`POST team/review`): its checks and
+  its preview, in the Module tab, under a violet bar that says whose version it is, that Files and Checks
+  still show one's own folder, and "Close their version" (`DELETE`). "Open on GitHub" opens the compare page.
+- A module that lives in the platform gets "Share with my team", a two-step publish dialog.
+- Saving a file that changed underneath (409) keeps what was typed. "Load the new version", then "Put my
+  text back" or "Copy my text".
+- Every message says what happened, whether the work is safe, and the next step. A refusal (409) adds
+  that nothing was changed; other errors do not claim it.
+
+Help when something goes wrong: every failure card ends with "Get a problem report" (from
+`/runs/{id}/problem-report`, no keys in it) and one line saying to send the file to whoever is helping.
+The run bar has the same download as an icon. A plan older than the module (`plan.stale`, or `stale` on
+the run) shows its message and files at the approve button; approving stays allowed. A run the platform
+was closed during (`run.interrupted`) shows its message above the composer, next to the usual recovery
+card. When `/config` returns a `notice` (the wanted provider is not in use, for example no API key so runs
+replay a recorded demo), an amber line under the top bar says so on every page.
+
 ## Accessibility
 
 - Keyboard: tabs follow the ARIA tab pattern (arrow keys, Home, End); activity groups are native

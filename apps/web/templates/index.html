@@ -19,6 +19,14 @@
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9.5 6.5h10M9.5 12h10M9.5 17.5h10"/><path d="M4.5 5.5l1.2 1.2 2-2.2M4.5 11l1.2 1.2 2-2.2"/><circle cx="5.6" cy="17.5" r="1"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><path d="M15.5 5.6a3.2 3.2 0 0 1 0 5.8M17 14.2a5.5 5.5 0 0 1 3.5 4.8"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V8M7 12.5l5-5 5 5M5 4.5h14"/></symbol>
+    <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="12" r="2"/><path d="M6.5 7.5v9M6.5 9.5c0 2.5 2 2.5 5 2.5h4"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L15.8 5a2 2 0 0 1 2.9 0l.3.3a2 2 0 0 1 0 2.9L8.7 18.5z"/><path d="M13.8 7l3.2 3.2"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/></symbol>
     <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6.5 3.5h11v17h-11z"/><path d="M9.5 8h5M9.5 11.5h5M9.5 15h3"/></symbol>
     <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/></symbol>
@@ -48,6 +56,8 @@
     </div>
   </header>
 
+  <div id="provider-notice" class="provider-notice" role="status" hidden><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><p id="provider-notice-text"></p></div>
+
   <main id="home" class="home" hidden>
     <div class="lab-bar">
       <h1>Module library</h1>
@@ -67,7 +77,22 @@
         <legend class="visually-hidden">How to start</legend>
         <label><input type="radio" name="project-mode" value="create" checked> Create new module</label>
         <label><input type="radio" name="project-mode" value="upload"> Upload existing module</label>
+        <label><input type="radio" name="project-mode" value="github"> Open from GitHub</label>
+        <label><input type="radio" name="project-mode" value="folder"> Open a folder</label>
       </fieldset>
+      <div id="github-field" class="field wide" hidden>
+        <label for="github-url">Link to the repo</label>
+        <input id="github-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/your-team/gas-laws" aria-describedby="github-note">
+        <span id="github-note" class="field-note">Copy it from the green Code button on the repo page. The platform makes its own copy in the modules folder, next to the platform, and links it to this project.</span>
+      </div>
+      <div id="folder-field" class="field wide" hidden>
+        <span class="field-label" id="folder-label">Module folders found</span>
+        <div id="folder-list" class="folder-list" role="radiogroup" aria-labelledby="folder-label" aria-describedby="folder-root"></div>
+        <span id="folder-root" class="field-note"></span>
+        <label for="folder-path" class="folder-path-label">Or type a folder path</label>
+        <input id="folder-path" autocomplete="off" spellcheck="false" placeholder="/Users/you/work/modules/Gas_Laws" aria-describedby="folder-note">
+        <span id="folder-note" class="field-note">The folder stays where it is. Nothing goes to GitHub unless you press a team button, and each button says what it does.</span>
+      </div>
       <div id="upload-field" class="field wide" hidden>
         <span class="field-label" id="upload-label">Module files</span>
         <div class="upload-pick" role="group" aria-labelledby="upload-label">
@@ -116,8 +141,32 @@
         <select id="run-select" hidden aria-label="Run in this project"></select>
       </div>
       <ol id="stages" class="stages" aria-label="Run stage"></ol>
+      <a id="run-report" class="tool-btn report-btn" hidden download title="Get a problem report: a file to send to whoever is helping you. No keys or passwords in it."><svg class="icon"><use href="#i-download"/></svg><span class="visually-hidden">Problem report</span></a>
       <span id="status" class="status" role="status"><span id="status-short" aria-hidden="true">Ready</span><span id="status-long" class="visually-hidden">Ready</span></span>
     </div>
+
+    <section id="team-strip" class="team-strip" aria-label="Team" hidden>
+      <svg class="icon team-icon" aria-hidden="true"><use href="#i-users"/></svg>
+      <ol id="team-loop" class="team-loop" aria-label="How team work goes" hidden>
+        <li data-step="latest" title="Get the newest version of the module from GitHub">Get latest</li>
+        <li data-step="prompt" title="Ask the agents for a feature; they build and check it in your folder">Prompt</li>
+        <li data-step="pr" title="Send your changes to GitHub as a pull request">Pull request</li>
+        <li data-step="review" title="Teammates try it, review it and merge it on GitHub">Review</li>
+      </ol>
+      <div class="team-main">
+        <p id="team-text" class="team-text" role="status"></p>
+        <details id="team-more" class="team-more" hidden><summary id="team-more-summary"></summary><ul id="team-incoming" class="team-incoming"></ul></details>
+      </div>
+      <p id="team-why" class="team-why"></p>
+      <div id="team-actions" class="team-actions"></div>
+      <details id="team-details" class="team-details"><summary>Details</summary><p id="team-git" class="team-git"></p></details>
+      <button id="team-mates-toggle" class="ghost small" type="button" aria-expanded="false" aria-controls="team-mates" hidden>Teammates' work <span id="team-mates-count" class="count"></span></button>
+      <button id="team-check" class="ghost small icon-only" type="button" aria-label="Check for updates" title="Check GitHub for updates"><svg class="icon"><use href="#i-refresh"/></svg></button>
+      <div id="team-mates" class="team-mates" hidden>
+        <p class="team-mates-note">Pull requests your teammates opened and nobody has merged yet. Try one to run its checks and see it here, without touching your own folder.</p>
+        <ul id="team-mates-list" class="team-mates-list"></ul>
+      </div>
+    </section>
 
     <div class="workbench">
       <section class="chat" id="chat" aria-label="Conversation">
@@ -126,19 +175,28 @@
           <label class="toggle"><input type="checkbox" id="show-activity" checked> Agent activity</label>
         </div>
         <div id="messages" class="messages" aria-live="polite">
-          <div class="empty">
-            <h2>Describe a module to build</h2>
-            <p>The orchestrator hands the work to specialist agents. You will see every handoff on the right.</p>
-            <button id="example" class="ghost" type="button">Use an example prompt</button>
-          </div>
         </div>
         <form id="composer" class="composer">
+          <div id="run-notice" class="gate amber" role="status" hidden><svg class="icon gate-icon"><use href="#i-alert"/></svg><p id="run-notice-text" class="gate-text"></p></div>
           <div id="hint" class="gate amber" hidden><svg class="icon gate-icon"><use href="#i-help"/></svg><p id="hint-text" class="gate-text"></p></div>
+          <div id="brief-gate" class="gate amber" role="group" aria-labelledby="brief-gate-title" hidden>
+            <svg class="icon gate-icon"><use href="#i-list"/></svg>
+            <div class="gate-body">
+              <p id="brief-gate-title" class="gate-title">The agents drafted a brief</p>
+              <p id="brief-gate-text" class="gate-text">Tick the features and answer what you can. The recommended answers are already picked, so it can also go as it is.</p>
+              <div class="gate-actions"><button id="brief-open" class="ghost" type="button">Open the brief</button></div>
+            </div>
+          </div>
           <div id="plan-gate" class="gate amber" role="group" aria-labelledby="plan-gate-title" hidden>
             <svg class="icon gate-icon"><use href="#i-doc"/></svg>
             <div class="gate-body">
               <p id="plan-gate-title" class="gate-title">The plan is ready for your approval</p>
               <p class="gate-text">Nothing has been built or run yet. Read the plan above; approving starts the Builder.</p>
+              <div id="plan-stale" class="plan-stale" role="note" hidden>
+                <p id="plan-stale-text"></p>
+                <ul id="plan-stale-files" class="plan-stale-files"></ul>
+                <p class="plan-stale-next">You can still approve it, or start a new run so the plan sees the newest files.</p>
+              </div>
               <div class="gate-actions"><button id="approve" class="approve" type="button">Approve plan &amp; build</button></div>
             </div>
           </div>
@@ -149,6 +207,7 @@
               <p id="failure-reason" class="gate-text"></p>
               <details id="failure-more" class="gate-more"><summary>Technical detail</summary><pre id="failure-detail"></pre></details>
               <div id="failure-actions" class="gate-actions"></div>
+              <p class="gate-hint report-line"><a id="failure-report" class="report-link" download><svg class="icon"><use href="#i-download"/></svg>Get a problem report</a> and send the file to whoever is helping you. It has no keys or passwords in it.</p>
               <p id="failure-hint" class="gate-hint" aria-live="polite"></p>
               <div id="failure-note" class="gate-note" role="group" aria-labelledby="failure-note-label" hidden>
                 <label id="failure-note-label" for="failure-note-text">Hint for the agents</label>
@@ -201,7 +260,14 @@
           <button id="full-reload" class="ghost small" type="button"><svg class="icon"><use href="#i-refresh"/></svg>Reload</button>
           <button id="full-exit" class="ghost small" type="button" aria-keyshortcuts="Escape"><svg class="icon"><use href="#i-shrink"/></svg>Exit full view <kbd>Esc</kbd></button>
         </div>
+        <div id="review-bar" class="review-bar" role="status" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>
+          <div class="review-text"><p id="review-title" class="review-title"></p><p id="review-detail" class="review-detail"></p>
+            <details id="review-more" class="review-more" hidden><summary>Check output</summary><pre id="review-output"></pre></details></div>
+          <button id="review-close" class="ghost small" type="button">Close their version</button>
+        </div>
         <div class="tabs" role="tablist" aria-label="Workspace">
+          <button class="tab" role="tab" id="tab-brief" data-tab="brief" aria-controls="panel-brief" aria-selected="false" tabindex="-1" hidden>Brief</button>
           <button class="tab" role="tab" id="tab-module" data-tab="module" aria-controls="panel-module" aria-selected="false" tabindex="-1">Module</button>
           <button class="tab" role="tab" id="tab-checks" data-tab="checks" aria-controls="panel-checks" aria-selected="false" tabindex="-1">Checks <span id="checks-badge" class="tab-badge" hidden></span></button>
           <button class="tab" role="tab" id="tab-agents" data-tab="agents" aria-controls="panel-agents" aria-selected="true">Agents</button>
@@ -210,6 +276,16 @@
           <span id="preview-state" class="preview-state"></span>
           <button id="preview-reload" class="ghost small" type="button" hidden><svg class="icon"><use href="#i-refresh"/></svg>Reload</button>
           <button id="full-view" class="ghost small" type="button" title="Show only the module, filling the screen" hidden><svg class="icon"><use href="#i-expand"/></svg>Full view</button>
+        </div>
+        <div id="panel-brief" class="panel brief-panel" role="tabpanel" aria-labelledby="tab-brief" hidden>
+          <form id="brief-form" class="brief" novalidate>
+            <div id="brief-body" class="brief-body"></div>
+            <div id="brief-actions" class="brief-actions">
+              <p id="brief-hint" class="brief-hint" aria-live="polite"></p>
+              <button id="brief-refine" class="ghost" type="button">Ask me more / update</button>
+              <button id="brief-confirm" class="primary" type="submit">Looks right, make the plan</button>
+            </div>
+          </form>
         </div>
         <div id="panel-module" class="panel module-panel" role="tabpanel" aria-labelledby="tab-module" hidden>
           <iframe id="module-frame" title="Live module preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"></iframe>
@@ -238,6 +314,14 @@
               <button id="editor-revert" class="ghost small" type="button" hidden>Revert last edit</button>
               <button id="editor-save" class="primary small" type="button" disabled>Save &amp; check</button>
             </div>
+            <div id="editor-conflict" class="editor-conflict" role="alert" hidden>
+              <p id="editor-conflict-text"></p>
+              <div class="editor-conflict-actions">
+                <button id="conflict-reload" class="primary small" type="button">Load the new version</button>
+                <button id="conflict-restore" class="ghost small" type="button" hidden>Put my text back</button>
+                <button id="conflict-copy" class="ghost small" type="button" hidden>Copy my text</button>
+              </div>
+            </div>
             <textarea id="file-editor" class="file-editor" spellcheck="false" aria-label="File content" disabled></textarea>
             <pre id="diff-view" class="diff-view" aria-label="Changes since the last commit" hidden></pre>
             <pre id="check-output" class="check-output" hidden></pre>
@@ -265,10 +349,19 @@
     </div>
   </main>
   <template id="empty-template">
-    <div class="empty">
-      <h2>Describe a module to build</h2>
-      <p>The orchestrator hands the work to specialist agents. You will see every handoff on the right.</p>
-      <button id="example" class="ghost" type="button">Use an example prompt</button>
+    <div class="empty guide">
+      <h2>What should learners explore?</h2>
+      <p class="guide-lead">A sentence is enough. The agents ask the rest and draft a brief you can tick through in a minute or two.</p>
+      <p class="guide-label" id="guide-label">Worth mentioning, if you know</p>
+      <ul class="guide-points" aria-labelledby="guide-label">
+        <li>the topic or method</li><li>who it is for</li><li>data to use</li><li>what learners should be able to do</li>
+      </ul>
+      <p class="guide-label" id="starters-label">Or start from an example</p>
+      <div class="starters" role="group" aria-labelledby="starters-label">
+        <button class="starter" type="button" data-starter="Principal component analysis for first-year students">Principal component analysis for first-year students</button>
+        <button class="starter" type="button" data-starter="Projectile motion with air resistance, for high-school physics">Projectile motion with air resistance</button>
+        <button class="starter" type="button" data-starter="Build a module where learners fit a SINDy model to noisy pendulum data, test it on held-out data, and predict future motion.">Fit a SINDy model to pendulum data</button>
+      </div>
     </div>
   </template>
   <dialog id="delete-dialog" class="confirm-dialog" aria-labelledby="delete-title" aria-describedby="delete-text">
@@ -283,6 +376,60 @@
         <button id="delete-confirm" class="danger-solid" type="button">Delete</button>
       </div>
     </div>
+  </dialog>
+  <dialog id="share-dialog" class="confirm-dialog share-dialog" aria-labelledby="share-title">
+    <form id="share-form" class="confirm-body" method="dialog" novalidate>
+      <div id="share-compose">
+        <h2 id="share-title">Open a pull request</h2>
+        <p id="share-lead" class="share-lead">Your changes go to GitHub as a proposal your teammates can try and review. The team's shared version does not change until someone merges it.</p>
+        <label for="share-pr-title" class="share-label">Title</label>
+        <input id="share-pr-title" maxlength="120" autocomplete="off">
+        <label for="share-description" class="share-label">Description</label>
+        <textarea id="share-description" rows="6" maxlength="6000" aria-describedby="share-description-note"></textarea>
+        <span id="share-description-note" class="field-note">Written from your runs and their checks. Change anything you like.</span>
+        <fieldset class="share-files">
+          <legend class="share-legend"><span id="share-count"></span><button id="share-all" class="link-btn" type="button">Select all</button></legend>
+          <ul id="share-list" class="share-list"></ul>
+        </fieldset>
+        <details id="share-other" class="share-other">
+          <summary>Other ways to share</summary>
+          <label class="share-direct"><input id="share-direct" type="checkbox"> Send straight to the shared version (main), without a pull request</label>
+          <p class="field-note">Only if your team agreed to skip review. Teammates get it at once with Get latest.</p>
+        </details>
+        <p id="share-error" class="confirm-error" role="alert"></p>
+        <div class="confirm-actions">
+          <button id="share-cancel" class="ghost" type="button">Cancel</button>
+          <button id="share-submit" class="primary" type="submit">Open the pull request</button>
+        </div>
+      </div>
+      <div id="share-done" hidden>
+        <div class="confirm-icon done"><svg class="icon"><use href="#i-check"/></svg></div>
+        <h2 id="share-done-title" tabindex="-1">Your pull request is ready</h2>
+        <p id="share-done-text"></p>
+        <div class="confirm-actions">
+          <button id="share-close" class="ghost" type="button">Close</button>
+          <a id="share-done-link" class="primary button-link" target="_blank" rel="noopener"><svg class="icon"><use href="#i-external"/></svg>Open on GitHub</a>
+        </div>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="publish-dialog" class="confirm-dialog share-dialog" aria-labelledby="publish-title">
+    <form id="publish-form" class="confirm-body" method="dialog" novalidate>
+      <h2 id="publish-title">Share with my team</h2>
+      <p class="share-lead">The module moves to its own GitHub repo, so teammates can open it and work on it too. It takes two steps.</p>
+      <ol class="publish-steps">
+        <li><span class="step-title">Create an empty repo on GitHub</span>
+          <span class="step-text">On GitHub, press New repository, give it a name and leave every box unticked: no README, no .gitignore, no licence. <a href="https://github.com/new" target="_blank" rel="noopener">Open GitHub<svg class="icon"><use href="#i-external"/></svg></a></span></li>
+        <li><label class="step-title" for="publish-url">Paste its link here</label>
+          <input id="publish-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" required placeholder="https://github.com/your-team/gas-laws"></li>
+      </ol>
+      <p class="field-note">The platform copies the module into the modules folder next to it and sends this first version to that repo. Your module stays here too. Teammates then use Open from GitHub.</p>
+      <p id="publish-error" class="confirm-error" role="alert"></p>
+      <div class="confirm-actions">
+        <button id="publish-cancel" class="ghost" type="button">Cancel</button>
+        <button id="publish-submit" class="primary" type="submit">Share</button>
+      </div>
+    </form>
   </dialog>
   <div id="notice" class="notice" role="status" aria-live="polite"></div>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
