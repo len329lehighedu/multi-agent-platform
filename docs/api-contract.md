@@ -44,6 +44,70 @@ A finished or already-working run returns 400. The workflow ends with a project 
 `GET /config` lists available providers and the default. The default is `replay` unless
 `MODULE_FOUNDRY_PROVIDER` names another, so a paid provider is never used by accident.
 
+## Guided setup
+
+`POST /runs` accepts `"setup": true` (only the JSON value `true`; a `change` run ignores it). The first chat message then starts
+the setup instead of the plan: one call on the strong model looks into the topic and proposes a brief. Without `setup`
+a run plans at once. While the brief waits for the user, the run is `awaiting_user` in stage `intake`.
+
+`GET /runs/{id}` returns the brief as `brief` (`null` without one); it is the source of truth for a form. While the next round is
+being written it is the last brief with what the user just sent.
+
+```json
+{"round": 2, "status": "proposed", "complete": false, "topic": "Principal component analysis",
+ "understanding": "two sentences: what the lesson is about and why it matters",
+ "features": [{"id": "F1", "title": "Scree plot", "why": "one line for someone who has never seen it", "level": "core", "selected": true}],
+ "questions": [{"id": "Q7", "group": "Learners", "question": "Who is it for?", "why": "decides how much theory the page carries",
+                "options": [{"value": "first_year", "label": "First-year students", "explain": "little linear algebra"}],
+                "recommended": ["first_year"], "multiple": false, "settles": ["Q1", "Q2"]}],
+ "answers": {"Q1": ["first_year"]}, "other": {"Q2": "one page of theory"}, "unsure": [],
+ "settled": [{"id": "Q1", "question": "…", "options": [], "values": ["first_year"], "own": "", "answer": "First-year students", "source": "user"}],
+ "changes": [{"text": "Added a noise slider", "why": "you said real data"}],
+ "assumptions": ["…"], "out_of_scope": ["…"]}
+```
+
+- `level` is `core`, `recommended` or `advanced`; advanced features start unselected unless the user asked for them. `status` is
+  `proposed` or `confirmed`. `complete` is true when no question is open.
+- `questions` are the open ones of this round. `settles` (optional) names earlier questions whose answers pull against each other;
+  the answer to this one goes before them.
+- `answers`, `other` and `unsure` are the user's choices so far, over all rounds. `settled` holds every decision with its readable
+  `answer` and `source`: `user`, `request` (the request says it; `said` quotes the words, which code has found there) or
+  `recommended` (left alone, or sent back exactly as recommended). A guess is never `user` or `request`; it is in `assumptions`.
+- `changes`: from round 2 on, what the agent changed and why, in plain words (may be empty).
+
+`POST /runs/{id}/brief` (202, the run with `brief`)
+`{"action", "features": {"F1": true}, "answers": {"Q1": ["first_year"]}, "other": {"Q2": "free text"}, "unsure": ["Q3"], "notes": "free text"}`
+
+- Everything but `action` is optional. `other` is the user's own answer; with option values in `answers` both count. A value in
+  `answers` that is no option is also taken as their own answer. A question in `unsure` ignores its answer. Ids of earlier rounds are
+  accepted, to change or reopen a decision. An unknown id, a wrong type or a run without an open brief is a 400 and changes nothing.
+- `confirm` settles the brief and starts planning; unanswered questions take the recommendation.
+- `refine` asks for the next round: questions the user is unsure about come back under the same id, explained with their topic;
+  choices that conflict become a question. The user's choices are carried by code, never by the model. After round 3 `refine` makes no
+  model call: it keeps the choices and notes and returns the brief to confirm.
+- `notes` is stored as a user message. A chat message while a brief is open is `refine` with that text as `notes`.
+
+A request of at most 40 words gets 6 to 10 questions, a longer one only what it leaves open; both get 6 to 12 features. A run on a
+project that already has a module gets a shorter setup about the addition (at most 5 questions, 2 to 6 features), knowing its files,
+tabs and earlier features.
+
+Events: `brief.started`, `brief.proposed` (the data is the brief itself), `brief.answered` (what the user sent, with `round`),
+`brief.confirmed` (`features`, `answers`, `unsure`, `other`, `notes` as submitted, and the settled `brief`), then `workflow.started` and
+the planning events. The setup call is an `agent.started` / `agent.completed` pair of the `researcher` with `step: "setup"`. A brief that
+does not validate is repaired and retried like a planning step (`artifact.rejected` with `name: "setup_brief"`, `workflow.retried` with
+`step: "setup"`); if it still fails, `brief.skipped` (`round`, `reason`) and a plain message follow, and the run plans the old way
+(first round) or gives the last brief back with the choices in it (`brief.proposed` again, later rounds). A restart loses nothing:
+an open brief stays open, and a round that was being written is given back.
+
+Planning starts from the confirmed brief: every planning agent receives it in compact form and may ask only about a real conflict in it.
+The `task_spec` then has `feature_criteria` (`[{"feature_id", "feature", "criterion_ids"}]`): code checks that every selected feature has a
+criterion and that no criterion stands alone for more than two, asks the Project Manager once, and writes the criterion itself for a
+feature still missing. `build.completed` carries `features` (`[{"id", "title", "status", "criterion_ids", "checked_by"}]`; `status` is
+`there`, `partly`, `not_working` or `not_checked`), read from the criteria, the test plan's cases and the QA results; the build summary
+lists them.
+
+What the model is told in a setup is one file, `config/agents/guided-setup.md`; the limits are constants in `brief.py`.
+
 ## Projects
 
 `POST /projects` `{"name": "..."}` creates a project for a new module (names are unique,
@@ -199,7 +263,7 @@ priced from real token usage and persisted in `var/spend.json`. A call is refuse
 `event: end` and closes when the run is no longer `active` (paused, finished or
 failed); reopen it from the last sequence after the next user message.
 
-Workflow event types: `workflow.started`, `handoff.requested`, `agent.started`
+Workflow event types: `brief.*` (see Guided setup), `workflow.started`, `handoff.requested`, `agent.started`
 (lists the skills loaded and the estimated prompt size), `agent.completed`,
 `artifact.rejected`, `artifact.accepted`, `plan.ready`, `question.asked`,
 `workflow.paused`, `question.answered`, `handoff.returned`, `workflow.completed`,
