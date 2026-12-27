@@ -326,7 +326,7 @@ class TeamService:
                 self._after_change(project_id, files)
             self._log(project_id, "pull", {"from": before, "to": gitinfo.head(repo.path), "left_branch": left})
         told = f"You have the latest: {_plural(len(files), 'file')} changed." if files else "You have the latest."
-        return self._answer(project_id, "pull", (f"Your work is merged, so you are back on {repo.default}. " if left else "") + told, files=files)
+        return self._answer(project_id, "pull", ("Your work is part of the team's version now. " if left else "") + told, files=files)
 
     def combine(self, project_id: str) -> dict:
         with self._held(project_id):
@@ -539,7 +539,8 @@ class TeamService:
         recent = [r for r in runs if any(e.created_at > last for e in r.events if e.type in ("build.completed", "revision.completed"))]
         changed = {c["path"] for c in state["changes"]}
         wrote = [r for r in sorted(runs, key=lambda r: r.updated_at) if set(history.summary(r)["files"]) & changed]
-        return history.draft([r for r in wrote if r in recent] or wrote[-1:], state["changes"])
+        # Only edits by hand since the last share: an old run's text would describe something else.
+        return history.draft([r for r in wrote if r in recent], state["changes"])
 
     def _pull_request(self, project_id: str, repo: module_repo.Repo) -> dict | None:
         """The pull request of the work branch that is checked out; None before the branch is on the remote."""

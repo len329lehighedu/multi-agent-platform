@@ -570,9 +570,9 @@ class ModuleBuilder:
         if not changes:
             return
         run.append_event("module.uncommitted", {"count": len(changes), "paths": [c["path"] for c in changes[:12]]})
-        run.append_message(Message.create("agent", f"Note: the module folder has {len(changes)} uncommitted change(s) "
+        run.append_message(Message.create("agent", f"Note: {len(changes)} file(s) in the module folder changed since the last shared version "
                                           f"({', '.join(c['path'] for c in changes[:4])}{'…' if len(changes) > 4 else ''}). "
-                                          "The agents' edits will mix with them; commit first if you want to review the build separately. The build continues.",
+                                          "The agents' work will be mixed with them; open a pull request with them first if you want to keep the two apart. The build continues.",
                                           agent_id=MANAGER))
 
     def stale_plan(self, run: RunRecord) -> dict | None:

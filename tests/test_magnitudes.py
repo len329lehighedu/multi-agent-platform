@@ -77,17 +77,17 @@ class AskedOnce(Helpers):
         _, _, done, plan = self.plan(provider)
         self.assertIn("p_predict", provider.plans[1].messages[-1]["content"])
         self.assertEqual((plan["cases"][-1]["id"], len(plan["cases"]), plan["magnitudes"][-1]["case_id"]), ("T9", len(PLAN["cases"]) + 1, "T9"))
-        self.assertNotIn("magnitude not checked", done["messages"][-1]["content"])
+        self.assertNotIn("whose size no test", done["messages"][-1]["content"])
 
     def test_no_answer_never_blocks_and_is_shown_on_the_plan_and_after_the_build(self):
         for answer in ({"magnitudes": []}, None, {"cases": [{"id": "T9"}], "magnitudes": [SIZE]}, ProviderError("API budget reached: x")):
             client, run_id, done, plan = self.plan(Tester(self.forget, answer))
             self.assertEqual(len(plan["cases"]), len(PLAN["cases"]))
-            self.assertIn("- magnitude not checked: p_predict\n", done["messages"][-1]["content"])
+            self.assertIn("Plots whose size no test will confirm (check them by eye)\n- Predict: Where does the model", done["messages"][-1]["content"])
         client.post(f"/api/v1/runs/{run_id}/approve")
         built = self.wait_settled(client, run_id)
         self.assertIn("build.completed", [e["type"] for e in built["events"]])
-        self.assertIn("- magnitude not checked: p_predict", built["messages"][-1]["content"])
+        self.assertIn("- Predict: Where does the model", built["messages"][-1]["content"].split("Plots whose size no test confirmed (check them by eye):")[1])
 
     def test_a_plan_sent_back_for_another_fault_is_asked_in_the_same_message(self):
         def edit(plan):

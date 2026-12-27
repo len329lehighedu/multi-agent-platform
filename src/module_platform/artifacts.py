@@ -271,7 +271,8 @@ def magnitude_lines(ui: dict | None, plan: dict, qa: dict | None = None) -> list
     """For the plan and the build summary; nothing for a plan made before magnitudes were asked for."""
     if "magnitudes" not in plan:
         return []
-    return [f"magnitude not checked: {plot}" + (f" ({why})" if why else "") for plot, why in unchecked_magnitudes(ui, plan, qa)]
+    names = {p["id"]: f"{tab.get('title') or tab['id']}: {str(p.get('question_answered') or p['id'].replace('_', ' ')).rstrip('.')}" for tab in (ui or {}).get("tabs", []) for p in tab.get("plots", [])}
+    return [names.get(plot, plot) + (f" ({why.rstrip('.')})" if why else "") for plot, why in unchecked_magnitudes(ui, plan, qa)]
 
 
 def merge_magnitudes(plan: dict, answer) -> dict:
@@ -312,7 +313,8 @@ def render_plan(task_spec: dict, plan: dict, unchecked: list[str] = ()) -> str:
         f"What you can do with the MVP\n{bullets(plan['mvp_user_capabilities'])}\n\n"
         f"Out of scope\n{bullets(plan['out_of_scope'])}\n\n"
         f"How it will be built\n{bullets(plan['build_overview'])}\n\n"
-        f"How it will be verified\n{bullets([*plan['verification_overview'], *unchecked])}\n\n"
+        f"How it will be verified\n{bullets(plan['verification_overview'])}\n\n"
+        + (f"Plots whose size no test will confirm (check them by eye)\n{bullets(unchecked)}\n\n" if unchecked else "") +
         f"Risks and open points\n{bullets(plan['risks'])}\n\n"
         "Nothing has been built or run yet. Approve this plan to start the build."
     )

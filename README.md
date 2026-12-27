@@ -14,7 +14,7 @@ the check of each module in a real browser, Chrome, Edge or Chromium. macOS, Win
 ```bash
 git clone https://github.com/len329lehighedu/multi-agent-platform.git
 cd multi-agent-platform
-python3 run.py          # on Windows: python run.py
+./run.sh                # on Windows: double-click run.bat, or type run.bat
 ```
 
 The first start makes the `.venv` folder, installs the packages (a few minutes) and creates `.env`. Open `.env`, put your API key after
@@ -22,9 +22,9 @@ The first start makes the `.venv` folder, installs the packages (a few minutes) 
 
 - **Without a key** every run is a free recorded demo, whatever you ask for; the start and the console say so. To choose that on purpose, set
   `MODULE_FOUNDRY_PROVIDER=replay` in `.env`.
-- **What is ready, what is missing:** `python3 run.py --check` says it in one list and changes nothing (exit code 1 when something is left for you).
-- **Update:** stop the platform, `git pull`, run `run.py` again. It installs packages only when their list changed. Your modules, runs and `.env` stay.
-- **Port 8080 is taken:** `python3 run.py --port 8090`, or `PORT=8090` in `.env` to keep it.
+- **What is ready, what is missing:** `./run.sh --check` says it in one list and changes nothing (exit code 1 when something is left for you).
+- **Update:** stop the platform, `git pull`, run `./run.sh` again. It installs packages only when their list changed. Your modules, runs and `.env` stay.
+- **Port 8080 is taken:** `./run.sh --port 8090`, or `PORT=8090` in `.env` to keep it.
 - **One key per person.** Your modules and your spending record stay in `var/` on your computer, so the budgets in `.env` count only your own calls.
   Give each person their own key with its own limit in the Claude Console, and never commit or share `.env`.
 - **PyTorch is optional**, for modules such as PINNs: `.venv/bin/python -m pip install -r requirements-modules.txt`
@@ -60,7 +60,7 @@ the platform. Optional: protect `main` (Settings > Branches, require a pull requ
 
 **Each person, once:** clone the platform and start it with their own key (above), install [git](https://git-scm.com/downloads), sign in to
 GitHub with [GitHub Desktop](https://desktop.github.com) or `gh auth login`, accept the invitation to the module repo, and open that repo in the platform.
-`python3 run.py --check` also says whether git is there and knows your name.
+`./run.sh --check` also says whether git is there and knows your name.
 
 **Then, for each piece of work:**
 
@@ -138,7 +138,7 @@ GitHub runs the same suite, and a first start from a fresh clone, on Linux, Wind
 ## Repository map
 
 ```text
-run.py                    sets up and starts the platform on any system
+run.sh, run.bat           start the platform (they find Python and call run.py, which sets everything up)
 apps/web/                 developer console (workflow viewer)
 config/agents/            role prompts + manifest (skills, model tier)
 config/skills/            16 role-owned skills, loaded by the orchestrator

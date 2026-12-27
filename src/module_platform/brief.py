@@ -538,10 +538,10 @@ def render_features(report: list[dict]) -> str:
         shown = [c for c in item["checked_by"] if c["status"] == ("failed" if item["status"] in ("partly", "not_working") else "passed")]
         evidence = "; ".join(f"{c['case_id']}: {_text(c['evidence'], 160)}" for c in shown[:2])
         lines.append(f"- {item['title']}: " + {
-            "there": f"there, checked by {evidence} ({criteria})",
-            "partly": f"there, but a check fails: {evidence} ({criteria})",
-            "not_working": f"does not work yet: {evidence} ({criteria})",
-            "not_checked": f"built from the plan, but no test exercised it ({criteria}); look at it in the preview",
+            "there": f"built, and {'tests check' if len(shown) > 1 else 'a test checks'} it ({', '.join(c['case_id'] for c in shown[:4]) or criteria})",
+            "partly": f"built, but a check fails: {evidence}",
+            "not_working": f"does not work yet: {evidence}",
+            "not_checked": "built, but no test tried it; look at it yourself in the Module tab",
         }[item["status"]])
     return "\n".join(lines)
 
@@ -718,7 +718,7 @@ class GuidedSetup:
             run.append_event("artifact.tidied", {"agent_id": ASKER, "name": ARTIFACT, "changes": changes[:12]})
         count = len(brief["questions"])
         closing = ("Nothing is open: confirm the brief to start the plan." if not count else
-                   f"{count} question{'s' if count > 1 else ''} below. Leave any of them and I use my recommendation.")
+                   f"{count} question{'s' if count > 1 else ''} in the Brief tab. Leave any of them and I use my recommendation.")
         run.append_message(Message.create("agent", f"{message}\n\n{closing}", agent_id=ASKER))
         run.append_event("agent.completed", {"agent_id": ASKER, "step": "setup", "artifact": ARTIFACT, "usage": usage, "attempts": attempt,
                                              "latency_ms": int((time.monotonic() - started) * 1000)})

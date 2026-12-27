@@ -143,8 +143,8 @@ class ReplayRounds(SetupHelpers):
         self.assertNotIn("F1", status)
         self.assertEqual((status["F3"], status["F4"]), ("there", "not_checked"))
         summary = next(m["content"] for m in done["messages"] if "The features you chose:" in m["content"])
-        self.assertRegex(summary, r"- Threshold and library controls: there, checked by T5: .*passed.*\(AC3\)")
-        self.assertRegex(summary, r"- Check on an unseen trajectory: built from the plan, but no test exercised it")
+        self.assertRegex(summary, r"- Threshold and library controls: built, and tests check it \(T5, T7\)")
+        self.assertRegex(summary, r"- Check on an unseen trajectory: built, but no test tried it")
 
 
 class Rounds(SetupHelpers):

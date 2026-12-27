@@ -26,16 +26,16 @@ Then, in a terminal (on Windows: PowerShell):
 ```bash
 git clone https://github.com/len329lehighedu/multi-agent-platform.git
 cd multi-agent-platform
-python3 run.py
+./run.sh
 ```
 
-On Windows write `python run.py`. The first start takes a few minutes. It makes a file named `.env` in that folder: open it, paste
+On Windows write `run.bat` instead of the last line, or double-click that file. The first start takes a few minutes. It makes a file named `.env` in that folder: open it, paste
 your key after `CLAUDE_API_KEY=`, save, stop the platform with Ctrl+C, and start it again. Open <http://127.0.0.1:8080>.
 
 An amber line at the top that says there is no API key means the agents are not live: you would see a recorded demo, whatever you ask.
-`python3 run.py --check` lists what is ready and what is missing.
+`./run.sh --check` lists what is ready and what is missing.
 
-**Later:** start it with `python3 run.py`. To get the newest version of the platform, stop it, run `git pull`, and start it again.
+**Later:** start it with `./run.sh`. To get the newest version of the platform, stop it, run `git pull`, and start it again.
 Your modules and settings stay.
 
 ## 2. Build a module
@@ -142,7 +142,7 @@ Your work is kept. In this order:
 | The key was rejected | Check `CLAUDE_API_KEY` in `.env`: no spaces, nothing missing. Then stop and start the platform |
 | No credit left, or the spending limit was reached | Ask your lead. After it is raised, start the platform again and press Keep going |
 | The platform was closed while the agents were working | Press Keep going |
-| "Port in use" | The platform may already be running in another window. Or start it with `python3 run.py --port 8090` |
+| "Port in use" | The platform may already be running in another window. Or start it with `./run.sh --port 8090` |
 | GitHub did not let you in | Sign in once with GitHub Desktop, and check that you accepted the invitation to the repo |
 | Git does not know your name yet | GitHub Desktop sets it when you sign in |
 | "You have changes that are not shared yet" | Open a pull request with them first, then get latest |
@@ -156,7 +156,7 @@ right. Write down everything that confuses you, even for a moment: that is the p
 
 | Step | Who | What | Expected |
 | --- | --- | --- | --- |
-| 1 | all | Set up (section 1), run `python3 run.py --check` | everything ready; no amber line in the console |
+| 1 | all | Set up (section 1), run `./run.sh --check` | everything ready; no amber line in the console |
 | 2 | A | Create a module from **one short sentence**. Answer one question with "I don't know yet" and press **Ask me more** once | the second round explains it with your topic |
 | 3 | A | Approve the plan, wait for the build, use every tab | works; the numbers make sense to you |
 | 4 | A | Share it: empty repo, **Share with my team**, invite the others | the files are on GitHub |
