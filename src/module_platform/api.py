@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
+import sys
 import time
+import urllib.request
 from dataclasses import asdict
 from pathlib import Path
 from collections.abc import Mapping
@@ -35,10 +39,31 @@ from . import reports
 from . import board
 
 
-def create_app(project_root: Path | None = None, data_root: Path | None = None, providers: dict | None = None, stream_poll: float = 0.25, previews: PreviewManager | None = None) -> Flask:
-    root = Path(project_root or Path(__file__).resolve().parents[2])
+ROOT = Path(__file__).resolve().parents[2]
+KEY_NAMES = {"claude": "CLAUDE_API_KEY", "openai": "OPENAI_API_KEY"}
+
+
+def load_env(root: Path) -> None:
+    """Settings from .env; what the shell already sets wins. utf-8-sig: Notepad may put a byte-order mark first."""
     from dotenv import load_dotenv
-    load_dotenv(root / ".env")
+    load_dotenv(Path(root) / ".env", encoding="utf-8-sig")
+
+
+def provider_notice(wanted: str | None, in_use: str) -> str | None:
+    """Plain words for "you asked for live agents and are not getting them", or None. Without a key every run is the recorded
+    demo, which ends in a finished module and so looked like success."""
+    if not wanted or wanted == in_use:
+        return None
+    instead = ("runs replay a recorded demo, whatever you ask for" if in_use == "replay" else f"runs use {in_use}")
+    if wanted in KEY_NAMES:
+        return (f"No API key for {wanted}, so {instead}. Put your key after {KEY_NAMES[wanted]}= in the .env file in the platform's folder, "
+                "then stop the platform and start it again.")
+    return f"MODULE_FOUNDRY_PROVIDER={wanted} in .env is not claude, openai or replay, so {instead}."
+
+
+def create_app(project_root: Path | None = None, data_root: Path | None = None, providers: dict | None = None, stream_poll: float = 0.25, previews: PreviewManager | None = None) -> Flask:
+    root = Path(project_root or ROOT)
+    load_env(root)
     data = Path(data_root or os.environ.get("MODULE_FOUNDRY_DATA", root / "var"))
     orchestrator = Orchestrator(
         JsonRunStore(data / "runs"),
@@ -53,7 +78,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         if os.environ.get("CLAUDE_API_KEY"):
             providers["claude"] = AnthropicProvider(ledger_path=data / "spend.json", debug_dir=data / "debug")
     # A paid provider is used only when MODULE_FOUNDRY_PROVIDER names it; the default is the free replay.
-    default_provider = os.environ.get("MODULE_FOUNDRY_PROVIDER") or "replay"
+    wanted_provider = os.environ.get("MODULE_FOUNDRY_PROVIDER", "").strip().lower() or None
+    default_provider = wanted_provider or "replay"
     if default_provider not in providers:
         default_provider = next(iter(providers))
     skills = SkillLibrary(root / "config" / "skills")
@@ -118,7 +144,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
 
     @app.get("/api/v1/config")
     def config():
-        return jsonify(providers=[{"id": name} for name in providers], default_provider=default_provider)
+        return jsonify(providers=[{"id": name} for name in providers], default_provider=default_provider,
+                       wanted_provider=wanted_provider, notice=provider_notice(wanted_provider, default_provider))
 
     @app.get("/api/v1/agents")
     def agents():
@@ -213,7 +240,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         name = entry_stem(project.name)
         payload = transfer.zip_module(module, name, extra=_commands_for(module))
         return Response(payload, mimetype="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="{name}.zip"'})
+                        headers={"Content-Disposition": transfer.attachment(project.name, name)})
 
     def _commands_for(module: Path) -> dict[str, str]:
         """command.txt for the download when the module has none (nothing is written into the module)."""
@@ -437,21 +464,66 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
 def startup_notes(provider: str, wanted: str | None, browser: bool, packages: dict) -> list[str]:
     """What a developer must know before the first run; each of these used to degrade silently on a fresh clone."""
     notes = [f"Agents: {provider}" + (" (a free recorded run; set MODULE_FOUNDRY_PROVIDER=claude for live agents)" if provider == "replay" and not wanted else "")]
-    if wanted and wanted != provider:
-        notes.append(f"WARNING: MODULE_FOUNDRY_PROVIDER={wanted} is not available (is its API key in .env?), so runs use {provider}.")
+    notice = provider_notice(wanted, provider)
+    if notice:
+        notes.append(f"WARNING: {notice}")
     notes.append("Browser check after a build: on" if browser else
                  "WARNING: the browser check is off, so a module can pass its tests and still be blank. Install Google Chrome, "
-                 "or run: python -m playwright install chromium")
+                 f"or run: {_this_python()} -m playwright install chromium")
     missing = [name for name in ("numpy", "scipy", "pandas", "scikit-learn") if name not in packages]
     if missing:
-        notes.append(f"WARNING: agents cannot use {', '.join(missing)} (not installed). Run: python -m pip install -r requirements.lock.txt")
+        notes.append(f"WARNING: agents cannot use {', '.join(missing)} (not installed). Run: {_this_python()} -m pip install -r requirements.lock.txt")
     return notes
 
 
+def _this_python() -> str:
+    """The interpreter to type in a command: a plain `python` is usually another one, without the platform's packages."""
+    try:
+        return str(Path(sys.executable).relative_to(Path.cwd()))
+    except ValueError:
+        return f'"{sys.executable}"' if " " in sys.executable else sys.executable
+
+
+def chosen_port() -> int:
+    text = os.environ.get("PORT", "").strip() or "8080"
+    if not text.isdecimal() or not 0 < int(text) < 65536:
+        sys.exit(f"PORT={text} is not a port number: use one from 1024 to 65535, for example PORT=8090.")
+    return int(text)
+
+
+def port_problem(port: int) -> str | None:
+    """Why the platform cannot listen on this port, or None. Checked before anything else starts.
+
+    On Windows a second copy would otherwise share the port without an error (the web server asks for address reuse, which
+    there means "take it anyway"), and requests would reach either copy; an exclusive bind sees the first one."""
+    with socket.socket() as sock:
+        if sys.platform == "win32":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # a port just released is free
+        try:
+            sock.bind(("127.0.0.1", port))
+            return None
+        except OSError:
+            pass
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/health", timeout=2) as response:
+            ours = json.load(response).get("service") == "module-foundry"
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        ours = False
+    who = f"The platform is already running at http://127.0.0.1:{port}: use that one, or stop it first." if ours else f"Port {port} cannot be used: another program has it, or the system keeps it."
+    return f"{who} To start on another port, set PORT in .env (for example PORT={port + 10 if port < 65000 else 8090})."
+
+
 def main() -> None:
-    port = int(os.environ.get("PORT", "8080"))
+    load_env(ROOT)  # before PORT is read: it may be set there
+    port = chosen_port()
+    problem = port_problem(port)
+    if problem:
+        sys.exit(problem)
     app = create_app()
-    for note in startup_notes(app.extensions["module_foundry"]["workflow"].default_provider, os.environ.get("MODULE_FOUNDRY_PROVIDER"),
-                              visual.available(), available_packages()):
+    for note in startup_notes(app.extensions["module_foundry"]["workflow"].default_provider,
+                              os.environ.get("MODULE_FOUNDRY_PROVIDER", "").strip().lower() or None, visual.available(), available_packages()):
         print(note, flush=True)
+    print(f"Open http://127.0.0.1:{port} in your browser (Ctrl+C here stops the platform)", flush=True)
     app.run(host="127.0.0.1", port=port, debug=False)

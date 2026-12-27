@@ -50,6 +50,8 @@ def explain(run: RunRecord, can_retry: bool = False) -> dict | None:
                     "detail": error,
                     "actions": [_action("wait", "Ask the owner to raise the budget",
                                         "The limit is set by CLAUDE_MODULE_BUDGET_USD (per project) and CLAUDE_BUDGET_USD (total).")]}
+        if error.startswith(("API key rejected", "No credit left", "Spending limit reached")):
+            return _account(error, can_retry)
         if "output limit" in error:
             return {"kind": "too_long", "title": f"The {agent} ran out of room while writing",
                     "reason": "The answer was longer than the model may write at once, even after the platform kept what was complete and asked for the rest.",
@@ -84,6 +86,30 @@ def explain(run: RunRecord, can_retry: bool = False) -> dict | None:
     if failure.type in ("build.failed", "revision.failed"):
         return _after_tests(run, failure, data, can_retry)
     return None
+
+
+def _account(error: str, can_retry: bool) -> dict:
+    """The key or its account was refused (providers.base.account_problem): someone has to act before the run can go on."""
+    if error.startswith("API key rejected"):
+        kind, title = "key", "The API key was rejected"
+        reason = ("The model service does not accept the key in the platform's .env file: it was mistyped, switched off, or is not "
+                  "allowed to use this model. Your request is fine, and work accepted before this step is kept.")
+        wait = _action("wait", "Correct the key in .env and restart the platform",
+                       "Open .env in the platform's folder, paste the whole key, stop the platform with Ctrl+C, start it again, then keep going here.")
+    elif error.startswith("No credit left"):
+        kind, title = "credit", "The account has no credit left"
+        reason = ("The key works, but the account it belongs to has no credit left, so the model service refuses every call. "
+                  "Work accepted before this step is kept.")
+        wait = _action("wait", "Ask the owner of the account to add credit",
+                       "Only an admin or billing member can, under Billing in the provider's console. No restart is needed afterwards.")
+    else:
+        kind, title = "credit", "The key reached its spending limit"
+        reason = ("The key works, but its account has a spending limit for it, and that is used up. This is not the platform's own budget. "
+                  "Work accepted before this step is kept.")
+        wait = _action("wait", "Ask the owner of the account to raise the limit",
+                       "An admin sets it under Limits in the provider's console. No restart is needed afterwards.")
+    retry = _action("retry", "Keep going", "Once that is done, the agent picks up this step; nothing is lost.")
+    return {"kind": kind, "title": title, "reason": reason, "detail": error, "actions": [wait] + ([retry] if can_retry else [])}
 
 
 FAULT = {"code": "The module's code does not yet do what the plan says.",

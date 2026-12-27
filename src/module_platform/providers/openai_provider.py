@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from .base import ModelRequest, ModelResponse, ProviderError
+from .base import ModelRequest, ModelResponse, ProviderError, account_problem
 
 
 class OpenAIProvider:
@@ -41,7 +41,7 @@ class OpenAIProvider:
                 **options,
             )
         except Exception as error:  # vendor exceptions never cross this boundary
-            raise ProviderError(f"OpenAI request failed: {str(error)[:200]}") from error
+            raise ProviderError(account_problem(error, "OpenAI", "OPENAI_API_KEY") or f"OpenAI request failed: {str(error)[:200]}") from error
         text = (response.output_text or "").strip()
         if not text:
             raise ProviderError("OpenAI returned no text")

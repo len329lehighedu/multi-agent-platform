@@ -2,7 +2,7 @@
 
 A rejected artifact, a cut-off answer or a busy model service is retried with a fresh conversation that says what went
 wrong; failing tests are diagnosed and repaired again (see build.py). Only what a retry cannot change stops a run: a spent
-budget, a missing API key, a refusal, or a request the diagnosis says cannot be done as written.
+budget, a missing or rejected API key, an account without credit, a refusal, or a request the diagnosis says cannot be done as written.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ AUTO_RETRIES = 2  # fresh attempts of one agent step after its own repair round 
 TRANSIENT_DELAYS = (8.0, 30.0)  # seconds to wait before retrying a busy or unreachable model service
 
 TRANSIENT = re.compile(r"overloaded|rate.?limit|timed? ?out|timeout|connection|temporar|529|503|502|500|internal server", re.I)
-FINAL = re.compile(r"budget reached|CLAUDE_API_KEY|declined", re.I)
+FINAL = re.compile(r"budget reached|(CLAUDE|OPENAI)_API_KEY|declined", re.I)  # the key's name is in every providers.base.account_problem
 CUT_OFF = re.compile(r"output limit", re.I)
 
 

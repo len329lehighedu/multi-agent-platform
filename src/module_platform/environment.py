@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
+import re
 import subprocess
 import sys
 from functools import lru_cache
 from importlib import metadata
+
+# How the platform runs and reads its child processes. On Windows both sides default to the machine's code page (cp1252), so
+# an "é" or a "≤" in a test's output raised UnicodeDecodeError here, or UnicodeEncodeError inside the module.
+UTF8_ENV = {"PYTHONUTF8": "1"}
+UTF8_TEXT = {"encoding": "utf-8", "errors": "replace"}
+
+# In a traceback: installed packages and the standard library (on Windows C:\...\Lib\...), not the module's own code.
+LIBRARY_PATH = re.compile(r"site-packages|/lib/python|\\Lib\\")
 
 # Only packages a module may choose from; the platform's other dependencies (SDKs) are not offered.
 # Flask serves the module's page (flask_app.py), so its version belongs in the module's requirements.
@@ -39,7 +49,7 @@ def available_packages() -> dict[str, str]:
 def _other_interpreter(python: str, extra: tuple[str, ...]) -> tuple[str, dict]:
     names = list(dict.fromkeys(SCIENCE_PACKAGES + extra))
     try:
-        done = subprocess.run([python, "-c", _PROBE, *names], capture_output=True, text=True, timeout=30)
+        done = subprocess.run([python, "-c", _PROBE, *names], capture_output=True, timeout=30, env={**os.environ, **UTF8_ENV}, **UTF8_TEXT)
         data = json.loads(done.stdout)
         return data["python"], data["packages"]
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
@@ -69,7 +79,6 @@ def module_environment_note(module) -> str:
     requirements = Path(module) / "requirements.txt"
     extra = []
     if requirements.is_file():
-        import re
         for line in requirements.read_text(encoding="utf-8", errors="replace").splitlines():
             name = re.split(r"[<>=!~\[;\s]", line.strip(), maxsplit=1)[0]
             if name and not name.startswith(("#", "-")):

@@ -8,6 +8,7 @@ import re
 from threading import RLock
 
 from .domain import Project, RunRecord, utc_now
+from .files import replace_file
 
 
 RUN_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -65,9 +66,7 @@ class JsonRunStore:
 
     @staticmethod
     def _write(path: Path, run: RunRecord) -> None:
-        temporary = path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(run.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        temporary.replace(path)
+        replace_file(path, json.dumps(run.to_dict(), indent=2, ensure_ascii=False) + "\n")
 
 
 class ProjectNotFound(KeyError):
@@ -133,7 +132,4 @@ class JsonProjectStore:
         return sorted(items, key=lambda item: item.updated_at, reverse=True)
 
     def _write(self, project: Project) -> None:
-        path = self._path(project.id)
-        temporary = path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(project.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        temporary.replace(path)
+        replace_file(self._path(project.id), json.dumps(project.to_dict(), indent=2, ensure_ascii=False) + "\n")

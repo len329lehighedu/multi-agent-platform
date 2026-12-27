@@ -1203,7 +1203,7 @@
           },
           {
             "path": "requirements.txt",
-            "content": "bokeh==3.4.2\nnumpy==1.26.4\nscipy==1.13.1\n"
+            "content": "bokeh==3.8.2\nflask==3.1.2\nnumpy==2.4.1\nscipy==1.18.1\n"
           },
           {
             "path": "templates/index.html",

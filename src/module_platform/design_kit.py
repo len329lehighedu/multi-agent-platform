@@ -306,6 +306,6 @@ def scaffold(module: Path) -> list[str]:
     for path in wanted(module):
         target = Path(module) / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(KIT_FILES[path], encoding="utf-8")
+        target.write_text(KIT_FILES[path], encoding="utf-8", newline="\n")  # LF on Windows too: teammates share these files
         written.append(path)
     return written

@@ -42,7 +42,10 @@ A finished or already-working run returns 400. The workflow ends with a project 
 
 `POST /runs` also accepts an optional `"provider"` (`claude`, `openai` or `replay`);
 `GET /config` lists available providers and the default. The default is `replay` unless
-`MODULE_FOUNDRY_PROVIDER` names another, so a paid provider is never used by accident.
+`MODULE_FOUNDRY_PROVIDER` names another, so a paid provider is never used by accident. It returns
+`{"providers", "default_provider", "wanted_provider", "notice"}`: `default_provider` is the one in use,
+`wanted_provider` is what `MODULE_FOUNDRY_PROVIDER` asks for (`null` when unset), and `notice` is one plain
+sentence to show when they differ (usually a missing API key, so every run is the recorded demo), else `null`.
 
 `GET /runs/{id}/problem-report` returns a Markdown file to send to someone who can help: the request, where the run stands and why
 (the recovery card), the last failing checks, the last 60 steps, uncommitted files, and the versions of the platform, Python and
@@ -124,8 +127,11 @@ many files whose names are relative paths (a browser folder pick, `SINDy/engine/
 hidden folders (`.git`), environments, caches, `logs/` and `__MACOSX` are skipped; at most 50 MB and
 3,000 files. The files are copied in: agents change the platform's copy, never the original.
 
+Folder and file names are plain ASCII (`Nhiệt động học` -> `Nhiet_dong_hoc/`; `module/` when no Latin letter is
+left), because Bokeh cannot serve an app under any other name; the project keeps its own name.
+
 `GET /projects/{id}/download` returns the module as `<Name>.zip` with one top folder `<Name>/`, without
-hidden folders or caches. When the module has no `command.txt`, one is added to the zip (nothing is
+hidden folders or caches. The download is offered under the project's own name (`filename*`). When the module has no `command.txt`, one is added to the zip (nothing is
 written into the module): `python3 flask_app.py` for modules whose page the platform wrote, two commands
 for a module with its own `flask_app.py`, `bokeh serve --show` for a Bokeh-only module.
 
@@ -191,7 +197,7 @@ Agents recover on their own before a failure reaches the developer (`healing.py`
 
 Before a failed attempt is given up, the Builder diagnoses it (event `build.diagnosed`: `label`, `available`, and when available `cause` in plain words, `at_fault` — `code`, `test`, `design` or `request` — `fix` and `files`). A diagnosis that fails is recorded with `available: false` and never stops the run.
 
-`GET /runs/{run_id}` also returns `can_retry` and `recovery`: for a run that stopped on a failure (`agent.failed`, `build.failed`, `revision.failed`) and has not recovered since, `{"kind", "title", "reason", "detail", "actions"}` in plain words (after failed tests also `diagnosis`, the last available `build.diagnosed` data or `null`; its cause is part of `reason` and its fix is the first action's hint), else `null`. `kind` is `budget`, `too_long`, `service`, `invalid_artifact`, `error`, `tests_fail`, `feature_rolled_back` or `change_undone`. Each action has `action` (`retry`, `change`, `new_run` or `wait`), `label`, `hint`, and optionally `prefill` (suggested text) and `note: true` (a retry that asks the developer for a note). Computed from events (`recovery.py`), no model tokens. A card never sends the developer back to start over: its first action is `retry` labelled "Keep going" (the agents pick up where they stopped), the second a hint for them; `new_run` appears only when the diagnosis puts the fault on the request or the plan. A failed planning step is retried twice on its own before any card, and self-fixing goes on for up to six rounds while it makes progress.
+`GET /runs/{run_id}` also returns `can_retry` and `recovery`: for a run that stopped on a failure (`agent.failed`, `build.failed`, `revision.failed`) and has not recovered since, `{"kind", "title", "reason", "detail", "actions"}` in plain words (after failed tests also `diagnosis`, the last available `build.diagnosed` data or `null`; its cause is part of `reason` and its fix is the first action's hint), else `null`. `kind` is `budget`, `key` (the provider refused the API key: HTTP 401 or 403), `credit` (the key's account is out of credit or at its spending limit; neither this nor `key` is retried automatically, and the card has a `wait` action saying who can fix it before `retry`), `too_long`, `service`, `invalid_artifact`, `error`, `tests_fail`, `feature_rolled_back` or `change_undone`. Each action has `action` (`retry`, `change`, `new_run` or `wait`), `label`, `hint`, and optionally `prefill` (suggested text) and `note: true` (a retry that asks the developer for a note). Computed from events (`recovery.py`), no model tokens. A card never sends the developer back to start over: its first action is `retry` labelled "Keep going" (the agents pick up where they stopped), the second a hint for them; `new_run` appears only when the diagnosis puts the fault on the request or the plan. A failed planning step is retried twice on its own before any card, and self-fixing goes on for up to six rounds while it makes progress.
 
 A rejected artifact is kept in the run's records at
 `artifacts/rejected/<name>-<attempt>.json`; `artifact.rejected` gives that `path`.
@@ -256,7 +262,8 @@ listed in the final summary and given to the Tester), `keep` gives the Builder f
 
 `GET /spend` returns `{"spend": {"total_usd", "budget_usd", "calls", "by_model", "by_project",
 "module_budget_usd"}}`, or `{"spend": null}` when the Claude provider is not configured. Calls are
-priced from real token usage and persisted in `var/spend.json`. A call is refused with a
+priced from real token usage and persisted in `var/spend.json`, which is read again and changed under a file lock
+(`spend.json.lock`), so two copies of the platform on the same data keep one total and share one budget. A call is refused with a
 `ProviderError` once the total reaches `CLAUDE_BUDGET_USD` (default 90) or one project reaches
 `CLAUDE_MODULE_BUDGET_USD` (default 1.00).
 

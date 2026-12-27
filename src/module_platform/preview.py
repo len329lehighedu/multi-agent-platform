@@ -23,7 +23,8 @@ import urllib.request
 from pathlib import Path
 from threading import Lock, current_thread, main_thread
 
-from .layout import LEGACY_ENTRY, find_entry, python_for
+from .environment import UTF8_ENV
+from .layout import LEGACY_ENTRY, entry_stem, find_entry, python_for, servable
 
 LOG_TAIL = 3000
 
@@ -38,7 +39,7 @@ class PreviewManager:
         self._starting: dict[str, Lock] = {}
         atexit.register(self.stop_all)
         if current_thread() is main_thread():
-            for name in ("SIGTERM", "SIGHUP"):  # SIGHUP: the terminal window the platform runs in was closed
+            for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):  # SIGHUP, and SIGBREAK on Windows: the terminal window was closed
                 if hasattr(signal, name):
                     self._chain(getattr(signal, name))
 
@@ -89,17 +90,22 @@ class PreviewManager:
         if not entry:
             return self._no_entry()
         self.stop(project_id)
+        app_name = module_dir.name if entry == LEGACY_ENTRY else Path(entry).stem
+        if not servable(app_name):
+            what = "module folder" if entry == LEGACY_ENTRY else f"entry file {entry}"
+            better = entry_stem(app_name) + ("" if entry == LEGACY_ENTRY else ".py")
+            return {"state": "failed", "message": f"Bokeh cannot serve the {what}: its name may only have plain letters, digits, - and _. "
+                                                  f"Rename it, for example to {better}.", "url": None, "log": "", "mode": None}
         log_dir = log_dir or module_dir.parent
         log_dir.mkdir(parents=True, exist_ok=True)
         page = entry != LEGACY_ENTRY and (module_dir / "flask_app.py").is_file()
         python = self.python if self.python != sys.executable else python_for(module_dir)
-        env = {**{k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}, "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
+        env = {**{k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}, **UTF8_ENV, "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
         with self._lock:
             while len(self._items) >= self.max_running:
                 oldest = min(self._items, key=lambda key: self._items[key]["started"])
                 self._terminate(self._items.pop(oldest))
             bokeh_port, page_port = self._free_port(), (self._free_port() if page else None)
-            app_name = module_dir.name if entry == LEGACY_ENTRY else Path(entry).stem
             target = str(module_dir) if entry == LEGACY_ENTRY else entry
             viewer = page_port or bokeh_port
             command = [python, "-m", "bokeh", "serve", target, "--address", "127.0.0.1", "--port", str(bokeh_port)]

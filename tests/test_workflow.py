@@ -40,7 +40,7 @@ class Tweaked(ReplayProvider):
 
 class Helpers(unittest.TestCase):
     def make_client(self, providers):
-        temporary = tempfile.TemporaryDirectory()
+        temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # Windows keeps a file that is still open
         self.addCleanup(temporary.cleanup)
         self.data_root = Path(temporary.name)
         app = create_app(PROJECT_ROOT, Path(temporary.name), providers=providers, stream_poll=0.01)
