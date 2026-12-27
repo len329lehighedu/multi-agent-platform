@@ -254,7 +254,7 @@ class ModuleBuilder:
             snapshot.record(module, [path])
             target = module / path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            target.write_text(content, encoding="utf-8", newline="\n")  # LF on Windows too: teammates share these files
             result = self._run_checks(module)
             self._record_edit(run, "file.edited", {"path": path, "by": author, "edit": edit, "checks_passed": result["passed"]})
             return {"saved": True, "path": path, "edit": edit, "hash": fingerprint(target), "checks": result}
@@ -1407,7 +1407,7 @@ class ModuleBuilder:
         for item in file_set["files"]:
             target = module / item["path"]
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(item["content"], encoding="utf-8")
+            target.write_text(item["content"], encoding="utf-8", newline="\n")  # LF on Windows too: teammates share these files
         for path in file_set.get("delete", []):
             (module / path).unlink(missing_ok=True)
         scaffolded = layout.scaffold(module)
