@@ -13,6 +13,8 @@ owner: designer
 
 **Defaults that show something.** Give every control a default, and choose them so that one click on the tab's action fills the main plot with the phenomenon: an initial condition away from equilibria (never all zeros for a dynamical system), a horizon long enough to see the effect, data that trains in seconds. Equations and discovered formulas are shown as math (LaTeX), not plain text.
 
+**Tabs.** 3 to 6 tabs, one learning step each, with titles of one to three words. Several requested features share a tab when they use the same data or controls (an arrow overlay and a projection line on one cloud); a tab per feature makes ten tabs nobody follows.
+
 **Interaction.** Expensive work (training, fitting) runs on a button, never on a slider move; cheap views (a time cursor, a selection) update live. Later tabs refresh when opened, so lists of trained runs stay current. Hover shows the variable and value with units. A run-history table lets the learner restore any earlier run.
 
 **Predict tab.** A prediction is shown on a plot, not only as a number: the prediction as one chosen input sweeps its range, the current setting marked, with the training data range shaded. Inputs that are derived (a ratio, a total, a sum of flows) are computed from the others and displayed, never separate sliders that can contradict them; slider defaults sit inside the data, not at an end. A parity plot (predicted against actual) has the y = x line and both axes labelled.

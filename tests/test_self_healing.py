@@ -331,16 +331,16 @@ class HealingRules(unittest.TestCase):
     def test_a_failing_tests_changed_numbers_are_noticed(self):
         """Live A/B (2026-12-22): a tolerance of 0.15 became 0.45, a default step 0.01 became 0.001 and NaN became accepted; the
         criterion stated none of these numbers, so nothing noticed and the builds passed."""
-        from module_platform import artifacts
+        from module_platform import test_edits
         test = ("def test_slope(self):\n    _, s = slope(4.0, 1e-8, 50)\n    self.assertLessEqual(abs(s - LN2), 0.15)\n    self.assertLess(low, 0.0)\n"
                 "def test_other(self):\n    self.assertEqual(f(3), 9)\n")
-        names = lambda after, failing=frozenset({"test_slope"}): [c["test"] for c in artifacts.changed_expectations(test, after, set(failing))]
+        names = lambda after, failing=frozenset({"test_slope"}): [c["test"] for c in test_edits.changed_tests(test, after, set(failing))]
         self.assertEqual(names(test.replace("0.15", "0.45")), ["test_slope"])
         self.assertEqual(names(test.replace("50)", "80)")), ["test_slope"])
         self.assertEqual(names(test.replace("    self.assertLess(low, 0.0)\n", "")), ["test_slope"])
         self.assertEqual(names(test.replace("self.assertLess(low, 0.0)", "self.assertTrue(isnan(low) or low <= 0.0)")), ["test_slope"])
         self.assertEqual(names(test.replace("test_slope", "test_gone")), ["test_slope"])
-        self.assertEqual(names(test.replace("slope(4.0, 1e-8, 50)", "slope(4.0, 1e-8, 50, seed=0)")), [])  # nothing taken away
+        self.assertEqual(names(test.replace("slope(4.0, 1e-8, 50)", "slope(4.0, 1e-8, 50, seed=0)")), ["test_slope"])  # another seed is another test (audit, 2026-12-27)
         self.assertEqual(names(test.replace("f(3), 9", "f(3), 10")), [])  # not a failing test
 
     def test_wide_plots_and_their_containers_fill_the_page(self):

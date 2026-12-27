@@ -29,6 +29,8 @@ class ReplayProvider:
         if not recorded:
             raise ProviderError(f"no recorded response for agent {request.agent_id}")
         kind = request.metadata.get("key")
+        if request.metadata.get("guided") and any(item.get("for") == f"{kind}:guided" for item in recorded):
+            kind = f"{kind}:guided"  # the answer recorded for a run planned from a confirmed brief
         if kind and any("for" in item for item in recorded):
             recorded = [item for item in recorded if item.get("for") == kind]
             if not recorded:
@@ -37,6 +39,8 @@ class ReplayProvider:
             key = (request.run_id, request.agent_id, kind if any("for" in item for item in self.responses[request.agent_id]) else None)
             index = self._counts.get(key, 0)
             self._counts[key] = index + 1
+        if request.metadata.get("round"):  # a setup round is served by its number, so a restart does not start over
+            index = request.metadata["round"] - 1
         entry = {k: v for k, v in recorded[min(index, len(recorded) - 1)].items() if k != "for"}
         if self.delay:
             time.sleep(self.delay)

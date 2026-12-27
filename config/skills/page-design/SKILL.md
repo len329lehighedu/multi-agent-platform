@@ -13,6 +13,8 @@ The page is a navigation bar of sections above a light-blue band where the chose
 - One guide per tab that needs explaining (`train`, `test`...): what each control does and how to read each plot, in the tab's order.
 - `questions` (label "Questions"), always last: 4 to 10 check-your-understanding questions grouped by step, each with a short answer revealed on click. Ask about what learners will see in the plots (why the error grows, why extrapolation fails), not definitions.
 
+**Adding to an existing module.** One new section for the whole feature, named after it (label: the feature's short name), holding its idea, how to use its tab and two or three questions. Do not add a second storyline, method or questions page, and do not rewrite the existing ones.
+
 **Writing.** Address the learner ("you"), short paragraphs, one idea each, bold only key terms. Every claim about a result comes from the module's own behaviour; never invent a number.
 
 **Outline, not prose.** For each section give 3 to 8 outline points; the Builder writes the HTML with the kit's classes (`sv-page`, `sv-hero`, `sv-steps`, `sv-cards`, `sv-equation`, `sv-qa`).

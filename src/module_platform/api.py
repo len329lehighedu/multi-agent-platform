@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
+import sys
 import time
+import urllib.request
 from dataclasses import asdict
 from pathlib import Path
 from collections.abc import Mapping
@@ -13,15 +17,17 @@ from flask import Flask, Response, jsonify, render_template, request, stream_wit
 
 from .agents import AgentCatalog
 from .orchestrator import Orchestrator
+from .servers import LiveServer
 from .store import JsonProjectStore, JsonRunStore, ProjectNotFound, RunNotFound
-from .workspaces import Baseline, WorkspaceManager, module_files as list_module_files, resolve_module_path
+from .workspaces import Baseline, WorkspaceManager, fingerprint, module_files as list_module_files, resolve_module_path
 from . import transfer
 from . import gitinfo
 from . import recovery
 from . import diagnostics
 from .layout import COMMANDS, COMMANDS_BOKEH_ONLY, COMMANDS_OWN_PAGE, SELF_START_MARK, entry_stem, find_entry, has_page, python_for
-from .domain import RunStatus
+from .domain import Refused, RunStatus
 from .providers import AnthropicProvider, OpenAIProvider, ReplayProvider
+from .providers.base import ProviderError
 from .workflow import PlanningWorkflow
 from .skills import SkillLibrary
 from . import artifacts as checks
@@ -30,17 +36,42 @@ from .build import ModuleBuilder
 from .preview import PreviewManager
 from . import visual
 from .environment import available_packages
+from . import brief
 from . import reports
 from . import board
+from .team import TeamService
+from .team_api import team_routes
 
 
-def create_app(project_root: Path | None = None, data_root: Path | None = None, providers: dict | None = None, stream_poll: float = 0.25, previews: PreviewManager | None = None) -> Flask:
-    root = Path(project_root or Path(__file__).resolve().parents[2])
+ROOT = Path(__file__).resolve().parents[2]
+KEY_NAMES = {"claude": "CLAUDE_API_KEY", "openai": "OPENAI_API_KEY"}
+
+
+def load_env(root: Path) -> None:
+    """Settings from .env; what the shell already sets wins. utf-8-sig: Notepad may put a byte-order mark first."""
     from dotenv import load_dotenv
-    load_dotenv(root / ".env")
+    load_dotenv(Path(root) / ".env", encoding="utf-8-sig")
+
+
+def provider_notice(wanted: str | None, in_use: str) -> str | None:
+    """Plain words for "you asked for live agents and are not getting them", or None. Without a key every run is the recorded
+    demo, which ends in a finished module and so looked like success."""
+    if not wanted or wanted == in_use:
+        return None
+    instead = ("runs replay a recorded demo, whatever you ask for" if in_use == "replay" else f"runs use {in_use}")
+    if wanted in KEY_NAMES:
+        return (f"No API key for {wanted}, so {instead}. Put your key after {KEY_NAMES[wanted]}= in the .env file in the platform's folder, "
+                "then stop the platform and start it again.")
+    return f"MODULE_FOUNDRY_PROVIDER={wanted} in .env is not claude, openai or replay, so {instead}."
+
+
+def create_app(project_root: Path | None = None, data_root: Path | None = None, providers: dict | None = None, stream_poll: float = 0.25, previews: PreviewManager | None = None,
+               modules_root: Path | None = None) -> Flask:
+    root = Path(project_root or ROOT)
+    load_env(root)
     data = Path(data_root or os.environ.get("MODULE_FOUNDRY_DATA", root / "var"))
     orchestrator = Orchestrator(
-        JsonRunStore(data / "runs"),
+        JsonRunStore(data / "runs", LiveServer(data / "servers")),
         AgentCatalog.load(root / "config" / "agents"),
         WorkspaceManager(data / "workspaces"),
         JsonProjectStore(data / "projects"),
@@ -52,14 +83,17 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         if os.environ.get("CLAUDE_API_KEY"):
             providers["claude"] = AnthropicProvider(ledger_path=data / "spend.json", debug_dir=data / "debug")
     # A paid provider is used only when MODULE_FOUNDRY_PROVIDER names it; the default is the free replay.
-    default_provider = os.environ.get("MODULE_FOUNDRY_PROVIDER") or "replay"
+    wanted_provider = os.environ.get("MODULE_FOUNDRY_PROVIDER", "").strip().lower() or None
+    default_provider = wanted_provider or "replay"
     if default_provider not in providers:
         default_provider = next(iter(providers))
     skills = SkillLibrary(root / "config" / "skills")
     skills.validate(orchestrator.agents)
     schemas = ArtifactSchemas.load(root / "config" / "schemas")
     workflow = PlanningWorkflow(orchestrator, providers, default_provider, skills, schemas)
+    workflow.setup.recover()
     builder = ModuleBuilder(workflow)
+    builder.recover_stopped()
     previews = previews or PreviewManager()
 
     def screenshots(run, out_dir, tab_titles):
@@ -81,7 +115,10 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         builder.screenshots = screenshots
     app = Flask(__name__, template_folder=str(root / "apps" / "web" / "templates"), static_folder=str(root / "apps" / "web" / "static"))
     app.config["MAX_CONTENT_LENGTH"] = transfer.MAX_UPLOAD_BYTES + 10 * 1024 * 1024
-    app.extensions["module_foundry"] = {"builder": builder, "workflow": workflow, "orchestrator": orchestrator}
+    # Each module is a repository of its own next to the platform, never inside it.
+    team = TeamService(orchestrator, builder, previews, Path(modules_root or os.environ.get("MODULE_FOUNDRY_MODULES") or root.parent / "modules").expanduser().absolute(),
+                       [root, data])
+    app.extensions["module_foundry"] = {"builder": builder, "workflow": workflow, "orchestrator": orchestrator, "team": team}
 
     @app.get("/")
     def home():
@@ -110,13 +147,22 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     def invalid(exception):
         return error("invalid_request", str(exception), 400)
 
+    @app.errorhandler(Refused)
+    def refused(exception):
+        return jsonify(error={"code": exception.code, "message": str(exception), **exception.data}), 409
+
+    def file_text(target: Path):
+        """A module file as text, with its hash: the editor sends it back so a save never overwrites a newer version."""
+        return Response(target.read_text(encoding="utf-8", errors="replace"), mimetype="text/plain", headers={"X-File-Hash": fingerprint(target)})
+
     @app.get("/api/v1/health")
     def health():
         return jsonify(status="ok", service="module-foundry")
 
     @app.get("/api/v1/config")
     def config():
-        return jsonify(providers=[{"id": name} for name in providers], default_provider=default_provider)
+        return jsonify(providers=[{"id": name} for name in providers], default_provider=default_provider,
+                       wanted_provider=wanted_provider, notice=provider_notice(wanted_provider, default_provider))
 
     @app.get("/api/v1/agents")
     def agents():
@@ -131,13 +177,24 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         if provider not in providers:
             raise ValueError(f"provider is not available: {provider}")
         run = orchestrator.create_run(str(payload.get("goal", "")), str(payload.get("created_by", "local-user")), provider,
-                                      payload.get("project_id") or None, payload.get("mode") or None)
+                                      payload.get("project_id") or None, payload.get("mode") or None, payload.get("setup") is True)
         return jsonify(run.to_dict()), 201
 
     def run_summary(run):
         return {"id": run.id, "goal": run.goal, "kind": run.kind, "status": run.status.value, "stage": run.stage.value,
                 "created_at": run.created_at, "updated_at": run.updated_at,
                 "built": board.has_module(run)}
+
+    def can_spend(run) -> bool:
+        """The run's provider would take another call now (its budget was raised, or it has none)."""
+        ledger = getattr(providers.get(workflow._provider_id(run)), "ledger", None)
+        if ledger is None:
+            return True
+        try:
+            ledger.check(run.project_id)
+        except ProviderError:
+            return False
+        return True
 
     def project_spend(project_id: str):
         ledger = getattr(providers.get("claude"), "ledger", None)
@@ -150,8 +207,10 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         state = board.project_state(runs, files, project_spend(project.id))
         external = orchestrator.is_external(project)
         return {**project.to_dict(), **state, "runs": [run_summary(r) for r in runs], "run_count": len(runs), "files": files,
-                "module_dir": str(module), "external": external, "entry": find_entry(module), "has_page": has_page(module),
+                "module_dir": str(module), "external": external, "folder_missing": external and not module.is_dir(), "entry": find_entry(module), "has_page": has_page(module),
                 "python": python_for(module) if files else None, "download_name": entry_stem(project.name)}
+
+    app.register_blueprint(team_routes(team, project_summary))
 
     @app.get("/api/v1/runs/<run_id>/report")
     def run_report(run_id: str):
@@ -205,13 +264,13 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.get("/api/v1/projects/<project_id>/download")
     def download_project(project_id: str):
         project = orchestrator.projects.get(project_id)
-        module = orchestrator.module_dir(project_id)
+        module = orchestrator.usable_module(project_id)
         if not list_module_files(module):
             raise ValueError("this project has no module files yet")
         name = entry_stem(project.name)
         payload = transfer.zip_module(module, name, extra=_commands_for(module))
         return Response(payload, mimetype="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="{name}.zip"'})
+                        headers={"Content-Disposition": transfer.attachment(project.name, name)})
 
     def _commands_for(module: Path) -> dict[str, str]:
         """command.txt for the download when the module has none (nothing is written into the module)."""
@@ -257,16 +316,29 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         target = orchestrator.module_dir(project_id) / file_path
         if not target.is_file():
             return error("file_not_found", "file was not found", 404)
-        return Response(target.read_text(encoding="utf-8", errors="replace"), mimetype="text/plain")
+        return file_text(target)
+
+    @app.put("/api/v1/projects/<project_id>/files/<path:file_path>")
+    def save_project_file(project_id: str, file_path: str):
+        """A manual edit of a module that has no run yet (just linked or uploaded)."""
+        payload = json_object()
+        return jsonify(builder.save_project_file(project_id, file_path, payload.get("content"), str(payload.get("by", "local-user")), base_hash(payload)))
+
+    @app.post("/api/v1/projects/<project_id>/revert-edit")
+    def revert_project_edit(project_id: str):
+        return jsonify(builder.revert_project_edit(project_id, str(json_object().get("edit", ""))))
+
+    def base_hash(payload: Mapping) -> str | None:
+        return str(payload["base_hash"]) if payload.get("base_hash") is not None else None
 
     @app.get("/api/v1/projects/<project_id>/diff")
     def module_diff(project_id: str):
-        orchestrator.projects.get(project_id)
+        project, module = orchestrator.projects.get(project_id), orchestrator.module_dir(project_id)
         path = str(request.args.get("path", ""))
-        if not checks.safe_relative_path(path):
+        # A linked module's hidden files (.gitignore) are among its changes, so their diff can be read too.
+        if not checks.safe_relative_path(path) and not (orchestrator.is_external(project) and path in
+                                                        {c["path"] for c in gitinfo.status(module)["changes"]}):
             raise ValueError("invalid file path")
-        project = orchestrator.projects.get(project_id)
-        module = orchestrator.module_dir(project_id)
         if orchestrator.is_external(project):
             return Response(gitinfo.diff(module, path), mimetype="text/plain")
         return Response(Baseline(orchestrator.workspaces.project_dir(project_id) / "baseline").diff(module, path), mimetype="text/plain")
@@ -278,11 +350,13 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.get("/api/v1/projects/<project_id>/preview")
     def preview_status(project_id: str):
         orchestrator.projects.get(project_id)
+        if not builder.writing(project_id):
+            previews.refresh(project_id, orchestrator.module_dir(project_id), orchestrator.workspaces.project_dir(project_id))
         return jsonify(previews.status(project_id, orchestrator.module_dir(project_id), orchestrator.workspaces.project_dir(project_id)))
 
     @app.post("/api/v1/projects/<project_id>/preview")
     def preview_start(project_id: str):
-        orchestrator.projects.get(project_id)
+        orchestrator.usable_module(project_id)
         return jsonify(previews.start(project_id, orchestrator.module_dir(project_id), orchestrator.workspaces.project_dir(project_id)))
 
     @app.delete("/api/v1/projects/<project_id>/preview")
@@ -294,6 +368,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.delete("/api/v1/projects/<project_id>")
     def delete_project(project_id: str):
         previews.stop(project_id)
+        team.end_review(project_id)
         return jsonify(deleted=True, runs_removed=orchestrator.delete_project(project_id))
 
     @app.get("/api/v1/runs")
@@ -304,7 +379,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     def get_run(run_id: str):
         run = orchestrator.store.get(run_id)
         can_retry = workflow.can_retry(run) or builder.can_retry(run) or builder.can_continue(run)
-        return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry)})
+        return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry, can_spend(run)), "brief": brief.latest(run),
+                        "stale": builder.stale_plan(run)})
 
     @app.get("/api/v1/runs/<run_id>/problem-report")
     def problem_report(run_id: str):
@@ -327,14 +403,23 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         payload = json_object()
         content = str(payload.get("content", ""))
         current = orchestrator.store.get(run_id)
+        if current.project_id:
+            orchestrator.usable_module(current.project_id)
         if builder.pending_criterion(current):
             raise ValueError("answer the criterion question first: accept, keep or stop")
         run = builder.revise(run_id, content) if builder.has_build(current) else workflow.submit(run_id, content)
         return jsonify(run.to_dict()), 202
 
+    @app.post("/api/v1/runs/<run_id>/brief")
+    def answer_brief(run_id: str):
+        """Confirm the open brief, or refine it for another round (guided setup)."""
+        run = workflow.setup.answer(run_id, dict(json_object()))
+        return jsonify({**run.to_dict(), "brief": brief.latest(run)}), 202
+
     @app.post("/api/v1/runs/<run_id>/approve")
     def approve(run_id: str):
-        return jsonify(builder.approve(run_id).to_dict()), 202
+        run = builder.approve(run_id)
+        return jsonify({**run.to_dict(), "stale": builder.stale_plan(run)}), 202
 
     @app.post("/api/v1/runs/<run_id>/criterion")
     def answer_criterion(run_id: str):
@@ -344,6 +429,8 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.post("/api/v1/runs/<run_id>/retry")
     def retry(run_id: str):
         run = orchestrator.store.get(run_id)
+        if run.project_id:
+            orchestrator.usable_module(run.project_id)
         payload = request.get_json(silent=True) or {}
         note = str(payload.get("note", ""))[:1000] if isinstance(payload, dict) else ""
         if workflow.can_retry(run):  # a planning step failed: run it again, keeping the accepted artifacts
@@ -364,12 +451,12 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         target = builder.module_dir(run) / file_path
         if not target.is_file():
             return error("file_not_found", "file was not found", 404)
-        return Response(target.read_text(encoding="utf-8", errors="replace"), mimetype="text/plain")
+        return file_text(target)
 
     @app.put("/api/v1/runs/<run_id>/files/<path:file_path>")
     def save_module_file(run_id: str, file_path: str):
         payload = json_object()
-        return jsonify(builder.save_file(run_id, file_path, payload.get("content"), str(payload.get("by", "local-user"))))
+        return jsonify(builder.save_file(run_id, file_path, payload.get("content"), str(payload.get("by", "local-user")), base_hash(payload)))
 
     @app.post("/api/v1/runs/<run_id>/revert-edit")
     def revert_module_edit(run_id: str):
@@ -429,21 +516,66 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
 def startup_notes(provider: str, wanted: str | None, browser: bool, packages: dict) -> list[str]:
     """What a developer must know before the first run; each of these used to degrade silently on a fresh clone."""
     notes = [f"Agents: {provider}" + (" (a free recorded run; set MODULE_FOUNDRY_PROVIDER=claude for live agents)" if provider == "replay" and not wanted else "")]
-    if wanted and wanted != provider:
-        notes.append(f"WARNING: MODULE_FOUNDRY_PROVIDER={wanted} is not available (is its API key in .env?), so runs use {provider}.")
+    notice = provider_notice(wanted, provider)
+    if notice:
+        notes.append(f"WARNING: {notice}")
     notes.append("Browser check after a build: on" if browser else
                  "WARNING: the browser check is off, so a module can pass its tests and still be blank. Install Google Chrome, "
-                 "or run: python -m playwright install chromium")
+                 f"or run: {_this_python()} -m playwright install chromium")
     missing = [name for name in ("numpy", "scipy", "pandas", "scikit-learn") if name not in packages]
     if missing:
-        notes.append(f"WARNING: agents cannot use {', '.join(missing)} (not installed). Run: python -m pip install -r requirements.lock.txt")
+        notes.append(f"WARNING: agents cannot use {', '.join(missing)} (not installed). Run: {_this_python()} -m pip install -r requirements.lock.txt")
     return notes
 
 
+def _this_python() -> str:
+    """The interpreter to type in a command: a plain `python` is usually another one, without the platform's packages."""
+    try:
+        return str(Path(sys.executable).relative_to(Path.cwd()))
+    except ValueError:
+        return f'"{sys.executable}"' if " " in sys.executable else sys.executable
+
+
+def chosen_port() -> int:
+    text = os.environ.get("PORT", "").strip() or "8080"
+    if not text.isdecimal() or not 0 < int(text) < 65536:
+        sys.exit(f"PORT={text} is not a port number: use one from 1024 to 65535, for example PORT=8090.")
+    return int(text)
+
+
+def port_problem(port: int) -> str | None:
+    """Why the platform cannot listen on this port, or None. Checked before anything else starts.
+
+    On Windows a second copy would otherwise share the port without an error (the web server asks for address reuse, which
+    there means "take it anyway"), and requests would reach either copy; an exclusive bind sees the first one."""
+    with socket.socket() as sock:
+        if sys.platform == "win32":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # a port just released is free
+        try:
+            sock.bind(("127.0.0.1", port))
+            return None
+        except OSError:
+            pass
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/health", timeout=2) as response:
+            ours = json.load(response).get("service") == "module-foundry"
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
+        ours = False
+    who = f"The platform is already running at http://127.0.0.1:{port}: use that one, or stop it first." if ours else f"Port {port} cannot be used: another program has it, or the system keeps it."
+    return f"{who} To start on another port, set PORT in .env (for example PORT={port + 10 if port < 65000 else 8090})."
+
+
 def main() -> None:
-    port = int(os.environ.get("PORT", "8080"))
+    load_env(ROOT)  # before PORT is read: it may be set there
+    port = chosen_port()
+    problem = port_problem(port)
+    if problem:
+        sys.exit(problem)
     app = create_app()
-    for note in startup_notes(app.extensions["module_foundry"]["workflow"].default_provider, os.environ.get("MODULE_FOUNDRY_PROVIDER"),
-                              visual.available(), available_packages()):
+    for note in startup_notes(app.extensions["module_foundry"]["workflow"].default_provider,
+                              os.environ.get("MODULE_FOUNDRY_PROVIDER", "").strip().lower() or None, visual.available(), available_packages()):
         print(note, flush=True)
+    print(f"Open http://127.0.0.1:{port} in your browser (Ctrl+C here stops the platform)", flush=True)
     app.run(host="127.0.0.1", port=port, debug=False)

@@ -40,7 +40,7 @@ class Tweaked(ReplayProvider):
 
 class Helpers(unittest.TestCase):
     def make_client(self, providers):
-        temporary = tempfile.TemporaryDirectory()
+        temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # Windows keeps a file that is still open
         self.addCleanup(temporary.cleanup)
         self.data_root = Path(temporary.name)
         app = create_app(PROJECT_ROOT, Path(temporary.name), providers=providers, stream_poll=0.01)
@@ -160,6 +160,23 @@ class WorkflowTests(Helpers):
         rejected = [e for e in done["events"] if e["type"] == "artifact.rejected"]
         self.assertEqual(done["status"], "ready_for_review")
         self.assertIn("AC5", " ".join(rejected[0]["data"]["errors"]))
+
+    def test_a_design_that_only_forgot_files_and_a_wrong_layer_cost_no_round(self):
+        class Forgets(Tweaked):
+            def generate(inner, request):
+                response = super().generate(request)
+                artifact = (response.structured_output or {}).get("artifact") or {}
+                if request.metadata.get("key") == "design_spec":
+                    artifact["files"] = [f for f in artifact["files"] if f["path"] != "tabs/predict_tab.py"]
+                if request.metadata.get("key") == "test_plan":
+                    artifact["cases"][1]["layer"] = "unit"
+                return ModelResponse(text=json.dumps(response.structured_output), structured_output=response.structured_output, usage={})
+
+        _, _, done = self.run_to_end(Forgets())
+        self.assertEqual(done["status"], "ready_for_review")
+        self.assertEqual([e for e in done["events"] if e["type"] == "artifact.rejected"], [])
+        tidied = [change for e in done["events"] if e["type"] == "artifact.tidied" for change in e["data"]["changes"]]
+        self.assertEqual(tidied, ["added the file tabs/predict_tab.py", "case T2: layer 'unit' -> 'engine'"])
 
     def test_second_failure_ends_the_run(self):
         provider = Tweaked(("tester", lambda data: data["artifact"].update(oracle_checks=[])), repeat_bad=True)

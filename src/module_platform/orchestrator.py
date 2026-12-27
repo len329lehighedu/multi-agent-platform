@@ -3,7 +3,8 @@
 from pathlib import Path
 
 from .agents import AgentCatalog
-from .domain import Message, RunRecord, RunStage, RunStatus
+from . import gitinfo
+from .domain import Message, Refused, RunRecord, RunStage, RunStatus
 from .store import JsonRunStore
 from .store import JsonProjectStore
 from .layout import find_entry
@@ -36,18 +37,46 @@ class Orchestrator:
         return bool(project.module_path) and self.workspaces.root.resolve() not in Path(project.module_path).resolve().parents
 
     def module_dir(self, project_id: str) -> Path:
-        """The project's module folder: its own folder when it has one, else the earlier location in the data root."""
+        """The project's module folder: its own folder when it has one, else the earlier location in the data root.
+
+        A linked folder that is gone (moved, renamed, a disk not mounted) is never made again: an empty folder in its
+        place would turn the next run into the build of a new module."""
         project = self.projects.get(project_id)
         if project.module_path:
             path = Path(project.module_path)
-            path.mkdir(parents=True, exist_ok=True)
+            if not self.is_external(project):
+                path.mkdir(parents=True, exist_ok=True)
             return path
         return self.workspaces.project_module(project_id)
 
+    def move_module(self, project_id: str, folder: Path) -> None:
+        """The module now lives in `folder` (it was published): the project and its earlier runs work there from now on."""
+        for run in self.store.list():
+            if run.project_id == project_id:
+                run.module_path = str(folder)
+                self.store.save(run)
+        self.projects.set_module_path(project_id, str(folder))
+
+    def usable_module(self, project_id: str) -> Path:
+        """The module folder, refused when agents or a download would work on something that is not a module: a linked
+        folder that is missing, or one in the middle of a merge with unresolved files."""
+        path = self.module_dir(project_id)
+        if not self.is_external(self.projects.get(project_id)):
+            return path
+        if not path.is_dir():
+            raise Refused(f"The module folder is missing: {path}. Put it back where it was, or link the project to its new place.", "folder_missing")
+        unresolved = gitinfo.conflicts(path)
+        if unresolved:
+            raise Refused(f"{', '.join(unresolved[:4])}{'…' if len(unresolved) > 4 else ''} {'has' if len(unresolved) == 1 else 'have'} "
+                          "unresolved merge conflicts. Open the folder in GitHub Desktop or your editor, choose what to keep, and commit; "
+                          "then come back.", "unresolved_conflicts", files=unresolved)
+        return path
+
     def create_run(self, goal: str, created_by: str = "local-user", provider: str | None = None, project_id: str | None = None,
-                   mode: str | None = None) -> RunRecord:
+                   mode: str | None = None, setup: bool = False) -> RunRecord:
         """`mode="change"` on a project that already has module files (an uploaded module) skips planning:
-        the run starts in review, ready for direct change requests to the Builder, like after a build."""
+        the run starts in review, ready for direct change requests to the Builder, like after a build.
+        `setup=True`: the first message starts the guided setup (brief.py) instead of the plan."""
         goal = goal.strip()
         if not goal:
             raise ValueError("goal is required")
@@ -55,7 +84,7 @@ class Orchestrator:
         if project_id:
             if self.projects is None:
                 raise ValueError("projects are not enabled")
-            module = self.module_dir(project_id)
+            module = self.usable_module(project_id)
             run.project_id, run.module_path = project_id, str(module)
             # A folder with a Bokeh entry is a module to extend; files without one (a dataset) are the input of a new module.
             run.kind = "feature" if module_files(module) and find_entry(module) else "module"
@@ -67,7 +96,8 @@ class Orchestrator:
             run.workspace_path = str(self.workspaces.create(run.id))
         provided = [f["path"] for f in module_files(run.module_path)] if run.kind == "module" and run.module_path else []
         run.append_event("run.created", {"goal": goal, "created_by": run.created_by, "provider": provider,
-                                         "project_id": project_id, "kind": run.kind, **({"provided": provided} if provided else {})})
+                                         "project_id": project_id, "kind": run.kind, **({"provided": provided} if provided else {}),
+                                         **({"setup": True} if setup and run.kind != "change" else {})})
         return self.store.create(run)
 
     def delete_project(self, project_id: str) -> int:

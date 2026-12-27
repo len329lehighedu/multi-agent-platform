@@ -41,11 +41,14 @@ def _title(run: RunRecord) -> str | None:
 def _waiting_reason(run: RunRecord) -> str | None:
     """Why the run waits for the developer, or None."""
     for event in reversed(run.events):
-        if event.type in ("question.answered", "criterion.answered", "plan.approved"):
+        if event.type in ("question.answered", "criterion.answered", "plan.approved", "brief.confirmed"):
             return None
         if event.type == "criterion.question":
             d = event.data
             return f"{d.get('criterion_id')}: measured {d.get('measured')}; proposed {d.get('proposed')}"
+        if event.type == "brief.proposed":
+            count = len(event.data["questions"])
+            return f"Planning it with you: {count} question{'s' if count != 1 else ''} to look at" if count else "The brief is ready to confirm"
         if event.type == "question.asked":
             return str(event.data.get("question", ""))[:160]
         if event.type == "plan.ready":
@@ -69,7 +72,7 @@ def column_of(run: RunRecord | None, has_files: bool = False) -> tuple[str, str]
         return "ready", "Module built and checked"
     if run.status == RunStatus.NEEDS_REVIEW:
         return "failed", "Tests failed; the module is kept for changes"
-    error = next((e.data.get("error") for e in reversed(run.events) if e.type == "agent.failed"), None)
+    error = next((e.data.get("error") or e.data.get("message") for e in reversed(run.events) if e.type in ("agent.failed", "run.interrupted")), None)
     return "failed", (str(error)[:160] if error else "The run failed")
 
 

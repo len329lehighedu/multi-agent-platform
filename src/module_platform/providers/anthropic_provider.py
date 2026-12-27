@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Lock
 
-from .base import ModelRequest, ModelResponse, ProviderError, loads_lenient
+from ..files import locked, replace_file
+from .base import ModelRequest, ModelResponse, ProviderError, account_problem, loads_lenient
 
 # USD per 1M tokens: (input, output, cache read). Cache writes (5 min) cost 1.25x input.
 # Haiku has a higher price above 100K prompt tokens.
@@ -62,7 +64,10 @@ def cost_usd(model: str, usage: dict) -> float:
 
 
 class SpendLedger:
-    """Running total of API spend, persisted so a restart does not reset the budget."""
+    """Running total of API spend, persisted so a restart does not reset the budget.
+
+    The file is the record, not this object: it is read again before each use and changed under a lock, because two copies
+    of the platform on the same data each wrote their own total over the other's, and both budgets were then wrong."""
 
     def __init__(self, path: Path | None, budget: float, module_budget: float | None = None):
         self.path, self.budget, self.module_budget = path, budget, module_budget
@@ -71,18 +76,23 @@ class SpendLedger:
         self.total = 0.0
         self.calls = 0
         self.by_model: dict[str, float] = {}
-        if path and Path(path).exists():
-            try:
-                saved = json.loads(Path(path).read_text(encoding="utf-8"))
-                self.total = float(saved.get("total_usd", 0))
-                self.calls = int(saved.get("calls", 0))
-                self.by_model = dict(saved.get("by_model", {}))
-                self.by_project = dict(saved.get("by_project", {}))
-            except (OSError, ValueError):
-                pass
+        self._read()
+
+    def _read(self) -> None:
+        """What the file says now; an unreadable or missing one leaves the figures known here."""
+        if not self.path:
+            return
+        try:
+            saved = json.loads(Path(self.path).read_text(encoding="utf-8"))
+            total, calls = float(saved.get("total_usd", 0)), int(saved.get("calls", 0))
+            by_model, by_project = dict(saved.get("by_model", {})), dict(saved.get("by_project", {}))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return
+        self.total, self.calls, self.by_model, self.by_project = total, calls, by_model, by_project
 
     def check(self, project_id: str | None = None) -> None:
         with self._lock:
+            self._read()
             if self.total >= self.budget:
                 raise ProviderError(f"API budget reached: ${self.total:.2f} spent of ${self.budget:.2f}. Raise CLAUDE_BUDGET_USD to continue.")
             spent = self.by_project.get(project_id, 0.0) if project_id else 0.0
@@ -90,15 +100,15 @@ class SpendLedger:
                 raise ProviderError(f"Module budget reached: ${spent:.2f} spent of ${self.module_budget:.2f} on this project. Raise CLAUDE_MODULE_BUDGET_USD to continue.")
 
     def add(self, model: str, amount: float, project_id: str | None = None) -> float:
-        with self._lock:
+        with self._lock, (locked(Path(f"{self.path}.lock")) if self.path else nullcontext()):
+            self._read()
             self.total += amount
             if project_id:
                 self.by_project[project_id] = round(self.by_project.get(project_id, 0.0) + amount, 6)
             self.calls += 1
             self.by_model[model] = round(self.by_model.get(model, 0.0) + amount, 6)
             if self.path:
-                Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-                Path(self.path).write_text(json.dumps(self.snapshot_unlocked(), indent=2), encoding="utf-8")
+                replace_file(Path(self.path), json.dumps(self.snapshot_unlocked(), indent=2))
             return self.total
 
     def snapshot_unlocked(self) -> dict:
@@ -107,6 +117,7 @@ class SpendLedger:
 
     def snapshot(self) -> dict:
         with self._lock:
+            self._read()
             return self.snapshot_unlocked()
 
 
@@ -175,7 +186,7 @@ class AnthropicProvider:
         except ProviderError:
             raise
         except Exception as error:  # vendor exceptions never cross this boundary
-            raise ProviderError(f"Claude request failed: {str(error)[:200]}") from error
+            raise ProviderError(account_problem(error, "Claude", "CLAUDE_API_KEY") or f"Claude request failed: {str(error)[:200]}") from error
         usage = message.usage
         counts = {
             "input_tokens": getattr(usage, "input_tokens", 0) or 0,

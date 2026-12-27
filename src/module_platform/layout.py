@@ -15,17 +15,37 @@ A module is a folder that runs on its own with `python3 flask_app.py` (see its `
 
 from __future__ import annotations
 
+import keyword
+import os
 import re
+import sys
+import unicodedata
 from pathlib import Path
 
-NOT_ENTRY = {"flask_app.py", "app_paths.py", "setup.py", "__init__.py", "conftest.py"}
+from .environment import UTF8_ENV, UTF8_TEXT
+
+NOT_ENTRY = {"flask_app.py", "module_theme.py", "module_tabs.py", "app_paths.py", "setup.py", "__init__.py", "conftest.py"}
 LEGACY_ENTRY = "main.py"  # earlier platform modules: a Bokeh directory app
 
 
+# Letters that do not decompose into a base letter and an accent.
+_LATIN = str.maketrans({"đ": "d", "Đ": "D", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ı": "i"})
+_WINDOWS_DEVICE = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)", re.I)  # Windows refuses files and folders with these names
+
+
 def entry_stem(folder_name: str) -> str:
-    """The Bokeh entry file name for a new module: the folder name as a Python identifier ("Gas Laws" -> Gas_Laws)."""
-    stem = re.sub(r"\W+", "_", folder_name).strip("_") or "module"
-    return f"m_{stem}" if stem[0].isdigit() else stem
+    """The folder and Bokeh entry file name for a new module: the project's name as a plain ASCII Python identifier
+    ("Gas Laws" -> Gas_Laws, "Nhiệt động học" -> Nhiet_dong_hoc, "熱力学" -> module).
+
+    ASCII only, because Bokeh serves an app under its file name and answers 404 for any other letters."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", folder_name.translate(_LATIN)) if not unicodedata.combining(c))
+    stem = re.sub(r"\W+", "_", plain, flags=re.ASCII).strip("_") or "module"
+    return f"m_{stem}" if stem[0].isdigit() or keyword.iskeyword(stem) or _WINDOWS_DEVICE.fullmatch(stem) else stem
+
+
+def servable(app_name: str) -> bool:
+    """Whether Bokeh can serve an app under this name (see `entry_stem`); an uploaded or linked module may have any name."""
+    return re.fullmatch(r"[\w.-]+", app_name, re.ASCII) is not None
 
 
 def find_entry(module: Path) -> str | None:
@@ -58,6 +78,7 @@ When BOKEH_URL is already set (the platform's preview, or a deployment), it only
 
 import atexit
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -83,9 +104,21 @@ def fragments() -> list[str]:
     return sorted(path.stem for path in (MODULE_DIR / "templates" / "fragment").glob("*.html"))
 
 
+def auto_sections() -> list[tuple[str, str]]:
+    """(name, label) of the sections that say where they belong in their first line:
+    {# section: order=30 label="Cross-validation" #}. A new section is a new file; index.html never changes."""
+    found = []
+    for name in fragments():
+        text = (MODULE_DIR / "templates" / "fragment" / f"{name}.html").read_text(encoding="utf-8")
+        match = re.match(r'\\s*{#\\s*section:\\s*order=(\\d+)\\s+label="([^"]*)"\\s*#}', text)
+        if match:
+            found.append((int(match.group(1)), name, match.group(2)))
+    return [(name, label) for _order, name, label in sorted(found)]
+
+
 @app.route("/")
 def index():
-    return render_template("index.html", script=server_document(BOKEH_URL), fragments=fragments())
+    return render_template("index.html", script=server_document(BOKEH_URL), fragments=fragments(), auto_sections=auto_sections())
 
 
 @app.route("/fragment/<name>")
@@ -111,7 +144,8 @@ def _start_bokeh(page_port: int) -> str:
     port = _port(5006)
     command = [sys.executable, "-m", "bokeh", "serve", ENTRY, "--address", "127.0.0.1", "--port", str(port),
                "--allow-websocket-origin", f"127.0.0.1:{page_port}", "--allow-websocket-origin", f"localhost:{page_port}"]
-    process = subprocess.Popen(command, cwd=MODULE_DIR)
+    # UTF-8 on every system, as in the platform's checks: Windows would read the module's data files in its own code page.
+    process = subprocess.Popen(command, cwd=MODULE_DIR, env={**os.environ, "PYTHONUTF8": "1"})
     atexit.register(process.terminate)
     return f"http://127.0.0.1:{port}/{Path(ENTRY).stem}"
 
@@ -140,29 +174,32 @@ if __name__ == "__main__":
     app.run(host=os.environ.get("HOST", "127.0.0.1"), port=port, debug=False, use_reloader=False)
 '''
 
-COMMANDS = '''How to run this module
+# The lines before the start command are the same for every module. 3.12: modules pin the platform's own package versions.
+_COMMANDS_INSTALL = '''How to run this module
 ======================
+
+You need Python 3.12 or newer. Type the commands in this folder.
 
 1. Install the packages (once):
 
-   python3 -m pip install -r requirements.txt
+   macOS, Linux:   python3 -m pip install -r requirements.txt
+   Windows:        python -m pip install -r requirements.txt
 
-2. Start it:
+   If pip refuses ("externally managed"), make an environment first: python3 -m venv .venv
+   then use .venv/bin/python instead of python3 in every command here.
 
-   python3 flask_app.py
+'''
+
+COMMANDS = _COMMANDS_INSTALL + '''2. Start it:
+
+   macOS, Linux:   python3 flask_app.py
+   Windows:        python flask_app.py
 
    This starts the Bokeh server and the page together and opens your browser.
    Ctrl+C stops both.
 '''
 
-COMMANDS_OWN_PAGE = '''How to run this module
-======================
-
-1. Install the packages (once):
-
-   python3 -m pip install -r requirements.txt
-
-2. Start the Bokeh app and the page (two terminals, or one line with &):
+COMMANDS_OWN_PAGE = _COMMANDS_INSTALL + '''2. Start the Bokeh app and the page, each in its own terminal (on Windows type python instead of python3):
 
    python3 -m bokeh serve {entry} --port 5006 --allow-websocket-origin=127.0.0.1:8080 --allow-websocket-origin=localhost:8080
    python3 flask_app.py
@@ -170,16 +207,10 @@ COMMANDS_OWN_PAGE = '''How to run this module
 3. Open http://127.0.0.1:8080
 '''
 
-COMMANDS_BOKEH_ONLY = '''How to run this module
-======================
+COMMANDS_BOKEH_ONLY = _COMMANDS_INSTALL + '''2. Start it (opens your browser; Ctrl+C stops it):
 
-1. Install the packages (once):
-
-   python3 -m pip install -r requirements.txt
-
-2. Start it (opens your browser; Ctrl+C stops it):
-
-   python3 -m bokeh serve --show {entry}
+   macOS, Linux:   python3 -m bokeh serve --show {entry}
+   Windows:        python -m bokeh serve --show {entry}
 '''
 
 # The platform's flask_app.py starts the Bokeh server itself; older or hand-written ones do not.
@@ -200,7 +231,7 @@ def scaffold(module: Path) -> list[str]:
         return written
     page = (module / "templates" / "index.html").is_file() and entry != LEGACY_ENTRY
     if page and not (module / "flask_app.py").exists():
-        (module / "flask_app.py").write_text(FLASK_APP.replace("{entry}", entry).replace("{stem}", Path(entry).stem), encoding="utf-8")
+        (module / "flask_app.py").write_text(FLASK_APP.replace("{entry}", entry).replace("{stem}", Path(entry).stem), encoding="utf-8", newline="\n")
         written.append("flask_app.py")
     if not (module / "command.txt").exists():
         if not page:
@@ -209,7 +240,7 @@ def scaffold(module: Path) -> list[str]:
             text = COMMANDS
         else:
             text = COMMANDS_OWN_PAGE.replace("{entry}", entry)
-        (module / "command.txt").write_text(text, encoding="utf-8")
+        (module / "command.txt").write_text(text, encoding="utf-8", newline="\n")
         written.append("command.txt")
     return written
 
@@ -313,7 +344,7 @@ def _importable(python: str, names: list[str]) -> int:
     import subprocess
     probe = "import importlib.util, sys; print(sum(importlib.util.find_spec(n) is not None for n in sys.argv[1:]))"
     try:
-        done = subprocess.run([python, "-c", probe, *names], capture_output=True, text=True, timeout=20)
+        done = subprocess.run([python, "-c", probe, *names], capture_output=True, timeout=20, env={**os.environ, **UTF8_ENV}, **UTF8_TEXT)
         return int(done.stdout.strip() or -1) if done.returncode == 0 else -1
     except (OSError, ValueError, subprocess.SubprocessError):
         return -1
@@ -323,14 +354,13 @@ def python_for(module: Path) -> str:
     """The interpreter that runs this module's tests and preview, as a developer would run it.
 
     A virtual environment in the module folder (or its parent repository) wins. Otherwise the platform's
-    interpreter, unless the module's requirements import only from another `python3` on PATH (an existing
+    interpreter, unless the module's requirements import only from another Python on PATH (an existing
     module such as SINDy that needs a package the platform does not have)."""
     import shutil
-    import sys
     module = Path(module)
     for base in (module, module.parent):
         for name in (".venv", "venv"):
-            candidate = base / name / "bin" / "python"
+            candidate = base / name / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
             if candidate.is_file():
                 return str(candidate)
     names = requirement_imports(module)
@@ -340,7 +370,8 @@ def python_for(module: Path) -> str:
     key = (str(module), requirements.stat().st_mtime)
     if key not in _chosen:
         # Compare paths as given: a virtual environment's python links to the same binary but has other packages.
-        candidates = [sys.executable] + [p for p in (shutil.which("python3"),) if p and p != sys.executable]
+        other = shutil.which("python" if sys.platform == "win32" else "python3")
+        candidates = [sys.executable] + ([other] if other and other != sys.executable else [])
         scores = [(_importable(python, names), -index, python) for index, python in enumerate(candidates)]
         _chosen[key] = max(scores)[2]
     return _chosen[key]

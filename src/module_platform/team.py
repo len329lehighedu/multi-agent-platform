@@ -1,0 +1,746 @@
+"""Team work on a module that lives in a shared repository: get latest, open a pull request, review a teammate's branch.
+
+Everything here runs because the developer pressed a button that says what it does; agents never reach it. The rules:
+
+- Nobody's work is lost. There is no force push, `reset --hard`, `clean` or `stash`. When an operation cannot be done
+  safely it is refused, in one plain sentence with the next step, and nothing has changed.
+- The platform changes branch in two cases only: a new work branch that takes the uncommitted files along, and back to the
+  shared branch from a clean folder once the work is merged.
+- The project's write lock is held while git changes the folder, so no agent writes at the same time.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import tempfile
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import RLock
+from urllib.parse import quote
+
+from . import gitinfo, history, module_repo, unshareable
+from .domain import Refused
+from .layout import entry_stem, find_entry
+from .workspaces import module_files, resolve_module_path
+
+NETWORK_TIMEOUT, CLONE_TIMEOUT, LOCAL_TIMEOUT = 120, 600, 120
+URL_LIMIT = 7_000  # GitHub answers "URI too long" a little above 8,000 characters
+HTTPS = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[^\s@\\]+$")
+SSH = re.compile(r"^git@[A-Za-z0-9.-]+:[^\s\\]+$")
+GITIGNORE = """# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Keys stay on your own computer
+.env
+.env.*
+!.env.example
+
+# Made by the system or an editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.ipynb_checkpoints/
+logs/
+"""
+NO_GIT = "Git is not installed on this computer. Install it (git-scm.com, or GitHub Desktop), then start the platform again."
+NO_NAME = ('Git does not know your name yet, and every commit carries one. Run once: git config --global user.name "Your Name" and '
+           'git config --global user.email "you@example.com" (GitHub Desktop sets both when you sign in).')
+SIGN_IN = ("Sign in once with GitHub Desktop, or with the command gh auth login, and check that you have access to the repository. "
+           "The platform never asks for a password or token.")
+RESOLVE = "Open the folder in GitHub Desktop or your editor, decide what to keep, and commit; then come back."
+
+
+class TeamService:
+    """The operations behind `/projects/{id}/team`. One instance per platform process."""
+
+    def __init__(self, orchestrator, builder, previews, modules_root: Path, forbidden: list[Path]):
+        self.orchestrator, self.builder, self.previews = orchestrator, builder, previews
+        self.modules_root, self.forbidden = Path(modules_root), forbidden
+        self.allow_local_remotes = False  # only for tests: a bare repository in a folder instead of GitHub
+        self._locks: dict[str, RLock] = defaultdict(RLock)  # by folder: two fetches of one repository at once fail on each other's locks
+
+    # -- state ---------------------------------------------------------------
+
+    def state(self, project_id: str, fetch: bool = False) -> dict:
+        project = self.orchestrator.projects.get(project_id)
+        error = None
+        if fetch and self.orchestrator.is_external(project) and Path(project.module_path).is_dir() and gitinfo.installed():
+            repo = module_repo.look(Path(project.module_path))
+            if repo.remote:
+                error = self._fetch(repo)
+        return self._describe(project_id, fetch_error=error)
+
+    def _describe(self, project_id: str, fetch_error: str | None = None, repo: module_repo.Repo | None = None) -> dict:
+        project, module = self.orchestrator.projects.get(project_id), self.orchestrator.module_dir(project_id)
+        linked, installed = self.orchestrator.is_external(project), gitinfo.installed()
+        repo = repo or (module_repo.look(module) if linked and installed else module_repo.Repo(module))
+        changes = [{**c, "blocked": unshareable.reason(module, c["path"])} for c in repo.changes]
+        work = repo.branch if repo.branch and not repo.on_default else None
+        return {
+            "linked": linked, "path": str(module), "git_installed": installed, "repo": repo.repo, "branch": repo.branch,
+            "remote_url": repo.remote_url, "fetched_at": module_repo.fetched_at(module) if repo.repo else None, "fetch_error": fetch_error,
+            "ahead": repo.ahead, "behind": repo.behind, "unpushed": repo.unpushed, "diverged": bool(repo.ahead and repo.behind and not repo.merged),
+            "mergeable": repo.mergeable,
+            "incoming": gitinfo.commits(module, *([repo.base] if repo.base else []), *([repo.own] if repo.own else []), "--not", "HEAD")
+            if repo.behind and repo.has_commit else [],
+            "changes": changes, "conflicts": repo.unresolved or repo.clashes, "in_progress": repo.in_progress,
+            "default_branch": repo.default if repo.repo else None, "work_branch": work,
+            "pull_request": self._pull_request(project_id, repo) if work else None,
+            "review": self._review_state(project_id),
+            "actions": self._actions(project_id, repo, changes, linked, installed),
+        }
+
+    def _actions(self, project_id: str, repo: module_repo.Repo, changes: list[dict], linked: bool, installed: bool) -> dict:
+        names = ("pull", "combine", "share", "publish")
+        why = dict.fromkeys(names)
+        blocker = None if installed else NO_GIT
+        if not linked:
+            for name in names[:3]:
+                why[name] = "This module lives only on this computer. Publish it to a GitHub repository first."
+            why["publish"] = (blocker or self._busy(project_id) or (None if module_files(repo.path) else "There is no module to publish yet. Build it first.")
+                              or (None if self._identity(repo.path) else NO_NAME))
+        else:
+            why["publish"] = "This module is already in a folder of its own" + (" with a repository." if repo.remote else
+                              ". Put it on GitHub with GitHub Desktop (Add local repository, then Publish).")
+            blocker = blocker or self._obstacle(project_id, repo)
+            for name in names[:3]:
+                why[name] = blocker or getattr(self, f"_why_not_{name}")(repo, changes)
+        return {name: {"ok": why[name] is None, "why": why[name]} for name in names}
+
+    def _obstacle(self, project_id: str, repo: module_repo.Repo) -> str | None:
+        """What stands in the way of every team action on a linked module."""
+        if not repo.path.is_dir():
+            return f"The module folder is missing: {repo.path}. Put it back where it was, or link the project to its new place."
+        if not repo.repo:
+            return "This folder is not a git repository. Put it on GitHub with GitHub Desktop (Add local repository, then Publish)."
+        if repo.unresolved:
+            return f"{_names(repo.unresolved)} {'has' if len(repo.unresolved) == 1 else 'have'} unresolved merge conflicts. {RESOLVE}"
+        if repo.in_progress:
+            return f"A {repo.in_progress} was started in this folder and is not finished. Finish it in GitHub Desktop or your editor, then come back."
+        if repo.branch is None:
+            return "No branch is checked out in this folder (an older commit is). Switch to a branch in GitHub Desktop, then come back."
+        if repo.remote is None:
+            return "This repository is not connected to GitHub yet. Publish it once with GitHub Desktop, then come back."
+        return self._busy(project_id)
+
+    @staticmethod
+    def _why_not_pull(repo: module_repo.Repo, changes: list[dict]) -> str | None:
+        if repo.base is None:
+            return "The shared repository is still empty."
+        news = repo.behind or repo.merged
+        if not news:
+            return "You already have the latest."
+        if changes:
+            return f"You have {_plural(len(changes), 'change')} that {'is' if len(changes) == 1 else 'are'} not shared yet. Share {'it' if len(changes) == 1 else 'them'} first."
+        if repo.merged or not repo.ahead or (repo.own_behind and not repo.unpushed):
+            return None
+        return ("You and the team both have new work. Combine them." if repo.on_default else
+                "Your pull request is not merged yet. Combine brings the team's new work into your branch.")
+
+    @staticmethod
+    def _why_not_combine(repo: module_repo.Repo, changes: list[dict]) -> str | None:
+        if not repo.behind or not repo.ahead or repo.merged:
+            return "There is nothing to combine."
+        if repo.mergeable is None:
+            return ("The platform needs Git 2.38 or newer to combine safely. Update Git, or merge in GitHub Desktop." if not module_repo.can_try_merges() else
+                    "These two histories have no common start, so they cannot be combined here.")
+        if not repo.mergeable:
+            return f"You and a teammate changed the same lines in {_names(repo.clashes)}. Nothing was changed. {RESOLVE}"
+        if not TeamService._identity(repo.path):
+            return NO_NAME
+        incoming = {p for ref in repo.missing for p in gitinfo.changed_between(repo.path, f"HEAD...{ref}")}
+        tracked = set((gitinfo.read(repo.path, "ls-files", "-z") or "").split("\0"))
+        in_the_way = sorted(p for p in incoming - tracked - {c["path"] for c in changes} if (repo.path / p).exists())
+        if in_the_way:  # git would replace a file it ignores without asking
+            return f"The team added {_names(in_the_way)}, and you have a file of that name that git ignores. Move yours away first."
+        mine = {c["path"] for c in changes} & incoming
+        return f"The team also changed {_names(sorted(mine))}, where you have a change that is not shared yet. Share it first." if mine else None
+
+    @staticmethod
+    def _why_not_share(repo: module_repo.Repo, changes: list[dict]) -> str | None:
+        free = [c for c in changes if not c["blocked"]]
+        if not free and changes and not repo.unpushed:
+            return f"Nothing can be shared: {changes[0]['path']} {changes[0]['blocked']}."
+        if not free and repo.merged:
+            return f"Your work is merged. Get latest to go back to {repo.default}."
+        if not free and not repo.unpushed:
+            return "There is nothing new to share."
+        return None if TeamService._identity(repo.path) else NO_NAME
+
+    def _busy(self, project_id: str) -> str | None:
+        return self.builder.busy(project_id)
+
+    @staticmethod
+    def _identity(folder: Path) -> str | None:
+        """The member's own name in git, or None when git would have to guess it."""
+        def value(key: str, *variables: str) -> str | None:
+            return next((os.environ[v] for v in variables if os.environ.get(v)), None) or gitinfo.read(folder if Path(folder).is_dir() else Path.home(), "config", key)
+        name = value("user.name", "GIT_AUTHOR_NAME")
+        return name if name and value("user.email", "GIT_AUTHOR_EMAIL") else None
+
+    # -- module folders ------------------------------------------------------
+
+    def folders(self) -> dict:
+        linked = {str(Path(p.module_path).resolve()): p.id for p in self.orchestrator.projects.list() if p.module_path}
+        items = []
+        for path in sorted(self.modules_root.iterdir()) if self.modules_root.is_dir() else []:
+            if not path.is_dir() or path.name.startswith("."):
+                continue
+            repo = (path / ".git").exists()
+            items.append({"path": str(path.resolve()), "name": path.name, "entry": find_entry(path), "repo": repo,
+                          "remote_url": module_repo.public_url(gitinfo.read(path, "config", "remote.origin.url")) if repo else None,
+                          "linked_project_id": linked.get(str(path.resolve()))})
+        return {"root": str(self.modules_root), "items": items}
+
+    def clone(self, url: str, name: str = "", created_by: str = "local-user"):
+        url = self._checked_url(url)
+        name = " ".join(name.split()) or re.split(r"[/:\\]", url.rstrip("/"))[-1].removesuffix(".git")
+        self._need_git()
+        if any(p.name.lower() == name.lower() for p in self.orchestrator.projects.list()):
+            raise Refused(f"A project named '{name}' already exists. Open it, or give this one another name.", "name_taken")
+        folder = self._new_folder(name)
+        unfinished = folder.with_name(f".{folder.name}.unfinished")
+        _remove_tree(unfinished)
+        try:
+            done = self._run(self.modules_root, "clone", "--origin", "origin", "--no-recurse-submodules", "--", url, str(unfinished), timeout=CLONE_TIMEOUT, network=url)
+            if done.returncode != 0:
+                raise self._no_answer(url, done)
+            unfinished.rename(folder)
+        except BaseException:
+            _remove_tree(unfinished)
+            raise
+        project = self.orchestrator.create_project(name, created_by, str(folder))
+        self._log(project.id, "clone", {"url": url})
+        return project
+
+    def _new_folder(self, name: str) -> Path:
+        self.modules_root.mkdir(parents=True, exist_ok=True)
+        folder, _files = resolve_module_path(str(self.modules_root / entry_stem(name)), self.forbidden)
+        if folder.exists():
+            raise Refused(f"There is already a folder {folder}. Link that folder instead, or choose another name.", "folder_exists")
+        return folder
+
+    def _checked_url(self, url: str) -> str:
+        url = str(url or "").strip()
+        if self.allow_local_remotes and Path(url).is_absolute():
+            return url
+        if re.match(r"^https?://[^/]*@", url):
+            raise ValueError(f"leave the name or token out of the address. {SIGN_IN}")
+        if not (HTTPS.match(url) or SSH.match(url)):
+            raise ValueError("use the repository's address, for example https://github.com/team/gas-laws or git@github.com:team/gas-laws.git")
+        return url
+
+    # -- first share ---------------------------------------------------------
+
+    def publish(self, project_id: str, remote_url: str) -> dict:
+        """Give a module that lives in the platform a folder and a repository of its own. The platform's copy is only read:
+        whatever fails on the way, the project keeps working as before."""
+        url = self._checked_url(remote_url)
+        project = self.orchestrator.projects.get(project_id)
+        self._allowed(project_id, "publish")
+        with self._held(project_id):
+            source = self.orchestrator.module_dir(project_id)
+            files = [f["path"] for f in module_files(source)] + ([".gitignore"] if (source / ".gitignore").is_file() else [])
+            self._refuse_blocked([(p, why) for p in files if (why := unshareable.reason(source, p))])
+            listed = self._run(source, "ls-remote", "--", url, timeout=NETWORK_TIMEOUT, network=url)
+            if listed.returncode != 0:
+                raise self._no_answer(url, listed)
+            if listed.stdout.strip():
+                raise Refused("That repository already has files in it. Create an empty one on GitHub (without a README, .gitignore or license), "
+                              "or clone it if it is this module.", "remote_not_empty")
+            folder = self._new_folder(project.name)
+            unfinished = folder.with_name(f".{folder.name}.unfinished")
+            _remove_tree(unfinished)
+            try:
+                for path in files:
+                    (unfinished / path).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source / path, unfinished / path)
+                if not (unfinished / ".gitignore").exists():
+                    (unfinished / ".gitignore").write_text(GITIGNORE, encoding="utf-8", newline="\n")
+                self._must(unfinished, "init", "-q")
+                self._must(unfinished, "symbolic-ref", "HEAD", "refs/heads/main")
+                self._must(unfinished, "add", "-A")
+                self._must(unfinished, "commit", "-q", "-F", "-", stdin=f"{project.name}: first version\n")
+                self._must(unfinished, "remote", "add", "origin", url)
+                pushed = self._run(unfinished, "push", "--porcelain", "-u", "origin", "HEAD:refs/heads/main", timeout=NETWORK_TIMEOUT, network=url)
+                if pushed.returncode != 0:
+                    raise self._no_answer(url, pushed)
+                self._must(unfinished, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+                unfinished.rename(folder)
+            except BaseException:
+                _remove_tree(unfinished)
+                raise
+            self.previews.stop(project_id)
+            self.orchestrator.move_module(project_id, folder)
+            self._log(project_id, "publish", {"url": url, "folder": str(folder)})
+        return self._answer(project_id, "publish", f"The module is now in {folder} and on GitHub. Send your team the address {module_repo.public_url(url)}.", files=files)
+
+    # -- get latest and combine ----------------------------------------------
+
+    def pull(self, project_id: str) -> dict:
+        with self._held(project_id):
+            repo = self._fresh(project_id, "pull")
+            before, left = gitinfo.head(repo.path), None
+            try:
+                if repo.merged:  # the pull request was merged: this branch has done its work
+                    left = repo.branch
+                    local = gitinfo.read(repo.path, "rev-parse", "--verify", "-q", f"refs/heads/{repo.default}") is not None
+                    self._must(repo.path, "switch", "--no-overwrite-ignore", repo.default) if local else self._must(repo.path, "switch", "-c", repo.default, "--track", f"{repo.remote}/{repo.default}")
+                    target = repo.base
+                else:
+                    target = repo.own if repo.own_behind else repo.base
+                if gitinfo.read(repo.path, "merge-base", "--is-ancestor", target, "HEAD") is None:
+                    # Commits made on `main` by hand whose content the team has by now (squashed) are joined by a merge that changes nothing else.
+                    forward = gitinfo.read(repo.path, "merge-base", "--is-ancestor", "HEAD", target) is not None or not repo.has_commit
+                    joined = not forward and module_repo.is_merged(repo.path, "HEAD", target) and module_repo.trial_merge(repo.path, "HEAD", target)[0]
+                    if self._run(repo.path, "merge", *(("--no-edit",) if joined else ("--ff-only", "--no-overwrite-ignore")), "--no-autostash", target).returncode != 0:
+                        raise Refused(f"The newest version could not be put into {repo.path}: "
+                                      + (f"your own {repo.default} has work the team does not have. Combine them." if left else
+                                         "a file there is in its way (for example one git ignores). Look at the folder in GitHub Desktop."), "cannot_update")
+            finally:
+                files = gitinfo.changed_between(repo.path, before, "HEAD") if before else []
+                self._after_change(project_id, files)
+            self._log(project_id, "pull", {"from": before, "to": gitinfo.head(repo.path), "left_branch": left})
+        told = f"You have the latest: {_plural(len(files), 'file')} changed." if files else "You have the latest."
+        return self._answer(project_id, "pull", (f"Your work is merged, so you are back on {repo.default}. " if left else "") + told, files=files)
+
+    def combine(self, project_id: str) -> dict:
+        with self._held(project_id):
+            repo = self._fresh(project_id, "combine")
+            before = gitinfo.head(repo.path)
+            for ref in repo.missing:
+                clean, _tree, clashes = module_repo.trial_merge(repo.path, "HEAD", ref)
+                done = self._run(repo.path, "merge", "--no-edit", "--no-autostash", ref) if clean else None
+                if done is None or done.returncode != 0:
+                    if module_repo.look(repo.path).in_progress == "merge":  # started by the line above, on files nobody has open changes in
+                        self._run(repo.path, "merge", "--abort")
+                    self._after_change(project_id, [])
+                    raise Refused(f"The team's work could not be combined with yours{f' ({_names(clashes)})' if clashes else ''}. {RESOLVE}", "cannot_combine", files=clashes)
+            files = gitinfo.changed_between(repo.path, before, "HEAD")
+            checks = self._checks(repo.path)
+            self._after_change(project_id, files)
+            self._log(project_id, "combine", {"from": before, "to": gitinfo.head(repo.path), "checks_passed": checks["passed"] if checks else None})
+        told = ("The team's work and yours are together in this folder" + (" and the module's checks pass" if checks and checks["passed"] else "") + ". "
+                + ("Share to send them." if repo.on_default else "Share to update your pull request.") if not checks or checks["passed"] else
+                "The two merged without a conflict, but together they fail the module's checks. Ask the Builder to fix it before you share.")
+        return self._answer(project_id, "combine", told, files=files, checks=checks)
+
+    # -- share ---------------------------------------------------------------
+
+    def share(self, project_id: str, message: str, paths: list[str], mode: str = "pull_request", title: str = "", description: str = "") -> dict:
+        if mode not in ("pull_request", "direct"):
+            raise ValueError("mode must be pull_request or direct")
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise ValueError("paths must be a list of files")
+        message = str(message or "").strip()[:5_000] or " ".join(title.split())
+        with self._held(project_id):
+            repo = module_repo.look(self.orchestrator.module_dir(project_id))
+            if repo.remote and not repo.in_progress:  # is the pull request merged, did a teammate push? Offline, the push will say so
+                self._fetch(repo)
+                repo = module_repo.look(repo.path)
+            state = self._describe(project_id, repo=repo)
+            self._refuse_unless(state, "share")
+            changes = {c["path"]: c for c in state["changes"]}
+            unknown = [p for p in paths if p not in changes]
+            if unknown:
+                raise Refused(f"{_names(unknown)} {'has' if len(unknown) == 1 else 'have'} no change to share any more. Reload the list and choose again.", "nothing_to_share")
+            self._refuse_blocked([(p, changes[p]["blocked"]) for p in paths if changes[p]["blocked"]])
+            if paths and not message:
+                raise ValueError("say in one line what you changed")
+            if not paths and (repo.merged or not repo.unpushed):
+                raise Refused("Choose at least one file to share.", "nothing_to_share")
+            if repo.has_commit:  # commits made elsewhere (an editor, a terminal) go out with this push
+                outgoing = gitinfo.changed_between(repo.path, f"{repo.base}...HEAD") if repo.base else [f["path"] for f in module_files(repo.path)]
+                self._refuse_blocked([(p, f"{why} and is in a commit that was not sent yet") for p in outgoing if p not in changes and (why := unshareable.reason(repo.path, p))])
+            checks = self._checks(repo.path)
+            if checks and not checks["passed"]:
+                raise Refused("The module's checks fail, so nothing was shared. Ask the Builder to fix them, or undo the change that broke them.", "checks_failed", checks=checks)
+            direct = mode == "direct" or repo.base is None  # the first commit of an empty repository has nothing to be compared with
+            branch, started = repo.branch, None
+            if not direct and (repo.on_default or self._finished(project_id, repo)):
+                branch = started = self._start_branch(repo, title or message or gitinfo.commits(repo.path, "HEAD", limit=1)[0]["subject"])
+            if paths:
+                try:
+                    self._commit(repo.path, paths, message)
+                except Refused:
+                    if started and gitinfo.read(repo.path, "rev-parse", started) == gitinfo.read(repo.path, "rev-parse", repo.branch):
+                        self._must(repo.path, "switch", repo.branch)  # the same commit: the files stay as they are
+                        self._must(repo.path, "branch", "-d", started)
+                    raise
+            self._log(project_id, "share", {"branch": branch, "commit": gitinfo.head(repo.path), "paths": paths, "mode": "direct" if direct else mode})
+            known = bool(repo.own) and not started
+            if not direct:
+                self._remember(project_id, branch, title=" ".join(title.split()) or None, description=description.strip() or None, message=message or None)
+            self._push(repo, branch)
+            request = self._open_pull_request(project_id, module_repo.look(repo.path)) if not direct else None
+            left = len(changes) - len(paths)
+        told = "Your changes are shared with the team." if direct else (
+            "Your pull request is up to date." if request["created"] and known else "Your pull request is open." if request["created"] else
+            "Your changes are on GitHub, in the branch you shared before." if request["url"] and known else "Your changes are on GitHub. Open the pull request there: its text is filled in." if request["url"] else request["message"])
+        told += f" {_plural(left, 'change')} you did not choose {'stays' if left == 1 else 'stay'} on this computer." if left else ""
+        return self._answer(project_id, "share", told, files=paths, checks=checks, commit=gitinfo.head(repo.path), branch=branch)
+
+    def _finished(self, project_id: str, repo: module_repo.Repo) -> bool:
+        """The branch's pull request was merged: what comes now belongs in a new one."""
+        return repo.merged and bool(repo.own or repo.branch in self._records(project_id))
+
+    def _start_branch(self, repo: module_repo.Repo, title: str) -> str:
+        who = history.slug(self._identity(repo.path) or "work", 24)
+        name = wanted = f"{who}/{history.slug(title)}"
+        taken = set((gitinfo.read(repo.path, "for-each-ref", "--format=%(refname)", "refs/heads", f"refs/remotes/{repo.remote}") or "").splitlines())
+        taken = {re.sub(r"^refs/(heads|remotes/[^/]+)/", "", ref) for ref in taken}
+        if who in taken:  # git cannot have both `bob` and `bob/...`
+            name = wanted = wanted.replace("/", "-")
+        for n in range(2, 100):
+            if name not in taken:
+                break
+            name = f"{wanted}-{n}"
+        # After a merge the new branch starts at the team's version, so the pull request shows only what is new. Git takes the
+        # uncommitted files along, or refuses without touching them; then it starts from the folder as it is.
+        if not repo.on_default and self._run(repo.path, "switch", "--no-track", "-c", name, repo.base).returncode == 0:
+            return name
+        self._must(repo.path, "switch", "-c", name)
+        return name
+
+    def _commit(self, folder: Path, paths: list[str], message: str) -> None:
+        """A commit of exactly these files, whatever else is changed or staged. They are listed in a file: a first version
+        can have more names than a Windows command line takes."""
+        listed = tempfile.NamedTemporaryFile("wb", suffix=".paths", delete=False)
+        try:
+            with listed:
+                listed.write("\0".join(paths).encode("utf-8"))
+            chosen = (f"--pathspec-from-file={listed.name}", "--pathspec-file-nul")
+            self._must(folder, "add", "-A", *chosen)
+            self._must(folder, "commit", "-q", "--only", *chosen, "-F", "-", stdin=message + "\n")
+        finally:
+            Path(listed.name).unlink(missing_ok=True)
+
+    def _push(self, repo: module_repo.Repo, branch: str) -> None:
+        url = gitinfo.read(repo.path, "config", f"remote.{repo.remote}.url") or ""
+        done = self._run(repo.path, "push", "--porcelain", "-u", repo.remote, f"HEAD:refs/heads/{branch}", timeout=NETWORK_TIMEOUT, network=url)
+        if done.returncode == 0:
+            return
+        saved = "Your changes are saved as a commit on this computer, but not sent yet"
+        if not self._fetch(repo):  # the remote answers, so it was not the connection: did someone push first?
+            now = module_repo.look(repo.path)
+            if now.own_behind or (now.on_default and now.behind):
+                raise Refused(f"A teammate shared first. {saved}: combine their work with yours, then share again.", "teammate_first")
+            raise Refused(f"{saved}: GitHub did not accept them. The branch may be protected (then use a pull request), or you may not have write access. {SIGN_IN}",
+                          "push_refused", detail=_detail(done))
+        failure = self._no_answer(url, done)
+        raise Refused(f"{saved}. {failure} Then share again.", failure.code, **failure.data)
+
+    # -- pull requests -------------------------------------------------------
+
+    def share_draft(self, project_id: str) -> dict:
+        """Commit and pull request text, by code, from the finished runs behind the changes in the folder."""
+        state = self._describe(project_id)
+        runs = [r for r in self.orchestrator.store.list() if r.project_id == project_id
+                and any(e.type in ("build.completed", "revision.completed") for e in r.events)]
+        last = max((entry["at"] for entry in self._read(project_id, "team.json", {}).get("log", []) if entry["action"] == "share"), default="")
+        recent = [r for r in runs if any(e.created_at > last for e in r.events if e.type in ("build.completed", "revision.completed"))]
+        changed = {c["path"] for c in state["changes"]}
+        wrote = [r for r in sorted(runs, key=lambda r: r.updated_at) if set(history.summary(r)["files"]) & changed]
+        return history.draft([r for r in wrote if r in recent] or wrote[-1:], state["changes"])
+
+    def _pull_request(self, project_id: str, repo: module_repo.Repo) -> dict | None:
+        """The pull request of the work branch that is checked out; None before the branch is on the remote."""
+        record = self._records(project_id).get(repo.branch)
+        if not record and not repo.own:
+            return None
+        record = record or {}
+        page = module_repo.github_page(repo.remote_url)
+        url = record.get("url") or (self._compare_url(page, repo, record) if page else None)
+        return {"branch": repo.branch, "url": url, "created": bool(record.get("url")), "merged": repo.merged, "pushed": bool(repo.own),
+                "message": None if page else "The branch is pushed. Open a pull request for it on your git host."}
+
+    @staticmethod
+    def _compare_url(page: str, repo: module_repo.Repo, record: dict) -> str:
+        """GitHub's own "open a pull request" page with the text filled in, so no token is needed."""
+        title = record.get("title") or (record.get("message") or "").split("\n")[0]
+        base = f"{page}/compare/{quote(repo.default, safe='/')}...{quote(repo.branch, safe='/')}?expand=1" + (f"&title={quote(title[:200], safe='')}" if title else "")
+        body, room = record.get("description") or "", URL_LIMIT - len(base) - len("&body=")
+        if len(quote(body, safe="")) > room:
+            low, high = 0, len(body)
+            while low < high:
+                middle = (low + high + 1) // 2
+                low, high = (middle, high) if len(quote(body[:middle] + "\n…", safe="")) <= room else (low, middle - 1)
+            body = body[:low] + "\n…"
+        return base + (f"&body={quote(body, safe='')}" if body else "")
+
+    def _open_pull_request(self, project_id: str, repo: module_repo.Repo) -> dict:
+        """With the GitHub command line tool signed in, the pull request is created right away; else the page that does it."""
+        page, record = module_repo.github_page(repo.remote_url), self._records(project_id).get(repo.branch, {})
+        if page and not record.get("url") and shutil.which("gh"):
+            url = self._gh(repo.path, "pr", "view", repo.branch, "--repo", page, "--json", "url,state", "--jq", 'select(.state == "OPEN") | .url')
+            if not url:
+                url = self._gh(repo.path, "pr", "create", "--repo", page, "--base", repo.default, "--head", repo.branch, "--title",
+                               (record.get("title") or (record.get("message") or repo.branch).split("\n")[0])[:250], "--body-file", "-", stdin=record.get("description") or "")
+            if url and url.startswith("https://"):
+                self._remember(project_id, repo.branch, url=url.splitlines()[-1])
+        return self._pull_request(project_id, repo)
+
+    @staticmethod
+    def _gh(folder: Path, *args: str, stdin: str = "") -> str | None:
+        """GitHub's own tool uses the member's own sign-in; whatever it cannot do, the page in the browser can."""
+        try:
+            done = subprocess.run(["gh", *args], cwd=folder, input=stdin, capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+                                  env=gitinfo.environment(GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", NO_COLOR="1"),
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    # -- teammates' branches -------------------------------------------------
+
+    def branches(self, project_id: str, fetch: bool = False) -> list[dict]:
+        repo = self._repo_for_review(project_id)
+        if fetch and (error := self._fetch(repo)):
+            raise Refused(error, "no_answer")
+        if not repo.base:
+            return []
+        mine = gitinfo.read(repo.path, "config", "user.email")
+        items = []
+        for ref in (gitinfo.read(repo.path, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", f"refs/remotes/{repo.remote}") or "").splitlines():
+            branch = ref.removeprefix(f"refs/remotes/{repo.remote}/")
+            if branch == "HEAD" or ref in (repo.base, repo.own):
+                continue
+            work = gitinfo.commits(repo.path, ref, "--not", repo.base, limit=200)
+            authors = set((gitinfo.read(repo.path, "log", "--no-merges", "--format=%ae", ref, "--not", repo.base) or "").split())
+            if not work or authors == {mine} or module_repo.is_merged(repo.path, ref, repo.base):
+                continue
+            items.append({"branch": branch, "author": work[-1]["author"], "subject": work[0]["subject"], "when": work[0]["when"], "ahead": len(work),
+                          "files": gitinfo.changed_between(repo.path, f"{repo.base}...{ref}"), "mergeable": module_repo.trial_merge(repo.path, repo.base, ref)[0]})
+        return items
+
+    def review(self, project_id: str, branch: str) -> dict:
+        """Check out a teammate's branch in a folder of its own among the platform's records, run its checks and start its
+        preview. The member's folder, with whatever is unfinished in it, is not involved."""
+        repo = self._repo_for_review(project_id)
+        ref = f"refs/remotes/{repo.remote}/{branch}"
+        with self._locks[str(repo.path)]:
+            error = self._fetch(repo)
+            if gitinfo.read(repo.path, "check-ref-format", ref) is None or gitinfo.read(repo.path, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") is None:
+                raise Refused(f"There is no branch '{branch}' on GitHub (it may be merged and deleted). Reload the list.", "no_such_branch")
+            self.end_review(project_id)
+            # Named like the member's folder: the module's entry file is found by the folder's name.
+            top = Path(gitinfo.read(repo.path, "rev-parse", "--show-toplevel") or repo.path)
+            folder = self.orchestrator.workspaces.project_dir(project_id) / "review" / top.name
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            self._must(repo.path, "worktree", "add", "--force", "--detach", str(folder), ref)
+            module = folder / repo.prefix
+            record = {"branch": branch, "folder": str(folder), "path": str(module), "commit": gitinfo.head(folder)}
+            self._write(project_id, "review.json", record)
+        checks = self._checks(module)
+        preview = self.previews.start(self._review_key(project_id), module, folder.parent / "logs") if module.is_dir() else None
+        files = gitinfo.changed_between(module, f"{repo.base}...HEAD") if repo.base else []
+        result = {**record, "fetch_error": error, "files": files, "commits": gitinfo.commits(module, "HEAD", *(["--not", repo.base] if repo.base else [])),
+                  "checks": checks, "preview": preview}
+        self._write(project_id, "review.json", {**record, "checks_passed": checks["passed"] if checks else None})
+        self._log(project_id, "review", {"branch": branch, "commit": record["commit"], "checks_passed": checks["passed"] if checks else None})
+        return result
+
+    def end_review(self, project_id: str) -> bool:
+        """Remove the review's folder: only the one the platform made, never another worktree the member has."""
+        project = self.orchestrator.projects.get(project_id)
+        record = self._read(project_id, "review.json", None)
+        self.previews.stop(self._review_key(project_id))
+        if not record:
+            return False
+        if project.module_path and Path(project.module_path).is_dir():
+            # --force: running the module left caches there, and nothing in this copy is anyone's work.
+            self._run(Path(project.module_path), "worktree", "remove", "--force", record["folder"])
+        _remove_tree(self.orchestrator.workspaces.project_dir(project_id) / "review")
+        (self.orchestrator.workspaces.project_dir(project_id) / "review.json").unlink(missing_ok=True)
+        return True
+
+    def _review_state(self, project_id: str) -> dict | None:
+        record = self._read(project_id, "review.json", None)
+        if not record:
+            return None
+        return {**record, "preview": self.previews.status(self._review_key(project_id), Path(record["path"]))}
+
+    @staticmethod
+    def _review_key(project_id: str) -> str:
+        return f"{project_id}:review"
+
+    def _repo_for_review(self, project_id: str) -> module_repo.Repo:
+        project = self.orchestrator.projects.get(project_id)
+        self._need_git()
+        if not self.orchestrator.is_external(project):
+            raise Refused("This module lives only on this computer. Publish it to a GitHub repository first.", "not_linked")
+        repo = module_repo.look(Path(project.module_path))
+        if not repo.repo or not repo.remote:
+            raise Refused("This module's folder is not connected to a shared repository.", "no_repository")
+        return repo
+
+    # -- steps ---------------------------------------------------------------
+
+    @contextmanager
+    def _held(self, project_id: str):
+        """The project's write lock, for as long as git changes the folder. Refused while an agent works or a build waits."""
+        self.orchestrator.projects.get(project_id)
+        busy = self.builder.busy(project_id, wait=True)
+        if busy:
+            raise Refused(busy, "busy")
+        try:
+            self.builder.claim_module(project_id)
+        except Refused:
+            raise
+        except ValueError as error:
+            raise Refused(str(error), "busy") from error
+        try:
+            with self._locks[str(self.orchestrator.module_dir(project_id))]:
+                yield
+        finally:
+            self.builder.release_module(project_id)
+
+    def _fresh(self, project_id: str, action: str) -> module_repo.Repo:
+        """The folder's state after asking the remote; refused when the action is not possible in that state."""
+        path = self.orchestrator.module_dir(project_id)
+        repo = module_repo.look(path)
+        if repo.remote and not repo.in_progress and (error := self._fetch(repo)):
+            raise Refused(error, "no_answer")
+        repo = module_repo.look(path)
+        self._refuse_unless(self._describe(project_id, repo=repo), action)
+        return repo
+
+    def _allowed(self, project_id: str, action: str) -> None:
+        self._refuse_unless(self._describe(project_id), action)
+
+    @staticmethod
+    def _refuse_unless(state: dict, action: str) -> None:
+        if not state["actions"][action]["ok"]:
+            raise Refused(state["actions"][action]["why"], f"cannot_{action}", **({"files": state["conflicts"]} if state["conflicts"] else {}))
+
+    @staticmethod
+    def _refuse_blocked(found: list[tuple[str, str]]) -> None:
+        if found:
+            raise Refused("Not shared: " + "; ".join(f"{path} {why}" for path, why in found[:5]) + ". Take it out of the list"
+                          + (", and keep keys in .env, which stays on your computer." if any(unshareable.SECRET in why for _p, why in found) else "."),
+                          "blocked_files", files=[path for path, _why in found])
+
+    def _fetch(self, repo: module_repo.Repo) -> str | None:
+        """Ask the remote what is new. Returns what went wrong in plain words, or None."""
+        url = gitinfo.read(repo.path, "config", f"remote.{repo.remote}.url") or ""
+        try:
+            with self._locks[str(repo.path)]:
+                done = self._run(repo.path, "fetch", "--prune", "--no-recurse-submodules", repo.remote, timeout=NETWORK_TIMEOUT, network=url)
+        except Refused as error:
+            return str(error)
+        return None if done.returncode == 0 else str(self._no_answer(url, done))
+
+    def _checks(self, module: Path) -> dict | None:
+        """The checks a build runs; None for a module without tests (there is nothing to run)."""
+        return self.builder._run_checks(module) if (module / "tests").is_dir() else None
+
+    def _after_change(self, project_id: str, files: list[str]) -> None:
+        """A running preview keeps the code it loaded, so it is started again on the new files."""
+        if files:
+            self.previews.refresh(project_id, self.orchestrator.module_dir(project_id), self.orchestrator.workspaces.project_dir(project_id))
+
+    def _answer(self, project_id: str, action: str, message: str, **details) -> dict:
+        checks = details.pop("checks", None)
+        return {**self._describe(project_id), "done": {"action": action, "message": message, **details, "checks": checks}}
+
+    # -- running git ---------------------------------------------------------
+
+    def _need_git(self) -> None:
+        if not gitinfo.installed():
+            raise Refused(NO_GIT, "git_missing")
+
+    @staticmethod
+    def _run(folder: Path, *args: str, timeout: float = LOCAL_TIMEOUT, stdin: str | None = None, network: str | None = None) -> subprocess.CompletedProcess:
+        extra, options = {}, ()
+        if network is not None:
+            options = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30")
+            ssh = os.environ.get("GIT_SSH_COMMAND") or gitinfo.read(folder, "config", "core.sshCommand") or "ssh"
+            extra["GIT_SSH_COMMAND"] = f"{ssh} -o BatchMode=yes -o ConnectTimeout=15"
+        try:
+            return gitinfo.git(folder, *options, *args, timeout=timeout, stdin=stdin, **extra)
+        except subprocess.TimeoutExpired as error:
+            raise Refused("Git took too long to answer and was stopped. Check your connection and try again.", "timeout") from error
+        except gitinfo.GitMissing as error:
+            raise Refused(NO_GIT, "git_missing") from error
+
+    def _must(self, folder: Path, *args: str, stdin: str | None = None) -> str:
+        done = self._run(folder, *args, stdin=stdin)
+        if done.returncode != 0:
+            raise Refused(f"Git could not do this step ({args[0]}). Nothing was sent. Look at the folder in GitHub Desktop; the details say what git answered.",
+                          "git_failed", detail=_detail(done))
+        return done.stdout.strip()
+
+    @staticmethod
+    def _no_answer(url: str, done: subprocess.CompletedProcess) -> Refused:
+        """Git gives one exit code for "offline", "no access" and "no such repository": whether the host answers tells them apart."""
+        where = module_repo.host(url)
+        if where is None:
+            return Refused("The shared repository could not be read. Check its address.", "no_answer", detail=_detail(done))
+        try:
+            socket.create_connection(where, timeout=4).close()
+        except OSError:
+            return Refused(f"{where[0]} could not be reached. Check your internet connection and try again.", "no_answer", detail=_detail(done))
+        return Refused(f"{where[0]} did not let you in: the address may be wrong, or git is not signed in on this computer. {SIGN_IN}", "sign_in", detail=_detail(done))
+
+    # -- records -------------------------------------------------------------
+
+    def _records(self, project_id: str) -> dict:
+        return self._read(project_id, "team.json", {}).get("pull_requests", {})
+
+    def _remember(self, project_id: str, branch: str, **facts) -> None:
+        data = self._read(project_id, "team.json", {})
+        record = data.setdefault("pull_requests", {}).setdefault(branch, {})
+        record.update({key: value for key, value in facts.items() if value})
+        self._write(project_id, "team.json", data)
+
+    def _log(self, project_id: str, action: str, facts: dict) -> None:
+        data = self._read(project_id, "team.json", {})
+        data["log"] = (data.get("log", []) + [{"at": datetime.now(timezone.utc).isoformat(), "action": action, **facts}])[-200:]
+        self._write(project_id, "team.json", data)
+
+    def _read(self, project_id: str, name: str, default):
+        try:
+            return json.loads((self.orchestrator.workspaces.project_dir(project_id) / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return default
+
+    def _write(self, project_id: str, name: str, data: dict) -> None:
+        path = self.orchestrator.workspaces.project_dir(project_id) / name
+        path.with_suffix(".tmp").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        path.with_suffix(".tmp").replace(path)
+
+
+def _names(paths: list[str], limit: int = 4) -> str:
+    return ", ".join(paths[:limit]) + (f" and {len(paths) - limit} more" if len(paths) > limit else "")
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
+def _detail(done: subprocess.CompletedProcess) -> str:
+    """The end of git's own answer, for the details; a name or token in an address is taken out."""
+    return re.sub(r"(https?://)[^/@\s]*@", r"\1", (done.stderr or done.stdout).strip())[-600:]
+
+
+def _remove_tree(path: Path) -> None:
+    """Remove a folder the platform made. Git's object files are read-only, which stops a plain removal on Windows."""
+    def writable(function, name, _error):
+        os.chmod(name, stat.S_IWRITE)
+        function(name)
+
+    if path.exists():
+        shutil.rmtree(path, onerror=writable)

@@ -4,7 +4,8 @@
       "message": "I understand you want a module that discovers equations from dynamical data. Before the team starts, I need one decision.",
       "question": "Should learners start from built-in simulated systems with known equations, or upload their own CSV?",
       "handoff_summary": "Waiting on the data source decision.",
-      "artifact": null
+      "artifact": null,
+      "for": "task_spec"
     },
     {
       "message": "Thanks. The task spec is ready: built-in systems first, optional CSV upload, five acceptance criteria. Handing off to the Researcher.",
@@ -68,7 +69,8 @@
         "budget": {
           "max_repair_cycles": 2
         }
-      }
+      },
+      "for": "task_spec"
     },
     {
       "message": "The team has finished planning. Here is the consolidated plan for your approval.",
@@ -141,7 +143,129 @@
           "Derivative estimates amplify noise",
           "Browser checks are not part of the first verification pass"
         ]
-      }
+      },
+      "for": "project_plan"
+    },
+    {
+      "message": "The task spec follows your confirmed brief: every feature you chose has an acceptance criterion. Handing off to the Researcher.",
+      "question": null,
+      "handoff_summary": "Task spec accepted from the confirmed brief: equation discovery from data, five criteria, each chosen feature mapped.",
+      "artifact": {
+        "title": "Discover governing equations from noisy dynamical data",
+        "learner_audience": "Upper-level undergraduates with calculus and basic Python",
+        "learning_objectives": [
+          "Explain how sparse regression recovers dX/dt = f(X) from measured trajectories",
+          "Judge whether a fitted equation generalizes using unseen trajectories"
+        ],
+        "tags": [
+          "equation_discovery",
+          "time_series"
+        ],
+        "data": {
+          "source": "both",
+          "description": "Built-in simulated systems with known equations plus optional CSV upload (t, x1..xn)"
+        },
+        "capabilities": [
+          "train",
+          "test",
+          "predict"
+        ],
+        "constraints": {
+          "max_train_seconds": 20,
+          "notes": "Bokeh only; CPU only"
+        },
+        "acceptance_criteria": [
+          {
+            "id": "AC1",
+            "statement": "Fitting a noise-free built-in system recovers its known coefficients within 5%",
+            "verification": "scientific_oracle"
+          },
+          {
+            "id": "AC2",
+            "statement": "Invalid uploads (NaN, non-increasing time, mismatched columns) show a visible error and never crash",
+            "verification": "unit_test"
+          },
+          {
+            "id": "AC3",
+            "statement": "Train, Test and Predict tabs build and every control callback runs",
+            "verification": "ui_contract_test"
+          },
+          {
+            "id": "AC4",
+            "statement": "The test tab compares true and simulated trajectories on unseen data with per-variable error",
+            "verification": "ui_contract_test"
+          },
+          {
+            "id": "AC5",
+            "statement": "Each tab starts with a short in-app description that matches its controls",
+            "verification": "manual"
+          }
+        ],
+        "feature_criteria": [
+          {
+            "feature_id": "F1",
+            "criterion_ids": [
+              "AC1"
+            ]
+          },
+          {
+            "feature_id": "F2",
+            "criterion_ids": [
+              "AC1"
+            ]
+          },
+          {
+            "feature_id": "F3",
+            "criterion_ids": [
+              "AC3"
+            ]
+          },
+          {
+            "feature_id": "F4",
+            "criterion_ids": [
+              "AC4"
+            ]
+          },
+          {
+            "feature_id": "F5",
+            "criterion_ids": [
+              "AC3"
+            ]
+          },
+          {
+            "feature_id": "F6",
+            "criterion_ids": [
+              "AC2"
+            ]
+          },
+          {
+            "feature_id": "F7",
+            "criterion_ids": [
+              "AC5"
+            ]
+          },
+          {
+            "feature_id": "F8",
+            "criterion_ids": [
+              "AC4"
+            ]
+          },
+          {
+            "feature_id": "F9",
+            "criterion_ids": [
+              "AC5"
+            ]
+          }
+        ],
+        "assumptions": [
+          "Learners start from a built-in simulated system; CSV upload is optional",
+          "Training on the built-in data completes in well under 20 seconds"
+        ],
+        "budget": {
+          "max_repair_cycles": 2
+        }
+      },
+      "for": "task_spec:guided"
     }
   ],
   "researcher": [
@@ -272,6 +396,629 @@
         "covers": [
           "AC1"
         ]
+      },
+      "for": "research_brief"
+    },
+    {
+      "for": "setup_brief",
+      "message": "You want learners to find the equation behind measured data. The heart of it is choosing a few terms out of many, and learning when to trust the result. I suggest building it around that second part, because a perfect-looking fit is what misleads people here.",
+      "artifact": {
+        "topic": "Discovering equations from data",
+        "understanding": "Learners give measurements of something that moves or changes, and the method searches for a short equation that explains them. It matters because an equation can be read, questioned and used for a new situation, while a black-box fit cannot.",
+        "features": [
+          {
+            "title": "Known systems to start from",
+            "why": "A pendulum-like system whose equation is known, so learners can see whether the method finds it",
+            "level": "core"
+          },
+          {
+            "title": "Discovered equation next to the true one",
+            "why": "Seeing both lines together shows at once which terms were found, missed or invented",
+            "level": "core"
+          },
+          {
+            "title": "Threshold and library controls",
+            "why": "Learners decide how simple the equation must be and watch terms appear and vanish",
+            "level": "core"
+          },
+          {
+            "title": "Check on an unseen trajectory",
+            "why": "The most common mistake is to trust a model because it fits the data it was made from",
+            "level": "core"
+          },
+          {
+            "title": "Forecast from your own starting point",
+            "why": "Learners pick a start and see where the equation says the system goes",
+            "level": "recommended"
+          },
+          {
+            "title": "Upload your own measurements",
+            "why": "A CSV with time and variables, with a clear message when something in the file is wrong",
+            "level": "recommended"
+          },
+          {
+            "title": "A short guide on every tab",
+            "why": "Two sentences on what to do and what to look for, so nobody faces a page of sliders",
+            "level": "recommended"
+          },
+          {
+            "title": "History of past fits",
+            "why": "A table to compare earlier settings and bring one back",
+            "level": "advanced"
+          }
+        ],
+        "questions": [
+          {
+            "id": "Q1",
+            "group": "Learners",
+            "question": "Who is the module for?",
+            "why": "It decides how much theory the page carries and which words it can use.",
+            "options": [
+              {
+                "value": "first_year",
+                "label": "First-year students",
+                "explain": "They know plots and slopes, but have hardly met differential equations"
+              },
+              {
+                "value": "upper_level",
+                "label": "Upper-level undergraduates",
+                "explain": "They have calculus and some Python; equations can be shown directly"
+              },
+              {
+                "value": "graduate",
+                "label": "Graduate students or researchers",
+                "explain": "They want the assumptions and limits of the method, not the motivation"
+              }
+            ],
+            "recommended": [
+              "upper_level"
+            ],
+            "multiple": false
+          },
+          {
+            "id": "Q2",
+            "group": "Learners",
+            "question": "What should they be able to do after 30 minutes with it?",
+            "why": "The first tab and the closing questions are built around this.",
+            "options": [
+              {
+                "value": "explain",
+                "label": "Explain how an equation comes out of measurements",
+                "explain": "The idea matters more than the settings"
+              },
+              {
+                "value": "judge",
+                "label": "Judge whether a discovered equation can be trusted",
+                "explain": "They compare it with data it has never seen"
+              },
+              {
+                "value": "apply",
+                "label": "Use the method on their own data",
+                "explain": "They leave with a workflow they can repeat"
+              }
+            ],
+            "recommended": [
+              "explain",
+              "judge"
+            ],
+            "multiple": true
+          },
+          {
+            "id": "Q3",
+            "group": "Data",
+            "question": "Which data do they work with?",
+            "why": "Built-in systems have a known right answer; their own data feels real but cannot be marked.",
+            "options": [
+              {
+                "value": "builtin",
+                "label": "Built-in systems only",
+                "explain": "A pendulum or an oscillator whose true equation is known, so the result can be checked"
+              },
+              {
+                "value": "upload",
+                "label": "Their own CSV only",
+                "explain": "Columns of time and measured variables; nobody knows the true equation"
+              },
+              {
+                "value": "both",
+                "label": "Built-in first, upload as an extra",
+                "explain": "They learn on a known case, then try their own"
+              }
+            ],
+            "recommended": [
+              "both"
+            ],
+            "multiple": false
+          },
+          {
+            "id": "Q4",
+            "group": "Mathematics",
+            "question": "How much of the mathematics should they see?",
+            "why": "The method solves many small regressions; you can show that or keep it behind the button.",
+            "options": [
+              {
+                "value": "words",
+                "label": "Words and pictures",
+                "explain": "A bar for each candidate term, no matrices"
+              },
+              {
+                "value": "key_equation",
+                "label": "The key equation",
+                "explain": "One line, dX/dt = Θ(X)Ξ, with each symbol explained"
+              },
+              {
+                "value": "derivation",
+                "label": "The full derivation",
+                "explain": "How the sparse regression removes terms step by step"
+              }
+            ],
+            "recommended": [
+              "key_equation"
+            ],
+            "multiple": false
+          },
+          {
+            "id": "Q5",
+            "group": "The idea to see",
+            "question": "Which surprise should the module make visible?",
+            "why": "One strong moment teaches more than ten controls.",
+            "options": [
+              {
+                "value": "sparse",
+                "label": "A few terms are enough",
+                "explain": "Raise the threshold and watch twenty candidate terms shrink to the two that matter"
+              },
+              {
+                "value": "noise",
+                "label": "Noise invents terms",
+                "explain": "Add a little noise and a wrong term appears in the equation"
+              },
+              {
+                "value": "generalise",
+                "label": "A good fit can still be wrong",
+                "explain": "A model that fits its own data misses a new starting point"
+              }
+            ],
+            "recommended": [
+              "generalise"
+            ],
+            "multiple": false
+          },
+          {
+            "id": "Q6",
+            "group": "Comparison",
+            "question": "What should the discovered equation be compared with?",
+            "why": "The comparison is what learners judge by.",
+            "options": [
+              {
+                "value": "truth",
+                "label": "The true equation",
+                "explain": "Coefficient by coefficient; only possible for built-in systems"
+              },
+              {
+                "value": "trajectory",
+                "label": "A trajectory it has never seen",
+                "explain": "Works for every data set, also uploads"
+              },
+              {
+                "value": "other_library",
+                "label": "The same data with another set of terms",
+                "explain": "Shows what happens when the right term is missing"
+              }
+            ],
+            "recommended": [
+              "truth",
+              "trajectory"
+            ],
+            "multiple": true
+          },
+          {
+            "id": "Q7",
+            "group": "Controls",
+            "question": "Which settings do learners change themselves?",
+            "why": "Every slider is something to explain; the rest gets a sensible fixed value.",
+            "options": [
+              {
+                "value": "threshold",
+                "label": "Sparsity threshold",
+                "explain": "How small a term must be to be thrown away; the heart of the method"
+              },
+              {
+                "value": "library",
+                "label": "Library and degree",
+                "explain": "Which candidate terms the method may choose from"
+              },
+              {
+                "value": "split",
+                "label": "How the data are split",
+                "explain": "How much is kept aside to check the result"
+              },
+              {
+                "value": "differentiation",
+                "label": "How slopes are estimated",
+                "explain": "A technical choice that matters with noisy data"
+              }
+            ],
+            "recommended": [
+              "threshold",
+              "library"
+            ],
+            "multiple": true
+          },
+          {
+            "id": "Q8",
+            "group": "Scope",
+            "question": "What should this first version leave out?",
+            "why": "A smaller module is finished sooner and is easier to teach with.",
+            "options": [
+              {
+                "value": "ensemble",
+                "label": "Repeated fits with confidence bands",
+                "explain": "Useful for research; needs a second lesson"
+              },
+              {
+                "value": "neural",
+                "label": "A neural network to compare with",
+                "explain": "Slower, and its result is not an equation"
+              },
+              {
+                "value": "saving",
+                "label": "Saving models between visits",
+                "explain": "Convenient, but teaches nothing"
+              }
+            ],
+            "recommended": [
+              "ensemble",
+              "neural",
+              "saving"
+            ],
+            "multiple": true
+          }
+        ],
+        "settled": [],
+        "assumptions": [
+          "Everything runs on a laptop in seconds, without an internet connection",
+          "Learners use it on their own, without a teacher next to them"
+        ],
+        "out_of_scope": [
+          "Equations that change over space (partial differential equations)"
+        ]
+      }
+    },
+    {
+      "for": "setup_brief",
+      "message": "I went back over your choices and explained again, with the pendulum as the example, whatever you were unsure about. One idea came up: learners remember a method better when they have seen it fail once, so I added a worked example that does it on purpose.",
+      "artifact": {
+        "topic": "Discovering equations from data",
+        "understanding": "Learners give measurements of something that moves or changes, and the method searches for a short equation that explains them. It matters because an equation can be read, questioned and used for a new situation, while a black-box fit cannot.",
+        "features": [
+          {
+            "title": "A worked example that fails on purpose",
+            "why": "One guided step leaves out the right term, so learners see what a wrong equation looks like",
+            "level": "recommended"
+          }
+        ],
+        "questions": [
+          {
+            "id": "Q1",
+            "group": "Learners",
+            "question": "Who is the module for?",
+            "why": "Think of the first screen: a first-year student needs to be told what “speed of change” means before anything else; an upper-level student can read x' = v at once.",
+            "options": [
+              {
+                "value": "first_year",
+                "label": "First-year students",
+                "explain": "The page starts from a swinging pendulum and avoids symbols"
+              },
+              {
+                "value": "upper_level",
+                "label": "Upper-level undergraduates",
+                "explain": "The page shows x' = v and v' = -sin x, then lets them find it again"
+              },
+              {
+                "value": "graduate",
+                "label": "Graduate students or researchers",
+                "explain": "The page starts with the assumptions: smooth data, few terms"
+              }
+            ],
+            "recommended": [
+              "upper_level"
+            ],
+            "multiple": false
+          },
+          {
+            "id": "Q2",
+            "group": "Learners",
+            "question": "What should they be able to do after 30 minutes with it?",
+            "why": "Picture the last question on the page. Is it “why did this term disappear?”, “would you trust this equation?”, or “now try your own file”?",
+            "options": [
+              {
+                "value": "explain",
+                "label": "Explain how an equation comes out of measurements",
+                "explain": "The last question asks why a term vanished when the threshold went up"
+              },
+              {
+                "value": "judge",
+                "label": "Judge whether a discovered equation can be trusted",
+                "explain": "The last question shows two equations and asks which one to trust"
+              },
+              {
+                "value": "apply",
+                "label": "Use the method on their own data",
+                "explain": "The last step is their own CSV"
+              }
+            ],
+            "recommended": [
+              "explain",
+              "judge"
+            ],
+            "multiple": true
+          },
+          {
+            "id": "Q3",
+            "group": "Data",
+            "question": "Which data do they work with?",
+            "why": "With the built-in pendulum the page can say “right, the true value is -1”. With an uploaded file it can only say “this fits well”. Starting with the pendulum costs nothing and keeps both.",
+            "options": [
+              {
+                "value": "builtin",
+                "label": "Built-in systems only",
+                "explain": "The page can always say right or wrong"
+              },
+              {
+                "value": "upload",
+                "label": "Their own CSV only",
+                "explain": "The page can only say how well it fits"
+              },
+              {
+                "value": "both",
+                "label": "Built-in first, upload as an extra",
+                "explain": "Pendulum on the first visit, their file when they are ready"
+              }
+            ],
+            "recommended": [
+              "both"
+            ],
+            "multiple": false
+          },
+          {
+            "id": "Q4",
+            "group": "Mathematics",
+            "question": "How much of the mathematics should they see?",
+            "why": "The equation says: slope of the data = a table of candidate terms times a list of mostly zero numbers. One line with that sentence beside it is enough for most learners.",
+            "options": [
+              {
+                "value": "words",
+                "label": "Words and pictures",
+                "explain": "“These two bars stay, the rest vanish”"
+              },
+              {
+                "value": "key_equation",
+                "label": "The key equation",
+                "explain": "One line, with every symbol named in words"
+              },
+              {
+                "value": "derivation",
+                "label": "The full derivation",
+                "explain": "Three to four screens of algebra"
+              }
+            ],
+            "recommended": [
+              "key_equation"
+            ],
+            "multiple": false
+          },
+          {
+            "id": "Q5",
+            "group": "The idea to see",
+            "question": "Which surprise should the module make visible?",
+            "why": "Imagine what a learner tells a friend afterwards: “only two terms were left”, “a bit of noise fooled it”, or “it fitted perfectly and was still wrong”. The last one changes how they read every later model.",
+            "options": [
+              {
+                "value": "sparse",
+                "label": "A few terms are enough",
+                "explain": "Twenty bars become two"
+              },
+              {
+                "value": "noise",
+                "label": "Noise invents terms",
+                "explain": "One noisy point too many and a false term appears"
+              },
+              {
+                "value": "generalise",
+                "label": "A good fit can still be wrong",
+                "explain": "The curves agree on the left plot and part ways on the right one"
+              }
+            ],
+            "recommended": [
+              "generalise"
+            ],
+            "multiple": false
+          },
+          {
+            "id": "Q6",
+            "group": "Comparison",
+            "question": "What should the discovered equation be compared with?",
+            "why": "For the pendulum you can put -0.98 next to the true -1. For an uploaded file there is no true value, so an unseen run is the only fair judge.",
+            "options": [
+              {
+                "value": "truth",
+                "label": "The true equation",
+                "explain": "A table: found -0.98, true -1"
+              },
+              {
+                "value": "trajectory",
+                "label": "A trajectory it has never seen",
+                "explain": "Two curves from a new starting point: measured and predicted"
+              },
+              {
+                "value": "other_library",
+                "label": "The same data with another set of terms",
+                "explain": "The same fit without sin x in the list, and it fails"
+              }
+            ],
+            "recommended": [
+              "truth",
+              "trajectory"
+            ],
+            "multiple": true
+          },
+          {
+            "id": "Q7",
+            "group": "Controls",
+            "question": "Which settings do learners change themselves?",
+            "why": "The threshold is the one slider that changes the equation while you watch. The library decides whether sin x is even on the menu. The other two mostly matter for messy data.",
+            "options": [
+              {
+                "value": "threshold",
+                "label": "Sparsity threshold",
+                "explain": "At 0 every term stays, at 1 none does"
+              },
+              {
+                "value": "library",
+                "label": "Library and degree",
+                "explain": "Without sine terms the pendulum cannot be found"
+              },
+              {
+                "value": "split",
+                "label": "How the data are split",
+                "explain": "Keep 60% to learn from and 40% to check"
+              },
+              {
+                "value": "differentiation",
+                "label": "How slopes are estimated",
+                "explain": "Only visible once the data are noisy"
+              }
+            ],
+            "recommended": [
+              "threshold",
+              "library"
+            ],
+            "multiple": true
+          },
+          {
+            "id": "Q8",
+            "group": "Scope",
+            "question": "What should this first version leave out?",
+            "why": "Ask of each one: would a learner miss it in the first 30 minutes? None of these three would be missed.",
+            "options": [
+              {
+                "value": "ensemble",
+                "label": "Repeated fits with confidence bands",
+                "explain": "Runs the fit a hundred times to see which terms are stable"
+              },
+              {
+                "value": "neural",
+                "label": "A neural network to compare with",
+                "explain": "Predicts well but cannot be read"
+              },
+              {
+                "value": "saving",
+                "label": "Saving models between visits",
+                "explain": "The module starts fresh on every visit"
+              }
+            ],
+            "recommended": [
+              "ensemble",
+              "neural",
+              "saving"
+            ],
+            "multiple": true
+          },
+          {
+            "id": "",
+            "group": "The idea to see",
+            "question": "Should the module let the method fail on purpose once?",
+            "why": "A planned failure is the quickest way to teach caution, but some teachers prefer that the first visit goes smoothly.",
+            "options": [
+              {
+                "value": "guided_failure",
+                "label": "Yes, as a guided step",
+                "explain": "The guide says: remove the sine terms and press Train, now look at the unseen run"
+              },
+              {
+                "value": "discover",
+                "label": "Only if learners find it themselves",
+                "explain": "Nothing points to it; curious learners will get there"
+              },
+              {
+                "value": "no_failure",
+                "label": "No, show the working case only",
+                "explain": "Shorter, but learners may trust every fit afterwards"
+              }
+            ],
+            "recommended": [
+              "guided_failure"
+            ],
+            "multiple": false
+          },
+          {
+            "id": "",
+            "group": "Data",
+            "question": "Which built-in system comes first?",
+            "why": "It is the example every explanation on the page refers to.",
+            "options": [
+              {
+                "value": "oscillator",
+                "label": "A damped oscillator",
+                "explain": "Two simple terms, easy to read; found almost perfectly"
+              },
+              {
+                "value": "van_der_pol",
+                "label": "The Van der Pol oscillator",
+                "explain": "One nonlinear term, so the threshold has something to do"
+              },
+              {
+                "value": "pendulum",
+                "label": "A pendulum with large swings",
+                "explain": "Needs a sine term, so the choice of library matters"
+              }
+            ],
+            "recommended": [
+              "van_der_pol"
+            ],
+            "multiple": false
+          }
+        ],
+        "settled": [],
+        "assumptions": [
+          "Everything runs on a laptop in seconds, without an internet connection",
+          "Learners use it on their own, without a teacher next to them",
+          "The guide text is written in plain English"
+        ],
+        "out_of_scope": [
+          "Equations that change over space (partial differential equations)"
+        ],
+        "changes": [
+          {
+            "text": "Added a worked example that fails on purpose",
+            "why": "Learners who see a good fit go wrong once are slower to trust the next one"
+          },
+          {
+            "text": "Two new questions: whether the module points to that failure, and which system comes first",
+            "why": "Both decide what learners meet in the first five minutes"
+          }
+        ]
+      }
+    },
+    {
+      "for": "setup_brief",
+      "message": "I have what I need. Your choices fit together, and the team can plan from them.",
+      "artifact": {
+        "topic": "Discovering equations from data",
+        "understanding": "Learners give measurements of something that moves or changes, and the method searches for a short equation that explains them. It matters because an equation can be read, questioned and used for a new situation, while a black-box fit cannot.",
+        "features": [],
+        "questions": [],
+        "settled": [],
+        "assumptions": [
+          "Everything runs on a laptop in seconds, without an internet connection",
+          "Learners use it on their own, without a teacher next to them",
+          "The guide text is written in plain English"
+        ],
+        "out_of_scope": [
+          "Equations that change over space (partial differential equations)"
+        ],
+        "changes": []
       }
     }
   ],
@@ -456,7 +1203,7 @@
           },
           {
             "path": "requirements.txt",
-            "content": "bokeh==3.4.2\nnumpy==1.26.4\nscipy==1.13.1\n"
+            "content": "bokeh==3.8.2\nflask==3.1.2\nnumpy==2.4.1\nscipy==1.18.1\n"
           },
           {
             "path": "templates/index.html",
@@ -593,6 +1340,12 @@
         ],
         "not_runnable": [
           "Real-browser WebSocket and layout checks need a running server and are not part of planning"
+        ],
+        "magnitudes": [
+          {"plot": "p_model", "case_id": "T1", "at": "mu = 1, after the first cycle", "expected": "x swings between -2 and 2", "tolerance": "5%"},
+          {"plot": "p_resid", "case_id": "T1", "at": "noise-free data", "expected": 0, "tolerance": 0.001},
+          {"plot": "p_test", "case_id": "T6", "at": "the last time of the held-out file", "expected": "the state in the file", "tolerance": "5%"},
+          {"plot": "p_predict", "skip_reason": "the same integrator as p_model, from a starting point the learner picks"}
         ]
       },
       "for": "test_plan"

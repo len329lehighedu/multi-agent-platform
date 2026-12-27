@@ -2,8 +2,8 @@
 
 ```
 <Module>/
-  <Module>.py          build_app(): engine + storage per session, Tabs([...]); curdoc().theme = THEME; curdoc().add_root(build_app())
-  templates/index.html {% extends "base.html" %} + sections list + title/heading blocks
+  <Module>.py          build_app(): return build_tabs(Engine(), {}); curdoc().theme = THEME; curdoc().add_root(build_app())
+  templates/index.html {% extends "base.html" %} + title/heading blocks
   templates/fragment/storyline.html, method.html, <tab>.html, questions.html
   engine/<model>.py    class Engine: fit, simulate/predict, diagnostics, metrics
   engine/check_datafile.py   validate_dataframe, check_upload_size
@@ -28,6 +28,6 @@ Section HTML with the kit's classes:
 Questions: `<div class="sv-qa"><details><summary>Why ...?</summary><p>...</p></details></div>`. Also `sv-callout`, `sv-table`, `sv-figure`, `sv-separator`.
 
 Patterns worth copying:
-- Later tabs refresh lazily: `Tabs.on_change('active')` calls the opened tab's `actions["refresh"]()` so model lists reflect new runs.
+- A tab's `refresh` runs when it is opened, so model lists reflect new runs.
 - `storage` maps run_id to model, metrics, plot data, config; a history table restores any run.
 - Upload handling decodes base64 in a next-tick callback and validates before use.

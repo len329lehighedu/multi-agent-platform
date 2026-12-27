@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 from threading import RLock
 
-from .domain import Project, RunRecord, utc_now
+from .domain import Project, RunRecord, RunStatus, utc_now
+from .files import replace_file
+from .servers import LiveServer
 
 
 RUN_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -18,9 +20,10 @@ class RunNotFound(KeyError):
 
 
 class JsonRunStore:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, server: LiveServer | None = None):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        self.server = server or LiveServer(None)
         self._lock = RLock()
 
     def _path(self, run_id: str) -> Path:
@@ -37,7 +40,10 @@ class JsonRunStore:
         return run
 
     def save(self, run: RunRecord) -> RunRecord:
+        """An active run carries the server that set it to work until it settles, so a run whose server was closed is
+        told from one that is working (every way to start work saves the run as active first)."""
         path = self._path(run.id)
+        run.process = (run.process or self.server.stamp()) if run.status == RunStatus.ACTIVE else None
         with self._lock:
             if not path.exists():
                 raise RunNotFound(run.id)
@@ -65,9 +71,7 @@ class JsonRunStore:
 
     @staticmethod
     def _write(path: Path, run: RunRecord) -> None:
-        temporary = path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(run.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        temporary.replace(path)
+        replace_file(path, json.dumps(run.to_dict(), indent=2, ensure_ascii=False) + "\n")
 
 
 class ProjectNotFound(KeyError):
@@ -133,7 +137,4 @@ class JsonProjectStore:
         return sorted(items, key=lambda item: item.updated_at, reverse=True)
 
     def _write(self, project: Project) -> None:
-        path = self._path(project.id)
-        temporary = path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(project.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        temporary.replace(path)
+        replace_file(self._path(project.id), json.dumps(project.to_dict(), indent=2, ensure_ascii=False) + "\n")

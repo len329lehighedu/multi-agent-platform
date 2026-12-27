@@ -8,8 +8,11 @@ folders), sizes are capped, and nothing is executed while importing. Downloads u
 from __future__ import annotations
 
 import io
+import re
+import unicodedata
 import zipfile
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 from .workspaces import SKIPPED_DIRS, module_files
 
@@ -100,3 +103,12 @@ def zip_module(module: Path, name: str, extra: dict[str, str] | None = None) -> 
         for path, text in (extra or {}).items():
             archive.writestr(f"{name}/{path}", text)
     return buffer.getvalue()
+
+
+def attachment(project_name: str, stem: str) -> str:
+    """The Content-Disposition of a download: a plain ASCII name for old clients and the project's own name for the rest.
+
+    A header is Latin-1 at most, so a raw "Nhiệt động học" in it made every download of such a project fail."""
+    own = re.sub(r"\W+", "_", unicodedata.normalize("NFC", project_name)).strip("_")
+    extra = "" if own.isascii() else f"; filename*=UTF-8''{quote(own)}.zip"
+    return f'attachment; filename="{stem}.zip"{extra}'

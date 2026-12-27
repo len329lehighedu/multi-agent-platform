@@ -129,7 +129,8 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
 - Large modules: above about 40,000 characters of source, the Builder first chooses files from a map
   (each file with its size, docstring and definitions) and reads only those (`build.files_read`).
 - Through the API a project can instead point at a developer's own folder (see api-contract.md); the
-  platform then reads git status and diffs only and never commits.
+  platform then reads git status and diffs only; it commits, pulls and pushes only when the developer clicks (see Team work
+  in the API contract).
 
 ## Projects and features
 
@@ -152,6 +153,10 @@ own artifacts and chat under the data root.
   files and artifacts.
 
 ## Who asks the user
+
+With the guided setup (the console's default for a new module or feature) the questions come before planning: the agent
+looks into the topic, proposes features and asks what decides the module, for at most three rounds, and the team
+plans from the confirmed brief (`brief.py`; see api-contract.md, Guided setup). The steps below then ask only about a real conflict.
 
 Each planning step may ask one question (the run pauses in `awaiting_user` and resumes on the answer):
 the Project Manager only when the goal or scope is unclear (it organizes and scopes the specialists'

@@ -57,10 +57,10 @@ class FolderRules(unittest.TestCase):
         self.assertEqual(python_for(module), sys.executable)
         (module / "requirements.txt").write_text("Flask==3.1\nscikit-learn==1.9\ngunicorn==26\n# comment\n")
         self.assertEqual(requirement_imports(module), ["flask", "sklearn"])
-        venv = module / ".venv" / "bin"
-        venv.mkdir(parents=True)
-        (venv / "python").write_text("")
-        self.assertEqual(python_for(module), str(venv / "python"))
+        python = module / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        python.parent.mkdir(parents=True)
+        python.write_text("")
+        self.assertEqual(python_for(module), str(python))
 
     def test_file_index_summarises_without_reading_everything(self):
         module = Path(tempfile.mkdtemp())
@@ -100,7 +100,7 @@ class InPlatformTests(Helpers):
         client = self.make_client({"replay": Tweaked()})
         project = client.post("/api/v1/projects", json={"name": "Gas Laws"}).get_json()
         self.assertFalse(project["external"])
-        self.assertTrue(project["module_dir"].endswith("/Gas_Laws"))
+        self.assertEqual(Path(project["module_dir"]).name, "Gas_Laws")
         run_id = self.start(client, project["id"], "Build the module")
         run = self.finish(client, run_id)
         self.assertEqual(run["status"], "ready_for_review", run["events"][-3:])
@@ -205,7 +205,7 @@ class FlaskAppTests(unittest.TestCase):
         env.pop("BOKEH_URL", None)
         process = subprocess.Popen([sys.executable, "flask_app.py"], cwd=module, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True)
-        self.addCleanup(lambda: process.poll() is None and os.killpg(process.pid, signal.SIGKILL))
+        self.addCleanup(lambda: process.poll() is None and (os.killpg(process.pid, signal.SIGKILL) if hasattr(os, "killpg") else process.kill()))
         page = ""
         for _ in range(80):
             try:
@@ -223,7 +223,10 @@ class FlaskAppTests(unittest.TestCase):
                 time.sleep(0.25)
         else:
             self.fail("the Bokeh server did not start")
-        process.send_signal(signal.SIGTERM)  # a kill or a closed terminal; Ctrl+C (SIGINT) exits the same way
+        if sys.platform == "win32":  # no signal to catch there: closing the window ends both processes
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=True)
+        else:
+            process.send_signal(signal.SIGTERM)  # a kill or a closed terminal; Ctrl+C (SIGINT) exits the same way
         process.wait(timeout=15)
         time.sleep(1)
         with self.assertRaises(OSError):

@@ -12,6 +12,16 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class Refused(ValueError):
+    """A valid request that must not be carried out right now, because it would lose or break someone's work.
+
+    The API answers 409 with the message, which says what is wrong and what to do next. `data` adds fields to the error."""
+
+    def __init__(self, message: str, code: str = "refused", **data):
+        super().__init__(message)
+        self.code, self.data = code, data
+
+
 class RunStage(StrEnum):
     INTAKE = "intake"
     PLANNING = "planning"
@@ -102,6 +112,7 @@ class RunRecord:
     project_id: str | None = None
     kind: str = "module"  # "module" builds the first version of a project's module, "feature" extends it
     module_path: str | None = None
+    process: dict | None = None  # the platform server working on it while it is active ({"pid", "server"}, see servers.py)
 
     @classmethod
     def create(cls, goal: str, created_by: str = "local-user") -> "RunRecord":

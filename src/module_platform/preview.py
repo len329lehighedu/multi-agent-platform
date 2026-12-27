@@ -23,13 +23,16 @@ import urllib.request
 from pathlib import Path
 from threading import Lock, current_thread, main_thread
 
-from .layout import LEGACY_ENTRY, find_entry, python_for
+from . import gitinfo
+from .environment import UTF8_ENV
+from .layout import LEGACY_ENTRY, entry_stem, find_entry, python_for, servable
+from .workspaces import module_files
 
 LOG_TAIL = 3000
 
 
 class PreviewManager:
-    def __init__(self, python: str | None = None, startup_timeout: float = 25.0, max_running: int = 3):
+    def __init__(self, python: str | None = None, startup_timeout: float = 60.0, max_running: int = 3):
         self.python = python or sys.executable
         self.startup_timeout = startup_timeout
         self.max_running = max_running
@@ -38,7 +41,7 @@ class PreviewManager:
         self._starting: dict[str, Lock] = {}
         atexit.register(self.stop_all)
         if current_thread() is main_thread():
-            for name in ("SIGTERM", "SIGHUP"):  # SIGHUP: the terminal window the platform runs in was closed
+            for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):  # SIGHUP, and SIGBREAK on Windows: the terminal window was closed
                 if hasattr(signal, name):
                     self._chain(getattr(signal, name))
 
@@ -84,28 +87,53 @@ class PreviewManager:
         with gate:
             return self._start(project_id, Path(module_dir).resolve(), Path(log_dir) if log_dir else None)
 
+    def refresh(self, project_id: str, module_dir: Path, log_dir: Path | None = None) -> None:
+        """Start a running preview again when the module moved to another commit with other files (a pull): the processes
+        keep serving the code they loaded. A plain edit is left alone; the console restarts the preview after a save."""
+        with self._lock:
+            gate, running = self._starting.setdefault(project_id, Lock()), project_id in self._items
+        if not running or not Path(module_dir).is_dir():
+            return
+        with gate:
+            with self._lock:
+                item = self._items.get(project_id)
+            if item is None or item["commit"] is None:
+                return
+            commit = gitinfo.head(Path(module_dir))
+            if commit == item["commit"]:
+                return
+            if _state(Path(module_dir)) == item["files"]:  # committed as it was: the preview already shows it
+                item["commit"] = commit
+                return
+            self._start(project_id, Path(module_dir).resolve(), Path(log_dir) if log_dir else None)
+
     def _start(self, project_id: str, module_dir: Path, log_dir: Path | None) -> dict:
         entry = find_entry(module_dir)
         if not entry:
             return self._no_entry()
         self.stop(project_id)
+        app_name = module_dir.name if entry == LEGACY_ENTRY else Path(entry).stem
+        if not servable(app_name):
+            what = "module folder" if entry == LEGACY_ENTRY else f"entry file {entry}"
+            better = entry_stem(app_name) + ("" if entry == LEGACY_ENTRY else ".py")
+            return {"state": "failed", "message": f"Bokeh cannot serve the {what}: its name may only have plain letters, digits, - and _. "
+                                                  f"Rename it, for example to {better}.", "url": None, "log": "", "mode": None}
         log_dir = log_dir or module_dir.parent
         log_dir.mkdir(parents=True, exist_ok=True)
         page = entry != LEGACY_ENTRY and (module_dir / "flask_app.py").is_file()
         python = self.python if self.python != sys.executable else python_for(module_dir)
-        env = {**{k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}, "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
+        env = {**{k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}, **UTF8_ENV, "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
         with self._lock:
             while len(self._items) >= self.max_running:
                 oldest = min(self._items, key=lambda key: self._items[key]["started"])
                 self._terminate(self._items.pop(oldest))
             bokeh_port, page_port = self._free_port(), (self._free_port() if page else None)
-            app_name = module_dir.name if entry == LEGACY_ENTRY else Path(entry).stem
             target = str(module_dir) if entry == LEGACY_ENTRY else entry
             viewer = page_port or bokeh_port
             command = [python, "-m", "bokeh", "serve", target, "--address", "127.0.0.1", "--port", str(bokeh_port)]
             for origin in sorted({f"127.0.0.1:{viewer}", f"localhost:{viewer}", f"127.0.0.1:{bokeh_port}", f"localhost:{bokeh_port}"}):
                 command += ["--allow-websocket-origin", origin]
-            item = {"processes": [], "logs": [], "log_files": [], "started": time.time(), "mode": "page" if page else "bokeh",
+            item = {"processes": [], "logs": [], "log_files": [], "started": time.time(), "commit": gitinfo.head(module_dir), "files": _state(module_dir), "mode": "page" if page else "bokeh",
                     "url": f"http://127.0.0.1:{page_port}/" if page else f"http://127.0.0.1:{bokeh_port}/{app_name}"}
             try:
                 self._spawn(item, command, module_dir, env, log_dir / "preview-bokeh.log")
@@ -198,3 +226,8 @@ class PreviewManager:
                 log.close()
             except OSError:
                 pass
+
+
+def _state(module_dir: Path) -> set[tuple]:
+    """Cheap fingerprint of the module's files, to see that a preview shows older code."""
+    return {(item["path"], item["bytes"], (module_dir / item["path"]).stat().st_mtime_ns) for item in module_files(module_dir)}

@@ -42,11 +42,78 @@ A finished or already-working run returns 400. The workflow ends with a project 
 
 `POST /runs` also accepts an optional `"provider"` (`claude`, `openai` or `replay`);
 `GET /config` lists available providers and the default. The default is `replay` unless
-`MODULE_FOUNDRY_PROVIDER` names another, so a paid provider is never used by accident.
+`MODULE_FOUNDRY_PROVIDER` names another, so a paid provider is never used by accident. It returns
+`{"providers", "default_provider", "wanted_provider", "notice"}`: `default_provider` is the one in use,
+`wanted_provider` is what `MODULE_FOUNDRY_PROVIDER` asks for (`null` when unset), and `notice` is one plain
+sentence to show when they differ (usually a missing API key, so every run is the recorded demo), else `null`.
 
 `GET /runs/{id}/problem-report` returns a Markdown file to send to someone who can help: the request, where the run stands and why
 (the recovery card), the last failing checks, the last 60 steps, uncommitted files, and the versions of the platform, Python and
 packages. API keys, tokens and passwords are removed and the home folder is shortened to `~`.
+
+## Guided setup
+
+`POST /runs` accepts `"setup": true` (only the JSON value `true`; a `change` run ignores it). The first chat message then starts
+the setup instead of the plan: one call on the strong model looks into the topic and proposes a brief. Without `setup`
+a run plans at once. While the brief waits for the user, the run is `awaiting_user` in stage `intake`.
+
+`GET /runs/{id}` returns the brief as `brief` (`null` without one); it is the source of truth for a form. While the next round is
+being written it is the last brief with what the user just sent.
+
+```json
+{"round": 2, "status": "proposed", "complete": false, "topic": "Principal component analysis",
+ "understanding": "two sentences: what the lesson is about and why it matters",
+ "features": [{"id": "F1", "title": "Scree plot", "why": "one line for someone who has never seen it", "level": "core", "selected": true}],
+ "questions": [{"id": "Q7", "group": "Learners", "question": "Who is it for?", "why": "decides how much theory the page carries",
+                "options": [{"value": "first_year", "label": "First-year students", "explain": "little linear algebra"}],
+                "recommended": ["first_year"], "multiple": false, "settles": ["Q1", "Q2"]}],
+ "answers": {"Q1": ["first_year"]}, "other": {"Q2": "one page of theory"}, "unsure": [],
+ "settled": [{"id": "Q1", "question": "…", "options": [], "values": ["first_year"], "own": "", "answer": "First-year students", "source": "user"}],
+ "changes": [{"text": "Added a noise slider", "why": "you said real data"}],
+ "assumptions": ["…"], "out_of_scope": ["…"]}
+```
+
+- `level` is `core`, `recommended` or `advanced`; advanced features start unselected unless the user asked for them. `status` is
+  `proposed` or `confirmed`. `complete` is true when no question is open.
+- `questions` are the open ones of this round. `settles` (optional) names earlier questions whose answers pull against each other;
+  the answer to this one goes before them.
+- `answers`, `other` and `unsure` are the user's choices so far, over all rounds. `settled` holds every decision with its readable
+  `answer` and `source`: `user`, `request` (the request says it; `said` quotes the words, which code has found there) or
+  `recommended` (left alone, or sent back exactly as recommended). A guess is never `user` or `request`; it is in `assumptions`.
+- `changes`: from round 2 on, what the agent changed and why, in plain words (may be empty).
+
+`POST /runs/{id}/brief` (202, the run with `brief`)
+`{"action", "features": {"F1": true}, "answers": {"Q1": ["first_year"]}, "other": {"Q2": "free text"}, "unsure": ["Q3"], "notes": "free text"}`
+
+- Everything but `action` is optional. `other` is the user's own answer; with option values in `answers` both count. A value in
+  `answers` that is no option is also taken as their own answer. A question in `unsure` ignores its answer. Ids of earlier rounds are
+  accepted, to change or reopen a decision. An unknown id, a wrong type or a run without an open brief is a 400 and changes nothing.
+- `confirm` settles the brief and starts planning; unanswered questions take the recommendation.
+- `refine` asks for the next round: questions the user is unsure about come back under the same id, explained with their topic;
+  choices that conflict become a question. The user's choices are carried by code, never by the model. After round 3 `refine` makes no
+  model call: it keeps the choices and notes and returns the brief to confirm.
+- `notes` is stored as a user message. A chat message while a brief is open is `refine` with that text as `notes`.
+
+A request of at most 40 words gets 6 to 10 questions, a longer one only what it leaves open; both get 6 to 12 features. A run on a
+project that already has a module gets a shorter setup about the addition (at most 5 questions, 2 to 6 features), knowing its files,
+tabs and earlier features.
+
+Events: `brief.started`, `brief.proposed` (the data is the brief itself), `brief.answered` (what the user sent, with `round`),
+`brief.confirmed` (`features`, `answers`, `unsure`, `other`, `notes` as submitted, and the settled `brief`), then `workflow.started` and
+the planning events. The setup call is an `agent.started` / `agent.completed` pair of the `researcher` with `step: "setup"`. A brief that
+does not validate is repaired and retried like a planning step (`artifact.rejected` with `name: "setup_brief"`, `workflow.retried` with
+`step: "setup"`); if it still fails, `brief.skipped` (`round`, `reason`) and a plain message follow, and the run plans the old way
+(first round) or gives the last brief back with the choices in it (`brief.proposed` again, later rounds). A restart loses nothing:
+an open brief stays open, and a round that was being written is given back.
+
+Planning starts from the confirmed brief: every planning agent receives it in compact form and may ask only about a real conflict in it.
+The `task_spec` then has `feature_criteria` (`[{"feature_id", "feature", "criterion_ids"}]`): code checks that every selected feature has a
+criterion and that no criterion stands alone for more than two, asks the Project Manager once, and writes the criterion itself for a
+feature still missing. `build.completed` carries `features` (`[{"id", "title", "status", "criterion_ids", "checked_by"}]`; `status` is
+`there`, `partly`, `not_working` or `not_checked`), read from the criteria, the test plan's cases and the QA results; the build summary
+lists them.
+
+What the model is told in a setup is one file, `config/agents/guided-setup.md`; the limits are constants in `brief.py`.
 
 ## Projects
 
@@ -60,8 +127,11 @@ many files whose names are relative paths (a browser folder pick, `SINDy/engine/
 hidden folders (`.git`), environments, caches, `logs/` and `__MACOSX` are skipped; at most 50 MB and
 3,000 files. The files are copied in: agents change the platform's copy, never the original.
 
+Folder and file names are plain ASCII (`Nhiệt động học` -> `Nhiet_dong_hoc/`; `module/` when no Latin letter is
+left), because Bokeh cannot serve an app under any other name; the project keeps its own name.
+
 `GET /projects/{id}/download` returns the module as `<Name>.zip` with one top folder `<Name>/`, without
-hidden folders or caches. When the module has no `command.txt`, one is added to the zip (nothing is
+hidden folders or caches. The download is offered under the project's own name (`filename*`). When the module has no `command.txt`, one is added to the zip (nothing is
 written into the module): `python3 flask_app.py` for modules whose page the platform wrote, two commands
 for a module with its own `flask_app.py`, `bokeh serve --show` for a Bokeh-only module.
 
@@ -84,12 +154,27 @@ its runs (`{"deleted": true, "runs_removed": n}`); it returns 400 while any of i
 `"first build"`). `GET /projects/{id}/diff?path=...` returns one file's unified diff against that baseline.
 Unknown projects return 404 `project_not_found`.
 
-Through the API only, `POST /projects` also accepts `module_path`, an absolute path to a developer's own
-folder outside the platform and its data root (new, or an existing module, opened in place);
+`POST /projects` also accepts `module_path`, an absolute path to a folder outside the platform and its data
+root (new, or an existing module, opened in place): the project is then *linked* to it (`external: true`).
 `POST /module-folder` `{"module_path"}` reports what that would do. For such a project `changes` and `diff`
-compare with the folder's last git commit instead (`repo`, `branch`), the platform never commits, a build
-approved while the folder has uncommitted work adds `module.uncommitted`, and deleting the project leaves
-the folder on disk.
+compare with the folder's last git commit instead (`repo`, `branch`, `conflicts`; hidden files such as
+`.gitignore` are listed, a rename is a deleted and an added file), a build approved while the folder has
+uncommitted work adds `module.uncommitted`, and deleting the project leaves the folder on disk. Runs never
+commit; see [Team work](#team-work) for what the developer can do with git.
+
+A linked folder is one people work in too, so the platform never replaces what someone else changed there:
+
+- A file that changes while the Builder writes (a `git pull`, an editor) is shown to it and asked for again
+  (`module.changed_during_run` with `step`, `files`, `asked_again`); when it keeps changing the step stops.
+- A rollback leaves files alone that someone changed after the platform wrote them (`module.restored` with
+  `skipped`, and a chat message). Continuing a kept attempt has the Builder make its change again on top of
+  files that changed since (`build.files_written` with `skipped`).
+- A plan made before the module changed: `GET /runs/{id}` (and the approve response) has
+  `stale: {"message", "files", "head_then", "head_now", "commits"}` or `null`; approving stays allowed and
+  records it as the event `plan.stale`. `module.version` (`head`) marks where planning began.
+- 409 `unresolved_conflicts` (files with an unfinished merge) and 409 `folder_missing` (the folder was moved)
+  refuse runs, chat, approval, retries, edits, download and preview. A missing folder is never made again;
+  `GET /projects/{id}` has `folder_missing`.
 
 ## Planning artifacts
 
@@ -98,6 +183,11 @@ sections with an outline, and per tab the controls, plots with axes, scale and s
 mode), Builder (`design_spec`: files, engine API, performance, criteria map), Tester (`test_plan`) and the
 Project Manager again (`project_plan`). Each is an `artifact.accepted` event; `GET /runs/{id}/artifacts`
 returns them by name.
+
+`test_plan.magnitudes` (optional) pins the size of what is plotted: one entry per plot of the `ui_spec` that is not an image,
+`{"plot", "case_id", "at", "expected", "tolerance"}` or `{"plot", "skip_reason"}`. When plots are missing the Tester is asked
+once (`magnitudes.asked` with `plots`); then the plan is accepted as it is. The plan and the build summary list each remaining plot
+as "magnitude not checked: X", the summary also those whose test did not pass. It never blocks a plan or a build.
 
 ## Approval, build and changes
 
@@ -113,34 +203,53 @@ platform added), `build.files_read` (the files the Builder chose to read in a la
 `build.checks` (`passed`, `command`, `output`, `round`), `build.completed`, `build.failed`,
 `revision.requested`, `revision.completed`, `revision.failed`, `build.retried`, `module.uncommitted`
 (the folder had uncommitted changes when the build was approved; a warning, never a block) and
-`module.restored` (`files` put back after a failed feature or change). `build.checks` runs the module's
+`module.restored` (`files` put back after a failed feature or change). A finished build or feature of a linked module writes a note for the team,
+`docs/history/<date>-<slug>.md` (goal, criteria, decisions, what was checked; by code, `history.written` with
+`path`); agents that plan a feature get the latest five, up to 5,000 characters. `build.checks` runs the module's
 unit tests with the module's interpreter, loads the entry file as a Bokeh app and renders every page of
-`flask_app.py` (`/` and each `/fragment/<name>`), so API misuse or a broken page fails the build.
+`flask_app.py` (`/` and each `/fragment/<name>`), so API misuse or a broken page fails the build. After a repair the tests that failed run first (`partial: true` when they still
+fail); the whole suite, the app and its pages run once they pass, and always before a build counts as passing.
 
 `POST /runs/{run_id}/retry` (no body, HTTP 202) runs a failed step again. When a planning step failed
 (a provider error, or an artifact rejected after its repair) it restarts at that step and keeps every
 artifact accepted before it (event `workflow.retried` with `step` and `agent_id`). When the build stopped
-while the Builder was writing (such as an output limit) it builds again from the approved plan (event
-`build.retried`). When a build, feature or change still failed its tests after the repair rounds, it continues from that attempt (event `build.continued` with `after`: the failure it continues from): a rolled-back attempt is put back from the run's records (`module.restored` carries `attempt`, the folder it was kept in, and `attempt_files`), the checks run, and two more repair rounds follow with the Builder's diagnosis and the note; on success the run ends as a normal build or `revision.completed`, on failure it is diagnosed and rolled back again. At most four continues per run. It returns 400 in any other state. Approve, retry and change requests also return 400 while another run of the same project writes the module, in this process or in another platform process on the same data (a `build.lock` in the project's records names the process and run; a lock left by a process that no longer runs is taken over). An optional body `{"note": "..."}` (at most 1,000 characters) is the developer's guidance: for a planning step it is recorded on `workflow.retried` and added to that agent's instructions for this retry only; for a continue it is recorded on `build.continued` and added to the repairs.
+while the Builder was writing (such as an output limit) it builds again from the approved plan, and a change
+request that stopped before anything was written is asked for again (event `build.retried`). A build, feature or change stopped by an exception or a spent budget *after* its files were written (while testing or repairing) continues from them (event `build.continued` with `after`: `agent.failed` or `run.interrupted`; these continues are not counted). When a build, feature or change still failed its tests after the repair rounds, it continues from that attempt (event `build.continued` with `after`: the failure it continues from): a rolled-back attempt is put back from the run's records (`module.restored` carries `attempt`, the folder it was kept in, and `attempt_files`), the checks run, and two more repair rounds follow with the Builder's diagnosis and the note; on success the run ends as a normal build or `revision.completed`, on failure it is diagnosed and rolled back again. At most four continues per run. It returns 400 in any other state. Approve, retry and change requests also return 400 while another run of the same project writes the module, in this process or in another platform process on the same data (a `build.lock` in the project's records names the server and run; a lock left by a server that no longer runs is taken over). An optional body `{"note": "..."}` (at most 1,000 characters) is the developer's guidance: for a planning step it is recorded on `workflow.retried` and added to that agent's instructions for this retry only; for a continue it is recorded on `build.continued` and added to the repairs.
 
-Agents recover on their own before a failure reaches the developer (`healing.py`). A planning step whose answer is still rejected after its repair, or whose call fails in a way a new try can get past (a busy or unreachable model service, an answer cut off at the output limit, a reply that is not JSON), runs once more in a fresh conversation told what went wrong (`workflow.retried` with `auto: true`, `error` and, unless the service was only busy, `note`). The Builder's file-set calls do the same (`agent.retried` with `auto: true`); a repair round whose answer never validates is skipped (`build.repair_skipped`) and the next round starts fresh. Tests still failing after the repair rounds are diagnosed and repaired again with the diagnosis, up to two times (`build.continued` with `auto: true` and `attempt`), and up to six while each round ends in a failure not seen before or a fresh diagnosis of the same failure names a cause the earlier ones did not (each diagnosis is told the earlier ones), unless the diagnosis puts the fault on the request; only then is the run reported as failed. While the checks run, an error a button handler catches and shows in a status text is printed with its traceback and given to the repairs (`check_hooks/`, never part of a module). A request sent the moment a run of the same project settles waits up to 3 seconds for that run to release the module instead of being refused. A build whose tests pass but whose QA report will not validate completes without it (`qa.skipped`). A busy service is waited for (8 s, then 30 s) before the retry. A spent budget, a missing API key and a refusal are never retried. Automatic continues do not count against the developer's two.
+Agents recover on their own before a failure reaches the developer (`healing.py`). A planning step whose answer is still rejected after its repair, or whose call fails in a way a new try can get past (a busy or unreachable model service, an answer cut off at the output limit, a reply that is not JSON), runs once more in a fresh conversation told what went wrong (`workflow.retried` with `auto: true`, `error` and, unless the service was only busy, `note`). The Builder's file-set calls do the same (`agent.retried` with `auto: true`); a repair round whose answer never validates is skipped (`build.repair_skipped`) and the next round starts fresh. Tests still failing after the repair rounds are diagnosed and repaired again with the diagnosis, up to two times (`build.continued` with `auto: true` and `attempt`), and up to six while each round ends in a failure not seen before or a fresh diagnosis of the same failure names a cause the earlier ones did not (each diagnosis is told the earlier ones), unless the diagnosis puts the fault on the request; only then is the run reported as failed. While the checks run, an error a button handler catches and shows in a status text is printed with its traceback and given to the repairs (`check_hooks/`, never part of a module). A request sent the moment a run of the same project settles waits up to 3 seconds for that run to release the module instead of being refused. A build whose tests pass completes even when its QA report cannot be had (it will not validate, the budget is spent, the key is missing, the call is refused): `qa.skipped` gives the `reason` and the build summary says so. A busy service is waited for (8 s, then 30 s) before the retry. A spent budget, a missing API key and a refusal are never retried. Automatic continues do not count against the developer's two.
 
 Before a failed attempt is given up, the Builder diagnoses it (event `build.diagnosed`: `label`, `available`, and when available `cause` in plain words, `at_fault` — `code`, `test`, `design` or `request` — `fix` and `files`). A diagnosis that fails is recorded with `available: false` and never stops the run.
 
-`GET /runs/{run_id}` also returns `can_retry` and `recovery`: for a run that stopped on a failure (`agent.failed`, `build.failed`, `revision.failed`) and has not recovered since, `{"kind", "title", "reason", "detail", "actions"}` in plain words (after failed tests also `diagnosis`, the last available `build.diagnosed` data or `null`; its cause is part of `reason` and its fix is the first action's hint), else `null`. `kind` is `budget`, `too_long`, `service`, `invalid_artifact`, `error`, `tests_fail`, `feature_rolled_back` or `change_undone`. Each action has `action` (`retry`, `change`, `new_run` or `wait`), `label`, `hint`, and optionally `prefill` (suggested text) and `note: true` (a retry that asks the developer for a note). Computed from events (`recovery.py`), no model tokens. A card never sends the developer back to start over: its first action is `retry` labelled "Keep going" (the agents pick up where they stopped), the second a hint for them; `new_run` appears only when the diagnosis puts the fault on the request or the plan. A failed planning step is retried twice on its own before any card, and self-fixing goes on for up to six rounds while it makes progress.
+`GET /runs/{run_id}` also returns `can_retry` and `recovery`: for a run that stopped on a failure (`agent.failed`, `build.failed`, `revision.failed`) and has not recovered since, `{"kind", "title", "reason", "detail", "actions"}` in plain words (after failed tests also `diagnosis`, the last available `build.diagnosed` data or `null`; its cause is part of `reason` and its fix is the first action's hint), else `null`. `kind` is `closed`, `budget`, `key` (the provider refused the API key: HTTP 401 or 403), `credit` (the key's account is out of credit or at its spending limit; neither this nor `key` is retried automatically, and the card has a `wait` action saying who can fix it before `retry`), `too_long`, `service`, `invalid_artifact`, `error`, `tests_fail`, `feature_rolled_back` or `change_undone`. Each action has `action` (`retry`, `change`, `new_run` or `wait`), `label`, `hint`, and optionally `prefill` (suggested text) and `note: true` (a retry that asks the developer for a note). A `budget` card offers "Keep going" once the budget has room again. Computed from events (`recovery.py`), no model tokens. A card never sends the developer back to start over: its first action is `retry` labelled "Keep going" (the agents pick up where they stopped), the second a hint for them; `new_run` appears only when the diagnosis puts the fault on the request or the plan. A failed planning step is retried twice on its own before any card, and self-fixing goes on for up to six rounds while it makes progress.
+
+An exception anywhere in a feature or a change puts the module back (`module.restored`) before the run is reported as
+failed; the attempt is kept and continues. A new module's files stay where they are.
+
+While a run is `active` its record names the platform server working on it (`process`: `{"pid", "server"}`, else `null`).
+Each server holds an operating-system lock on `<data>/servers/<server>.lock` while it runs. At startup, active runs whose
+server is gone become `failed` with the event `run.interrupted` (`agent_id`, `message` in plain words) and a `closed` recovery
+card; a half-finished feature or change is put back first. Runs of another live server on the same data are left alone.
+If the platform was closed (or the budget ran out) while an accepted threshold was being put into its test, the criterion
+question is asked again.
 
 A rejected artifact is kept in the run's records at
 `artifacts/rejected/<name>-<attempt>.json`; `artifact.rejected` gives that `path`.
 
 Names are compared loosely across artifacts (case, spacing and a trailing "(note)" do not matter), and
 the Researcher's hyperparameter names must be snake_case identifiers. A design rejection says exactly
-what to add (the control or the tab file) and lists what the design has now.
+what to add (the control or the tab file) and lists what the design has now. What code can settle is not sent back
+(`artifact.tidied` lists it): a design that only forgot files its tabs and sections need gets them added, a test case of layer
+`unit` becomes `engine`, and one of layer `manual` moves to `not_runnable`. A `manual` criterion named in `not_runnable` counts as covered.
 
 `PUT /runs/{run_id}/files/{path}` with `{"content": "...", "by": "name"}` saves a developer's edit to a
 module file. It applies the Builder's rules (relative path inside the module, an allowed suffix,
 at most 200,000 characters), takes the project's single-writer claim (400 while an agent is writing),
 keeps a copy of the file's previous content in the platform's records, runs the same checks as a build
-and returns `{"saved", "path", "edit", "checks"}`. A file whose checks fail is kept, with the failing
+and returns `{"saved", "path", "edit", "hash", "checks"}`. An optional `base_hash` is the hash of the file the editor
+opened, from the `X-File-Hash` header of the routes that return a file's text (`""`: the file is new); when the file
+is another one by now the save is refused with 409 `file_changed` and nothing is written. Without it a save works as
+before. `PUT /projects/{id}/files/{path}` and `POST /projects/{id}/revert-edit` do the same for a project without a
+run (no run event is recorded). A file whose checks fail is kept, with the failing
 output returned. Event: `file.edited` (`path`, `by`, `edit`, `checks_passed`).
 `POST /runs/{run_id}/revert-edit` with `{"edit": "<id>"}` undoes the latest manual edit, only while the
 file is still exactly as that edit left it (else 400); event `file.edit_reverted`. The console's Files tab is the
@@ -159,9 +268,70 @@ platform's records, never into the module folder.
   `stopped`, `failed` or `no_entry` (no script that calls `curdoc()`). `log` is the tail of the logs on failure.
 - `POST /projects/{id}/preview` starts, or restarts so changed code is loaded, and waits until the
   module answers. Starts of one project are serialized.
+- A running preview whose module moved to another commit with other files (a pull) is started again by the
+  next `GET`, and right away by the team routes; its `url` changes.
 - `DELETE /projects/{id}/preview` stops it. Deleting a project also stops its preview.
 
 At most three previews run at once; the oldest is stopped first, and all stop when the platform exits.
+
+## Team work
+
+A module that several people build lives in its own GitHub repository; each member has a clone in the modules folder
+(`MODULE_FOUNDRY_MODULES`, default `modules/` next to the platform) linked to a project. The loop is get latest,
+prompt, open a pull request, review, merge on GitHub, get latest. `team.py` runs git only for these calls, with the
+member's own git identity and sign-in; it never asks for a password or token, never force pushes, and never uses
+`reset --hard`, `clean` or `stash`. A refusal is 409 with a `message` that says what to do next; `error` may also have
+`files`, `checks` or `detail` (the end of git's own answer).
+
+- `GET /module-folders`: `{"root", "items": [{"path", "name", "entry", "repo", "remote_url", "linked_project_id"}]}`.
+- `POST /projects/clone` `{"url", "name"?}`: clones an `https://` or `git@` address into the modules folder and links
+  it; 201 with the project. An address with a name or token in it is refused.
+- `GET /projects/{id}/team?fetch=1`: the state below; `fetch=1` asks the remote first (`fetch_error` says why it could not).
+- `POST .../team/publish` `{"remote_url"}`: the first share of a module that lives in the platform. Copies it to the
+  modules folder, adds a starter `.gitignore`, commits, pushes to the empty repository, and links the project (its
+  earlier runs too) to that folder. When any part fails the project keeps working on the platform's copy, which is only read.
+- `POST .../team/pull`: get latest, only onto a folder without changes. Fast-forward on the default branch, or on a work
+  branch a teammate added to. When the work branch is merged (also squashed): back to the default branch, then fast-forward.
+- `POST .../team/combine`: merges the newest default branch into work that is not merged yet, only when that is clean,
+  then runs the module's checks. The merge stays when they fail (nothing is sent), so the Builder can fix it.
+- `POST .../team/share` `{"message", "paths", "mode"?, "title"?, "description"?}`: runs the module's checks (failing:
+  409 `checks_failed`, nothing shared), commits exactly these paths, pushes. `mode` `pull_request` (default) starts a
+  branch `<name>/<slug>` when the default branch, or a branch that is already merged, is checked out; otherwise it
+  updates the branch's pull request. `direct` pushes to the current branch. With `paths: []` it sends commits that
+  were not sent yet. 409 `teammate_first`: the commit is made but the push was not possible; combine, then share again.
+  The first commit of an empty repository always goes to its default branch.
+- `GET .../team/share-draft`: `{"message", "title", "description", "paths"}`, by code from the finished runs that wrote
+  the changed files.
+- `GET .../team/branches?fetch=1`: an array of teammates' branches that are not merged:
+  `{"branch", "author", "subject", "when", "ahead", "files": [path], "mergeable"}`.
+- `POST .../team/review` `{"branch"}`: checks the branch out as a git worktree under the data root, runs its checks,
+  starts its preview: `{"branch", "folder", "path", "commit", "files", "commits", "checks", "preview", "fetch_error"}`. The
+  member's folder is not touched. One review per project; `DELETE` ends it (`{"ended"}`) and removes only that worktree.
+
+`pull`, `combine`, `share` and `publish` return the new state plus `done`: `{"action", "message", "files", "checks"}`
+(`share` also `commit` and `branch`).
+
+```json
+{"linked": true, "path": "/work/modules/Gas_Laws", "git_installed": true, "repo": true, "branch": "bob/noise-slider",
+ "remote_url": "https://github.com/team/gas-laws", "fetched_at": "…", "fetch_error": null,
+ "ahead": 1, "behind": 2, "unpushed": 0, "diverged": true, "mergeable": true,
+ "incoming": [{"author": "Ann", "subject": "Add a residual plot", "when": "…"}],
+ "changes": [{"path": "tabs/a.py", "status": "modified", "blocked": null}, {"path": ".env", "status": "added", "blocked": "looks like a secret"}],
+ "conflicts": [], "in_progress": null, "default_branch": "main", "work_branch": "bob/noise-slider",
+ "pull_request": {"branch": "bob/noise-slider", "url": "https://github.com/team/gas-laws/compare/main...bob/noise-slider?expand=1&title=…",
+                  "created": false, "merged": false, "pushed": true, "message": null},
+ "review": null,
+ "actions": {"pull": {"ok": false, "why": "…"}, "combine": {"ok": true, "why": null}, "share": {"ok": true, "why": null}, "publish": {"ok": false, "why": "…"}}}
+```
+
+`ahead` and `behind` count against the default branch as last fetched (`behind` also what a teammate pushed to the same
+work branch); `unpushed` are commits only this computer has. `conflicts` are files with an unfinished merge, or, when
+`mergeable` is false, the files both sides changed on the same lines. `mergeable` is `null` when there is nothing to
+merge or git is older than 2.38. `pull_request.url` is GitHub's page with title and text filled in, or the pull request
+itself (`created: true`) when the GitHub command line tool is installed and signed in; `null` with a `message` for
+another host. Files that look like keys, hold conflict markers or are over 100 MB are `blocked` and never shared. The
+project's write lock is held while git changes the folder; the calls are refused while agents work, a build waits for an
+answer, a merge or rebase is unfinished, or no branch is checked out.
 
 ## Usage reports
 
@@ -188,11 +358,27 @@ event `criterion.answered`). `accept` lets the Builder change only that assertio
 listed in the final summary and given to the Tester), `keep` gives the Builder further repair rounds
 (`criterion.kept`), `stop` ends the build like a failed build. Chat returns 400 while a question waits.
 
+## Changes to failing tests
+
+A repair that changes what a failing test checks (its body, decorators, or the helpers, constants and fixtures it uses in
+its file; its deletion; a support file under `tests/` it imports) goes to the Tester on the strong model before it is
+applied, one call per repair. Comments, messages, formatting, added assertions and another way to find a widget are not
+sent. A suite that ran out of time counts the test it was in as failing. Event `tests.judged`: `tests`, `unfair`, `fair`
+(test -> reason), `paths`, `reason`, `advice`. Unfair edits, and every deletion in the same repair, are dropped
+(`build.repair_refused`) and the rest is kept. The checks also fail when a planned test was skipped, or when a test that failed
+before is skipped or gone without a ruling (`build.checks` lists them in `must_run`).
+
+Every repair that writes or deletes a file under `tests/` keeps a diff in the run's records (`artifacts/test-changes/<build or
+revision-N>/NN-<label>.diff`; event `tests.changed`: `label`, `files`, `tests` that now check something else, `path`). The build
+summary, and the message of a finished change, list every test that ends up expecting something else than before the repairs, with
+the line that changed and whether the Tester approved it.
+
 ## Spend
 
 `GET /spend` returns `{"spend": {"total_usd", "budget_usd", "calls", "by_model", "by_project",
 "module_budget_usd"}}`, or `{"spend": null}` when the Claude provider is not configured. Calls are
-priced from real token usage and persisted in `var/spend.json`. A call is refused with a
+priced from real token usage and persisted in `var/spend.json`, which is read again and changed under a file lock
+(`spend.json.lock`), so two copies of the platform on the same data keep one total and share one budget. A call is refused with a
 `ProviderError` once the total reaches `CLAUDE_BUDGET_USD` (default 90) or one project reaches
 `CLAUDE_MODULE_BUDGET_USD` (default 1.00).
 
@@ -203,7 +389,7 @@ priced from real token usage and persisted in `var/spend.json`. A call is refuse
 `event: end` and closes when the run is no longer `active` (paused, finished or
 failed); reopen it from the last sequence after the next user message.
 
-Workflow event types: `workflow.started`, `handoff.requested`, `agent.started`
+Workflow event types: `brief.*` (see Guided setup), `workflow.started`, `handoff.requested`, `agent.started`
 (lists the skills loaded and the estimated prompt size), `agent.completed`,
 `artifact.rejected`, `artifact.accepted`, `plan.ready`, `question.asked`,
 `workflow.paused`, `question.answered`, `handoff.returned`, `workflow.completed`,
