@@ -211,6 +211,11 @@ sent. A suite that ran out of time counts the test it was in as failing. Event `
 (`build.repair_refused`) and the rest is kept. The checks also fail when a planned test was skipped, or when a test that failed
 before is skipped or gone without a ruling (`build.checks` lists them in `must_run`).
 
+Every repair that writes or deletes a file under `tests/` keeps a diff in the run's records (`artifacts/test-changes/<build or
+revision-N>/NN-<label>.diff`; event `tests.changed`: `label`, `files`, `tests` that now check something else, `path`). The build
+summary, and the message of a finished change, list every test that ends up expecting something else than before the repairs, with
+the line that changed and whether the Tester approved it.
+
 ## Spend
 
 `GET /spend` returns `{"spend": {"total_usd", "budget_usd", "calls", "by_model", "by_project",

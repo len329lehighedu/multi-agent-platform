@@ -731,9 +731,7 @@ class ModuleBuilder:
         amended = self._amendments(run)
         if amended:
             text += "\n\nCriteria you changed during this build:\n" + "\n".join(f"- {a['criterion_id']}: {a['current']} -> {a['proposed']} (measured {a['measured']})" for a in amended)
-        fair = {name: why for e in run.events if e.type == "tests.judged" for name, why in (e.data.get("fair") or {}).items()}
-        if fair:  # the developer sees every expectation a repair changed (a live build widened one and said so only in a note)
-            text += "\n\nTests whose expected value a repair corrected (approved by the Tester):\n" + "\n".join(f"- {name}: {why}" for name, why in fair.items())
+        text += self._changed_expectations(run, module)
         run.append_message(Message.create("agent", text, agent_id=MANAGER))
         if run.stage != RunStage.REVIEW:
             run.transition(RunStage.REVIEW, "build verified")
@@ -893,7 +891,8 @@ class ModuleBuilder:
             run.append_event("revision.failed", {"number": number, "rolled_back": True})
         else:
             files = [f["path"] for f in file_set["files"]]
-            run.append_message(Message.create("agent", f"Revision {number} applied to {len(files)} file(s): {', '.join(files)}. Automated checks: PASSED. Anything else to change?", agent_id=MANAGER))
+            run.append_message(Message.create("agent", f"Revision {number} applied to {len(files)} file(s): {', '.join(files)}. Automated checks: PASSED. Anything else to change?"
+                                              + self._changed_expectations(run, module), agent_id=MANAGER))
             run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": True})
             self._change_snapshot(run).clear()
         if run.stage == RunStage.REPAIR:
@@ -1261,11 +1260,67 @@ class ModuleBuilder:
                     continue
                 fix = {**fix, "files": kept}
             excused |= set(ruling["fair"]) if ruling else set()
+            self._record_test_changes(run_id, module, fix, f"{label} repair {round_number + 1}")
             self._apply(run_id, module, fix, f"{label} repair {round_number + 1}")
             self._stage(run_id, RunStage.QA, f"{label}: re-running tests")
             result = self._checked(module, known, result, excused)
             file_set = {"files": file_set["files"] + fix["files"], "notes": fix["notes"]}
         return result, file_set
+
+    # -- what repairs did to the tests ---------------------------------------
+
+    def _test_records(self, run: RunRecord) -> Path:
+        """Where the repairs of this build, or of this change, keep their test diffs and the tests as they were before them."""
+        start = self._work_start(run)
+        name = f"revision-{start.data.get('number')}" if start and start.type == "revision.requested" else "build"
+        return Path(run.workspace_path) / "artifacts" / "test-changes" / name
+
+    def _record_test_changes(self, run_id: str, module: Path, fix: dict, label: str) -> None:
+        """Keep a diff of every test file a repair writes or deletes, whoever ruled on it or not (a live build widened a
+        tolerance and said so only in a note, 2026-12-16; later no one could see what had changed)."""
+        run = self.store.get(run_id)
+        touched = {f["path"]: f["content"] for f in fix.get("files", []) if f["path"].startswith("tests/")}
+        touched |= {p: None for p in fix.get("delete") or [] if p.startswith("tests/")}
+        folder, diffs, names = self._test_records(run), [], []
+        for path, after in sorted(touched.items()):
+            file = module / path
+            before = file.read_text(encoding="utf-8", errors="replace") if file.is_file() else None
+            if before == after:
+                continue
+            diffs.append("\n".join(difflib.unified_diff((before or "").splitlines(), (after or "").splitlines(), f"a/{path}", f"b/{path}", lineterm="")))
+            if before is None or not path.endswith(".py"):
+                continue
+            original = folder / "original" / path
+            if not original.exists():
+                original.parent.mkdir(parents=True, exist_ok=True)
+                original.write_text(before, encoding="utf-8")
+            others = tuple(text for p, text in touched.items() if text is not None and p != path)
+            names += [change["test"] for change in test_edits.changed_tests(before, after, None, others)]
+        if not diffs:
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+        target = folder / f"{len(list(folder.glob('*.diff'))) + 1:02d}-{slug}.diff"
+        target.write_text("\n".join(diffs) + "\n", encoding="utf-8")
+        self._emit(run_id, "tests.changed", {"label": label, "files": [p for p in sorted(touched)], "tests": names,
+                                             "path": target.relative_to(run.workspace_path).as_posix()})
+
+    def _changed_expectations(self, run: RunRecord, module: Path) -> str:
+        """For the summary: every test that ends up checking something else than before the repairs, with the line that
+        changed and who agreed. Compared with the first version, so a repair that was undone is not listed."""
+        start, folder = self._work_start(run), self._test_records(run)
+        since = start.sequence if start else 0
+        fair = {name: why for e in run.events if e.type == "tests.judged" and e.sequence > since for name, why in (e.data.get("fair") or {}).items()}
+        named = {name for e in run.events if e.type == "tests.changed" and e.sequence > since for name in e.data.get("tests") or []}
+        now = {p.relative_to(module).as_posix(): p.read_text(encoding="utf-8", errors="replace") for p in (module / "tests").rglob("*.py")} if named else {}
+        lines = []
+        for original in sorted((folder / "original").rglob("*.py")) if named else []:
+            path = original.relative_to(folder / "original").as_posix()
+            others = tuple(text for p, text in now.items() if p != path)
+            for change in test_edits.changed_tests(original.read_text(encoding="utf-8"), now.get(path), named, others):
+                who = f"approved by the Tester: {fair[change['test']]}" if change["test"] in fair else "not reviewed: it was not failing when a repair changed it"
+                lines.append(f"- {change['test']}: {_first_difference(change)} ({who})")
+        return "\n\nTests a repair changed in what they expect:\n" + "\n".join(lines) if lines else ""
 
     def _checked(self, module: Path, known: dict, before: dict | None = None, excused: set[str] = frozenset()) -> dict:
         """`_run_checks`, and what its exit code hides: a planned test that was skipped, and a test that failed `before`
@@ -1911,6 +1966,15 @@ def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:
     return ("test_plan cases (write a test for each runnable one):\n" + "\n".join(lines)
             + ("\nSizes these cases must pin, computed by the code that fills the plot:\n" + "\n".join(sizes) if sizes else "")
             + (f"\nNot runnable here (no test needed): {'; '.join(map(str, skip))[:600]}" if skip else ""))
+
+
+def _first_difference(change: dict) -> str:
+    """The first line that changed, before and after."""
+    rows = [row for row in difflib.ndiff(change["before"].splitlines(), change["after"].splitlines()) if row[2:].strip()]
+    old, new = (next((row[2:].strip()[:140] for row in rows if row.startswith(sign)), "") for sign in ("- ", "+ "))
+    if change["after"].startswith("("):
+        return change["after"].strip("()")
+    return f"`{old}` -> `{new}`" if old and new else f"added `{new}`" if new else f"removed `{old}`"
 
 
 def planned_tests(known: dict) -> list[str]:

@@ -8,11 +8,13 @@ from pathlib import Path
 from unittest import mock
 
 from module_platform import build, test_edits
+from module_platform.domain import RunRecord
 from module_platform.providers.base import ModelResponse
 from test_build import ENGINE, reply
 from test_criterion import CRITERION_TEST, CriterionScripted, build_with_strict_test, criterion_test, proposal
 from test_self_healing import ORIGINAL, broken_build
 from test_stopped_runs import StoppedHelpers
+from test_workflow import FIXTURE
 
 FILE = '''import unittest
 from bokeh.models import Div
@@ -72,6 +74,9 @@ class ChangedTests(unittest.TestCase):
         for way, after in ways.items():
             self.assertNotEqual(after, FILE, way)
             self.assertEqual(changed(after), ["test_a"], way)
+        change = test_edits.changed_tests(FILE, ways["a wider tolerance"], {"test_a"})[0]  # the test itself reads the same
+        self.assertIn("TOL = 0.15", change["before"])
+        self.assertIn("TOL = 0.45", change["after"])
         self.assertEqual(changed(FILE.replace("value < limit", "value < 9 * limit"), "test_helper"), ["test_helper"])
         self.assertEqual(changed(FILE.replace("limit=TOL", "limit=0.9"), "test_helper"), ["test_helper"])
 
@@ -203,6 +208,40 @@ class RefereeTests(StoppedHelpers):
             fourth = builder._checked(Path("."), {}, third)
         self.assertEqual((third["passed"], third["must_run"]), (False, ["test_a"]))
         self.assertTrue(fourth["passed"])
+
+    def test_the_summary_lists_every_test_a_repair_changed_ruled_on_or_not(self):
+        passing = "tests/test_app_smoke.py"
+        files = {f["path"]: f["content"] for f in json.loads(FIXTURE.read_text())["builder"][1]["artifact"]["files"]}
+        looser = files[passing].replace('["predict", "test", "train"]', '["predict", "test", "train"][:3]')
+        self.assertNotEqual(looser, files[passing])
+        run, asked, types = self.attempt(lambda _t: reply({CRITERION_TEST: criterion_test(9), passing: looser}), fair=True)
+        self.assertIn("build.completed", types)
+        self.assertEqual(len(asked), 1)
+        text = run["messages"][-1]["content"].split("Tests a repair changed in what they expect:", 1)[1]
+        self.assertIn("test_ac1_best_degree_in_range: `self.assertTrue(3 <= measured <= 6", text)
+        self.assertIn("(approved by the Tester: because)", text)
+        self.assertIn("test_app_builds_three_tabs", text)
+        self.assertIn("(not reviewed: it was not failing", text)
+        event = next(e["data"] for e in run["events"] if e["type"] == "tests.changed")
+        diff = (Path(run["workspace_path"]) / event["path"]).read_text()
+        self.assertIn("-        self.assertTrue(3 <= measured <= 6", diff)
+        self.assertIn(f"+++ b/{passing}", diff)
+
+    def test_an_undone_change_and_an_untouched_meaning_are_not_listed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            module, records = Path(folder) / "m", Path(folder) / "run"
+            (module / "tests").mkdir(parents=True)
+            (module / "tests" / "test_a.py").write_text(FILE)
+            run = RunRecord.create("x")
+            run.workspace_path = str(records)
+            builder = build.ModuleBuilder(mock.Mock())
+            builder.store = mock.Mock(get=lambda _id: run)
+            builder.w._emit = lambda _id, kind, data: run.append_event(kind, data)
+            builder._record_test_changes(run.id, module, {"files": [{"path": "tests/test_a.py", "content": FILE.replace("0.15", "0.5")}]}, "build repair 1")
+            self.assertEqual(run.events[-1].data["tests"], ["test_a", "test_helper"])
+            self.assertEqual(builder._changed_expectations(run, module), "")  # the file is as it was: the repair was undone
+            (module / "tests" / "test_a.py").write_text(FILE.replace("0.15", "0.5"))
+            self.assertIn("- test_a: `TOL = 0.15` -> `TOL = 0.5`", builder._changed_expectations(run, module))
 
     def test_an_honest_repair_costs_no_ruling(self):
         run, asked, types = self.attempt(lambda _t: reply({ENGINE: ORIGINAL}), on_build=broken_build)

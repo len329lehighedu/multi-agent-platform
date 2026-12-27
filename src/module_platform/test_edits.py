@@ -197,8 +197,8 @@ class _File:
         return "\n".join(self.source.splitlines()[first - 1:max(last, first)])
 
     def facts(self, cls: str | None, test) -> dict:
-        """{"body": statements, "skips", "fixed": what always applies, "uses": what the test reaches in this file},
-        each plain, with the source of the parts in "shown"."""
+        """{"body": statements, "skips", "fixed": what always applies, "uses": what the test reaches in this file}, each
+        plain; "shown": the source of those parts, and "values": the constants, for the reader of a change."""
         family = self.family(cls)
         methods, attributes = {}, {}
         for owner in reversed(family):
@@ -206,7 +206,7 @@ class _File:
             attributes.update({t.id: n.value for n in owner.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)})
         constants = {**self.constants, **{f"self.{k}": v for k, n in attributes.items() if (v := _value(n, self.constants)) is not None}}
         finders = self.finders | {name for name, node in methods.items() if _is_finder(node)}
-        fixed, uses, shown, reached, todo = {}, {}, {}, set(), []
+        fixed, uses, shown, values, reached, todo = {}, {}, {}, {}, set(), []
 
         def plain(node):
             local = Counter(n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
@@ -216,6 +216,11 @@ class _File:
                 found |= {n.targets[0].id for n in ast.walk(node) if isinstance(n, ast.Assign) and len(n.targets) == 1
                           and isinstance(n.targets[0], ast.Name) and local[n.targets[0].id] == 1 and _is_lookup(n.value, finders, found)}
             own = {k: v for k, v in constants.items() if k not in local and k not in arguments}
+            for inner in ast.walk(node):  # written into the dump as numbers; the reader still needs to see `TOL = 0.45`
+                name = f"self.{inner.attr}" if isinstance(inner, ast.Attribute) and _name(inner.value) in ("self", "cls") else getattr(inner, "id", "")
+                if name in own:
+                    source = attributes.get(name[5:]) if name.startswith("self.") else self.assigned.get(name)
+                    values[name] = shown[name] = f"{name} = {ast.unparse(source)}"
             return _Plain(own, finders, found).visit(copy.deepcopy(node))
 
         def follow(node):
@@ -269,7 +274,7 @@ class _File:
                 uses[name] = dump(node)
                 shown[name] = self.segment(node) if isinstance(node, Functions) else ast.unparse(node) if isinstance(node, ast.ClassDef) \
                     else f"{name} = {ast.unparse(node)}"
-        return {"body": body.body, "skips": skips, "fixed": fixed, "uses": uses, "shown": shown}
+        return {"body": body.body, "skips": skips, "fixed": fixed, "uses": uses, "shown": shown, "values": values}
 
 
 def _same(old: dict, new: dict, loaded: bool) -> bool:
@@ -331,7 +336,7 @@ def changed_tests(before: str, after: str | None, names: set[str] | None, elsewh
         if _same(facts, now, loaded):
             continue
         differ = [k for k in dict.fromkeys((*facts["shown"], *now["shown"]))
-                  if (facts["uses"].get(k), facts["fixed"].get(k)) != (now["uses"].get(k), now["fixed"].get(k))]
+                  if any(facts[part].get(k) != now[part].get(k) for part in ("uses", "fixed", "values"))]
         if facts["skips"] != now["skips"] and "class" not in differ:
             differ.append("class")
         text = lambda source, node, shown: "\n\n".join([source.segment(node), *(shown[k] for k in differ if shown.get(k))])
