@@ -1074,6 +1074,11 @@ class ModuleBuilder:
                     elif pending is not None:
                         result = {**result, "diagnosed": True}
             seen.add(after)
+        if not result.get("passed") and not result.get("question") and result.get("partial"):
+            # Before the run is reported as failed: a test can fail alone and pass among the others.
+            result = {**self._checked(module, known), **({"diagnosed": True} if result.get("diagnosed") else {})}
+            self._emit(run_id, "build.checks", {"label": label, "round": MAX_REPAIRS, **{k: v for k, v in result.items() if k not in ("tests", "question")},
+                                                "counts": _counts(result.get("tests", []))})
         return result, file_set
 
     def _call_builder(self, run_id: str, label: str, context: str, known: dict, initial: bool, existing: set[str] | None = None,
@@ -1324,8 +1329,19 @@ class ModuleBuilder:
 
     def _checked(self, module: Path, known: dict, before: dict | None = None, excused: set[str] = frozenset()) -> dict:
         """`_run_checks`, and what its exit code hides: a planned test that was skipped, and a test that failed `before`
-        and is now skipped or gone without the Tester's word (`excused`). unittest calls both a pass."""
-        result = self._run_checks(module)
+        and is now skipped or gone without the Tester's word (`excused`). unittest calls both a pass.
+
+        The tests that failed `before` run first, and the whole suite only once they pass: in the recorded builds 54 % of
+        the repair time went into running everything again to see the same test fail (audit, 2026-12-27). A result with
+        `partial` says nothing about the other tests, and only a failing one is ever partial."""
+        again = [f"{t['where']}.{t['name']}" for t in (before or {}).get("tests") or []
+                 if t.get("status") in ("FAIL", "ERROR", "timeout") and t.get("where") and not t["where"].startswith("unittest.")]
+        everything = not (before or {}).get("partial") and len(again) == len((before or {}).get("tests") or [])
+        result = self._run_checks(module, again) if again and not everything else {"passed": True}
+        if result["passed"] or not result.get("tests") or any(str(t.get("where", "")).startswith("unittest.") for t in result["tests"]):
+            result = self._run_checks(module)  # they pass now, or were renamed: every test, the app and its pages
+        else:
+            result["partial"] = True
         tests = result.get("tests") or []
         if not tests:
             return result
@@ -1578,7 +1594,11 @@ class ModuleBuilder:
         A fast model gives up on a threshold too soon (live A/B, 2026-12-22: it called one unreachable in half its runs; a
         better estimator met it). So before the developer is interrupted the strong model reads the same evidence
         (`first`: the fast model's proposal); when it disagrees, its reason goes to the next repair instead."""
-        ids = self.criterion_failures(result["output"], known["task_spec"], known.get("test_plan"), result.get("tests"))
+        find = lambda: self.criterion_failures(result["output"], known["task_spec"], known.get("test_plan"), result.get("tests"))
+        ids = find()
+        if ids and result.get("partial"):  # another test may crash since: the developer is asked about a threshold only when it is all that is left
+            result = self._checked(module, known)
+            ids = find() if not result["passed"] else []
         if not ids:
             return None
         run = self.store.get(run_id)
@@ -1915,11 +1935,15 @@ class ModuleBuilder:
         return "\n".join(blocks)
 
     @staticmethod
-    def _run_checks(module: Path) -> dict:
+    def _run_checks(module: Path, only: list[str] | None = None) -> dict:
+        """The module's tests, then its app and pages. `only`: just these tests ("test_file.Class.test"), nothing after them."""
         python = layout.python_for(module)
         # -v names every test with its result, so the Tester can cite evidence per case (dots alone left every QA "blocked").
         command = [python, "-m", "unittest", "discover", "-s", "tests", "-t", "tests", "-v"]
         shown = "python -m unittest discover -s tests" + ("" if python == sys.executable else f" (with {python})")
+        if only:
+            command = [python, "-c", ONLY_THESE, *only]
+            shown = f"python -m unittest, first the {len(only)} test(s) that failed"
         started = time.monotonic()
         if not (module / "tests").is_dir():
             return {"passed": False, "command": shown, "output": "tests/ directory is missing", "duration_ms": 0}
@@ -1936,7 +1960,7 @@ class ModuleBuilder:
                 output, passed = output + (f"\n\nFAILED: a ColumnDataSource got columns of different lengths ({where.group(0) if where else 'see the warning above'}). "
                                            "The plot that uses it will not draw correctly in the browser. Assign the whole `source.data = dict(...)` at once "
                                            "with columns of equal length, never one column at a time."), False
-            entry = layout.find_entry(module)
+            entry = layout.find_entry(module) if not only else None
             if passed and entry:
                 # Unit tests cannot see Bokeh's own checks (callback signatures, bad properties) or a broken page:
                 # load the app the way `bokeh serve` does, then render every page of the Flask app.
@@ -2015,6 +2039,8 @@ def test_results(output: str) -> list[dict]:
 
 
 TESTS_READ = 400  # test results kept of one run
+# The same names and import path as `unittest discover -s tests -t tests -v`, for a few tests by name.
+ONLY_THESE = "import os, sys, unittest; sys.path.insert(0, os.path.abspath('tests')); unittest.main(module=None, argv=['unittest', '-v', *sys.argv[1:]])"
 UNEVEN_SOURCE = "ColumnDataSource's columns must be of the same length"
 RELEASE_WAIT = 3.0  # seconds a request waits for a run of the same project that is finishing
 CHECK_HOOKS = Path(__file__).parent / "check_hooks"  # sitecustomize: errors a handler shows in a status Div reach the test output

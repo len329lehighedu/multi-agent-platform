@@ -198,7 +198,7 @@ class RefereeTests(StoppedHelpers):
 
     def test_a_failing_test_that_is_gone_is_remembered_until_it_is_back(self):
         builder = build.ModuleBuilder(mock.Mock())
-        rows = lambda **status: [{"name": n, "where": "t.T", "status": s} for n, s in status.items()]
+        rows = lambda **status: [{"name": n, "status": s} for n, s in status.items()]
         before = {"passed": False, "output": "", "tests": rows(test_a="FAIL", test_b="ok")}
         runs = iter([{"passed": False, "output": "", "tests": rows(test_b="FAIL")}, {"passed": True, "output": "", "tests": rows(test_b="ok")},
                      {"passed": True, "output": "", "tests": rows(test_a="ok", test_b="ok")}])

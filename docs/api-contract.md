@@ -116,7 +116,8 @@ platform added), `build.files_read` (the files the Builder chose to read in a la
 (the folder had uncommitted changes when the build was approved; a warning, never a block) and
 `module.restored` (`files` put back after a failed feature or change). `build.checks` runs the module's
 unit tests with the module's interpreter, loads the entry file as a Bokeh app and renders every page of
-`flask_app.py` (`/` and each `/fragment/<name>`), so API misuse or a broken page fails the build.
+`flask_app.py` (`/` and each `/fragment/<name>`), so API misuse or a broken page fails the build. After a repair the tests that failed run first (`partial: true` when they still
+fail); the whole suite, the app and its pages run once they pass, and always before a build counts as passing.
 
 `POST /runs/{run_id}/retry` (no body, HTTP 202) runs a failed step again. When a planning step failed
 (a provider error, or an artifact rejected after its repair) it restarts at that step and keeps every
