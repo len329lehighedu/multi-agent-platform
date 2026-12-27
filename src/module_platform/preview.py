@@ -23,6 +23,7 @@ import urllib.request
 from pathlib import Path
 from threading import Lock, current_thread, main_thread
 
+from .environment import UTF8_ENV
 from .layout import LEGACY_ENTRY, entry_stem, find_entry, python_for, servable
 
 LOG_TAIL = 3000
@@ -38,7 +39,7 @@ class PreviewManager:
         self._starting: dict[str, Lock] = {}
         atexit.register(self.stop_all)
         if current_thread() is main_thread():
-            for name in ("SIGTERM", "SIGHUP"):  # SIGHUP: the terminal window the platform runs in was closed
+            for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):  # SIGHUP, and SIGBREAK on Windows: the terminal window was closed
                 if hasattr(signal, name):
                     self._chain(getattr(signal, name))
 
@@ -99,7 +100,7 @@ class PreviewManager:
         log_dir.mkdir(parents=True, exist_ok=True)
         page = entry != LEGACY_ENTRY and (module_dir / "flask_app.py").is_file()
         python = self.python if self.python != sys.executable else python_for(module_dir)
-        env = {**{k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}, "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
+        env = {**{k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}, **UTF8_ENV, "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
         with self._lock:
             while len(self._items) >= self.max_running:
                 oldest = min(self._items, key=lambda key: self._items[key]["started"])

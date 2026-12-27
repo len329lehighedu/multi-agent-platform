@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT
+
 TIMEOUT = 420
 MAX_TABS = 6
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -149,7 +151,7 @@ def server_errors(log_text: str, limit: int = 4) -> list[str]:
         for follow in lines[index + 1:]:
             if follow.startswith((" ", "\t")):
                 text = follow.strip()
-                if text.startswith("File ") and "site-packages" not in text and "/lib/python" not in text:
+                if text.startswith("File ") and not LIBRARY_PATH.search(text):
                     frames.append(text)
                 continue
             exception = follow.strip()
@@ -172,7 +174,7 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
     titles = list(tab_titles[:MAX_TABS]) or [""]
     try:
         done = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles)],
-                              capture_output=True, text=True, timeout=TIMEOUT)
+                              capture_output=True, timeout=TIMEOUT, env={**os.environ, **UTF8_ENV}, **UTF8_TEXT)
     except subprocess.TimeoutExpired:
         return {"error": f"the screenshots took longer than {TIMEOUT}s"}
     if done.returncode != 0:

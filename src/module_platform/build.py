@@ -30,7 +30,7 @@ from . import layout
 from . import reports
 from . import visual
 from .domain import Message, RunRecord, RunStage, RunStatus
-from .environment import module_environment_note
+from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_environment_note
 from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
 from .workspaces import (Baseline, Snapshot, file_index, importers, module_files, provided_files, provided_files_note,
                          related_files)
@@ -1660,9 +1660,9 @@ class ModuleBuilder:
             return {"passed": False, "command": shown, "output": "tests/ directory is missing", "duration_ms": 0}
         # Plain output: colour codes (FORCE_COLOR in the server's environment) hide the FAIL lines the platform parses.
         env = {**{k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "CLICOLOR_FORCE")},
-               "PYTHONPATH": os.pathsep.join([str(CHECK_HOOKS), str(module)]), "FOUNDRY_STACK_AFTER": str(CHECK_TIMEOUT - 15), "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
+               **UTF8_ENV, "PYTHONPATH": os.pathsep.join([str(CHECK_HOOKS), str(module)]), "FOUNDRY_STACK_AFTER": str(CHECK_TIMEOUT - 15), "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
         try:
-            done = subprocess.run(command, cwd=module, env=env, capture_output=True, text=True, timeout=CHECK_TIMEOUT)
+            done = subprocess.run(command, cwd=module, env=env, capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
             output, passed = (done.stdout + done.stderr), done.returncode == 0
             tests = test_results(output)
             if passed and UNEVEN_SOURCE in output:
@@ -1676,7 +1676,7 @@ class ModuleBuilder:
                 # Unit tests cannot see Bokeh's own checks (callback signatures, bad properties) or a broken page:
                 # load the app the way `bokeh serve` does, then render every page of the Flask app.
                 loaded = subprocess.run([python, "-c", layout.APP_LOAD_CHECK, str(module), entry], cwd=module, env=env,
-                                        capture_output=True, text=True, timeout=CHECK_TIMEOUT)
+                                        capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
                 shown += f" + load {entry} as a Bokeh app" + (" + render the Flask pages" if (module / "flask_app.py").is_file() else "")
                 if loaded.returncode != 0:
                     output, passed = (output + "\n" + loaded.stdout + loaded.stderr), False
@@ -1744,7 +1744,7 @@ def slow_stack(output: str, limit: int = 10) -> str:
         return ""
     thread = re.split(r"\n\s*\n|\nThread 0x", dump[1].split("most recent call first):", 1)[-1])[0]
     frames = re.findall(r'File "([^"]+)", line (\d+) in (\w+)', thread)
-    kept = [f for index, f in enumerate(frames) if index == 0 or ("site-packages" not in f[0] and "/lib/python" not in f[0])]
+    kept = [f for index, f in enumerate(frames) if index == 0 or not LIBRARY_PATH.search(f[0])]
     return "\n".join(f"  {path.rsplit('/', 2)[-2] + '/' + path.rsplit('/', 1)[-1] if '/' in path else path}:{line} in {name}"
                      for path, line, name in kept[:limit])
 
@@ -1784,7 +1784,7 @@ def failure_digest(output: str) -> str:
             continue
         body = block.split("\n" + "-" * 70, 1)[-1]
         frames = [f for f in re.findall(r'File "([^"]+)", line (\d+), in (\w+)(?:\n    (?!File ")\s*(\S[^\n]*))?', body)
-                  if "site-packages" not in f[0] and "/lib/python" not in f[0]]
+                  if not LIBRARY_PATH.search(f[0])]
         error = next((l.strip() for l in reversed(body.strip().splitlines()) if re.match(r"\s*\w+(\.\w+)*(Error|Exception|Warning)?:|\s*\w+Error\b", l)), "")
         where = f" [at {Path(frames[-1][0]).name}:{frames[-1][1]} in {frames[-1][2]}]" if frames else ""
         code = frames[-1][3][:160] if frames else ""
