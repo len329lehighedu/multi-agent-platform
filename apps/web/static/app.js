@@ -647,7 +647,10 @@ async function doEnsurePreview(restart) {
   }
 }
 
-const editor = { runId: null, path: null, original: '', edit: null, changes: {} };
+// hash: X-File-Hash of the version the editor opened, sent back as base_hash so a save never undoes a change made meanwhile.
+const editor = { runId: null, path: null, original: '', edit: null, changes: {}, hash: null };
+// A run's files, or the project's own when it has no run yet (just linked or uploaded).
+const editBase = () => (editor.runId ? `/api/v1/runs/${editor.runId}` : `/api/v1/projects/${state.projectId}`);
 const CHANGE_MARK = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R' };
 
 function setStatus(text, tone = '') {
@@ -663,7 +666,7 @@ function editorLocked() {
 function syncEditor() {
   const open = !!editor.path;
   const dirty = open && $('#file-editor').value !== editor.original;
-  const readOnly = !editor.runId;
+  const readOnly = !state.projectId;
   $('#file-editor').disabled = !open || editorLocked() || readOnly;
   $('#editor-save').disabled = !dirty || editorLocked() || readOnly;
   $('#editor-diff').hidden = !open || !editor.changes[editor.path];
@@ -704,7 +707,7 @@ async function openFile(path, button) {
     const response = await fetch(`/api/v1/projects/${state.projectId}/files/${path}`);
     if (!response.ok) throw new Error('Could not read this file.');
     const text = await response.text();
-    Object.assign(editor, { path, original: text, edit: null });
+    Object.assign(editor, { path, original: text, edit: null, hash: response.headers.get('X-File-Hash') });
     hideConflict();
     $('#file-editor').value = text;
     $('#editor-path').textContent = path;
@@ -719,13 +722,14 @@ async function openFile(path, button) {
 }
 
 async function saveFile() {
-  if (!editor.path || !editor.runId) return;
+  if (!editor.path || !state.projectId) return;
   const content = $('#file-editor').value;
   $('#editor-save').disabled = true;
   setStatus('Saving and running the checks…');
   try {
-    const result = await api(`/api/v1/runs/${editor.runId}/files/${editor.path}`, { method: 'PUT', body: JSON.stringify({ content }) });
-    Object.assign(editor, { original: content, edit: result.edit });
+    const body = editor.hash === null ? { content } : { content, base_hash: editor.hash };
+    const result = await api(`${editBase()}/files/${editor.path}`, { method: 'PUT', body: JSON.stringify(body) });
+    Object.assign(editor, { original: content, edit: result.edit, hash: result.hash ?? editor.hash });
     const ok = result.checks.passed;
     setStatus(ok ? `Saved · checks passed (${(result.checks.duration_ms / 1000).toFixed(1)}s)` : 'Saved · checks FAILED', ok ? 'ok' : 'warn');
     $('#check-output').hidden = ok;
@@ -743,9 +747,9 @@ async function saveFile() {
 }
 
 async function revertEdit() {
-  const { runId, path, edit } = editor;
+  const { path, edit } = editor;
   try {
-    await api(`/api/v1/runs/${runId}/revert-edit`, { method: 'POST', body: JSON.stringify({ edit }) });
+    await api(`${editBase()}/revert-edit`, { method: 'POST', body: JSON.stringify({ edit }) });
     addTimeline(`You reverted your edit of ${path}`, 'blue');
     ensurePreview(true);
     editor.path = null; // reload without the unsaved-changes prompt
@@ -1824,12 +1828,15 @@ function teamLink(url, label) {
   return link;
 }
 
+// Changes that can go out: blocked files (a secret, a large file) are never shared, so they do not count.
+const shareable = (t) => (t.changes || []).filter((c) => !c.blocked).length + (t.ahead || 0);
+
 // Which step of the loop the folder is at, for the small steps on a linked project.
 function loopStep(t) {
   const pr = t.pull_request;
   if (pr?.merged || (!t.work_branch && t.behind)) return 'latest';
   if (t.work_branch && pr) return 'review';
-  if ((t.changes?.length || 0) + (t.ahead || 0)) return 'pr';
+  if (shareable(t)) return 'pr';
   return 'prompt';
 }
 
@@ -1868,7 +1875,7 @@ function renderTeam() {
       text.textContent = 'This folder is not connected to a GitHub repo yet, so there is nothing to get or share. Your files are fine.';
     } else {
       const pr = t.pull_request;
-      const unshared = (t.changes?.length || 0) + (t.ahead || 0);
+      const unshared = shareable(t);
       if (pr?.merged) {
         text.textContent = 'Merged. Get latest to go back to main.';
         strip.dataset.tone = 'green';
@@ -2254,6 +2261,7 @@ async function loadNewVersion() {
     if (!response.ok) throw new Error('Could not read the new version.');
     const text = await response.text();
     editor.original = text;
+    editor.hash = response.headers.get('X-File-Hash');
     $('#file-editor').value = text;
     $('#editor-conflict-text').textContent = 'Showing the new version. Put your text back to save over it, or copy the part you need.';
     $('#conflict-reload').hidden = true;

@@ -205,8 +205,11 @@ under Details.
   its preview, in the Module tab, under a violet bar that says whose version it is, that Files and Checks
   still show one's own folder, and "Close their version" (`DELETE`). "Open on GitHub" opens the compare page.
 - A module that lives in the platform gets "Share with my team", a two-step publish dialog.
-- Saving a file that changed underneath (409) keeps what was typed. "Load the new version", then "Put my
-  text back" or "Copy my text".
+- Saving is protected. Reading a file returns `X-File-Hash`, and the save sends it back as `base_hash`
+  (the save answers with the new `hash`). A project without a run (just linked or uploaded) saves through
+  `PUT /projects/{id}/files/...`. A file that changed underneath answers 409, and the editor keeps what was
+  typed: "Load the new version", then "Put my text back" or "Copy my text".
+- "Not shared yet" counts only files that can go out. Blocked ones (a secret, a large file) never do.
 - Every message says what happened, whether the work is safe, and the next step. A refusal (409) adds
   that nothing was changed; other errors do not claim it.
 
