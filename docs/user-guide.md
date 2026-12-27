@@ -1,0 +1,175 @@
+# User guide
+
+Module Foundry builds interactive teaching modules with you: you say what learners should see, and AI agents plan it, write the
+code, test it and check it in a browser. You need no subscription, only an API key from your team lead. Several people can
+build one module together through GitHub, the way software teams do.
+
+- [Set up your computer](#1-set-up-your-computer) (once, about 15 minutes)
+- [Build a module](#2-build-a-module)
+- [Work on one module together](#3-work-on-one-module-together)
+- [When something goes wrong](#4-when-something-goes-wrong)
+- [Try it out with four people](#5-try-it-out-with-four-people)
+
+## 1. Set up your computer
+
+You need:
+
+| What | Why | Where |
+| --- | --- | --- |
+| Python 3.12 or newer | runs the platform | [python.org](https://www.python.org/downloads/). On Windows tick "Add python.exe to PATH" |
+| Google Chrome or Edge | the agents look at the finished module in it | probably installed already |
+| Git, and a GitHub account | only for working as a team | [GitHub Desktop](https://desktop.github.com) installs git and signs you in, in one go |
+| An API key | pays for the agents | from your team lead. It is like a password: never put it in a chat, a screenshot or a repo |
+
+Then, in a terminal (on Windows: PowerShell):
+
+```bash
+git clone https://github.com/len329lehighedu/multi-agent-platform.git
+cd multi-agent-platform
+python3 run.py
+```
+
+On Windows write `python run.py`. The first start takes a few minutes. It makes a file named `.env` in that folder: open it, paste
+your key after `CLAUDE_API_KEY=`, save, stop the platform with Ctrl+C, and start it again. Open <http://127.0.0.1:8080>.
+
+An amber line at the top that says there is no API key means the agents are not live: you would see a recorded demo, whatever you ask.
+`python3 run.py --check` lists what is ready and what is missing.
+
+**Later:** start it with `python3 run.py`. To get the newest version of the platform, stop it, run `git pull`, and start it again.
+Your modules and settings stay.
+
+## 2. Build a module
+
+### Say what you want
+
+Press **New module**, choose **Create new module**, give it a name, and describe your idea. One sentence is enough: "a module about how
+diseases spread, for my class".
+
+### Go through the brief
+
+The agents look into the topic and come back with a form, in about half a minute.
+
+![The brief: features to tick and questions with a recommended answer](images/guided-setup.jpg)
+
+- **Features:** tick what you want. Core ones are what the lesson needs; advanced ones make it deeper and take longer.
+- **Questions:** the recommended answer is already chosen. Change what you care about and leave the rest. **I don't know yet** is a good
+  answer: the agents explain the choice with your topic.
+- **Ask me more / update** sends your answers and brings another round (three at most). The agents point out choices that do not fit
+  together. **Looks right, make the plan** moves on.
+
+This is the part worth your time. A clear brief is the difference between "a module" and *your* module.
+
+### Read the plan, then let them build
+
+You get a plan: what each tab shows, the method, and how success is measured. Nothing is built until you approve it. A build usually
+takes 5 to 15 minutes and costs about $0.10 to $0.50. You can leave the page open and do something else; a blue line runs around the
+agent that is working.
+
+The agents fix most of their own errors, so do not worry about red test results in between. Two things may need you:
+
+- **A question about a criterion**, when a number in the plan cannot be reached. They say what they measured and propose another.
+- **The finished module.** Open the **Module** tab and use it as a learner would. The summary lists each feature you chose and how it was
+  checked, and the plots whose size no test confirmed: look at those numbers yourself. You are the expert; the agents are not.
+
+### Change it
+
+Write in the box below the conversation. **Change this module** is for small things ("make the title larger", "start the slider at
+0.5"). **New feature** plans first; use it for a new tab or a new idea. One thing at a time works best.
+
+**Download .zip** gives you the module on its own. It runs anywhere with `python3 flask_app.py`.
+
+## 3. Work on one module together
+
+The module lives in its own GitHub repo. Everyone has a copy on their computer, and nobody changes the shared version (`main`)
+directly: you *propose* your work as a **pull request**, a teammate looks at it, and then it is merged.
+
+```text
+work/
+  multi-agent-platform/     the platform, the same for everyone
+  modules/
+    regularization/         your copy of the module; the platform makes this folder
+```
+
+### Once per module
+
+1. One person builds a first version (section 2).
+2. On GitHub, that person creates a **new repository** and leaves it empty: no README, no .gitignore, no license.
+3. In the platform they open the module, press **Share with my team**, and paste the link of the repository.
+4. On GitHub, under **Settings > Collaborators**, they add the others, who accept the invitation in their e-mail.
+5. Everyone else: **New module > Open from GitHub**, and paste the same link.
+
+### For every piece of work
+
+The strip at the top of a shared module always shows where you are and the next step.
+
+![The team strip, with a teammate's work waiting for review](images/team-strip.jpg)
+
+1. **Get latest.** Start from what the others finished. The strip tells you when there is something new.
+2. **Prompt.** Add a feature or a change, and try the result.
+3. **Open a pull request.** The title and the description are already written from what the agents did; read them, and untick files
+   you do not want to send. GitHub opens with everything filled in: press **Create pull request** there.
+
+   ![The pull request dialog](images/pull-request.jpg)
+
+4. **Review.** Open **Teammates' work** and press **Try it**: the platform checks and runs your teammate's version without touching
+   yours. On GitHub, the tab **Files changed** shows every line. Comment there, or press **Approve**.
+5. **Merge.** Press **Merge pull request** on GitHub. Then everyone presses **Get latest**; the author goes back to the shared version.
+
+### Working at the same time
+
+- **Different features at the same time are fine.** Every tab and every page section is its own file, so two new tabs do not get in each
+  other's way.
+- **Tell each other who changes which existing tab.** Two people in the same tab is where conflicts come from.
+- **Small pull requests, often.** One tab or one idea each. They are quick to review and rarely collide.
+- **The shared version moved on while you worked?** The strip says so. **Bring it in** adds the new work to yours and runs the checks.
+- **You both changed the same lines?** Nothing is lost and nothing is overwritten. **Let the agents combine them**: they work on a copy, and
+  your folder changes only if both parts work together. Look at the choices they list, try the module, then update your pull request.
+
+## 4. When something goes wrong
+
+![A failure card](images/failure-card.jpg)
+
+Your work is kept. In this order:
+
+1. Read the card: it says what happened in plain words.
+2. **Keep going.** The agents continue from where they stopped, not from the start. Most problems end here.
+3. **Keep going with a hint**, if you know something they do not ("use fewer points", "the data is in seconds").
+4. Still stuck? Press **Get a problem report** and send the file to whoever is helping you. It holds the last steps, the error and the
+   versions, and no key or password.
+
+| You see | Do this |
+| --- | --- |
+| The key was rejected | Check `CLAUDE_API_KEY` in `.env`: no spaces, nothing missing. Then stop and start the platform |
+| No credit left, or the spending limit was reached | Ask your lead. After it is raised, start the platform again and press Keep going |
+| The platform was closed while the agents were working | Press Keep going |
+| "Port in use" | The platform may already be running in another window. Or start it with `python3 run.py --port 8090` |
+| GitHub did not let you in | Sign in once with GitHub Desktop, and check that you accepted the invitation to the repo |
+| Git does not know your name yet | GitHub Desktop sets it when you sign in |
+| "You have changes that are not shared yet" | Open a pull request with them first, then get latest |
+| The module's checks fail, so nothing was shared | Ask the agents: "the checks fail, fix them" |
+| A plot is empty or a number looks wrong | Say so in the box, as precisely as you can: which tab, what you did, what you expected |
+
+## 5. Try it out with four people
+
+About an hour and a half, and about $1 to $2 for all four together. Pick a topic you know, so you can tell whether the module is
+right. Write down everything that confuses you, even for a moment: that is the point of this test.
+
+| Step | Who | What | Expected |
+| --- | --- | --- | --- |
+| 1 | all | Set up (section 1), run `python3 run.py --check` | everything ready; no amber line in the console |
+| 2 | A | Create a module from **one short sentence**. Answer one question with "I don't know yet" and press **Ask me more** once | the second round explains it with your topic |
+| 3 | A | Approve the plan, wait for the build, use every tab | works; the numbers make sense to you |
+| 4 | A | Share it: empty repo, **Share with my team**, invite the others | the files are on GitHub |
+| 5 | B, C, D | **Open from GitHub** with the same link, open the **Module** tab | the same module as A |
+| 6 | B, C, D, at the same time | B: a **new tab**. C: another **new tab**. D: a change **inside an existing tab** | each is built on their own computer |
+| 7 | B, C, D | Open a pull request each | three pull requests on GitHub, with readable text |
+| 8 | A | **Teammates' work > Try it** for each, then comment or approve on GitHub | their version runs; A's own is untouched |
+| 9 | A | Merge B's, then C's, then D's on GitHub | GitHub says "able to merge" for each. If not, its author presses **Bring it in** first |
+| 10 | all | **Get latest**, use every tab | all three features are there and everyone sees the same |
+| 11 | A and B, on purpose | Both change **the title of the same tab**, each to something else, and open a pull request. Merge A's | B's strip reports a conflict |
+| 12 | B | **Let the agents combine them**, look at the choices, update the pull request | nothing lost; the checks pass |
+| 13 | C | During a build, close the terminal. Start the platform again, press **Keep going** | the build goes on |
+| 14 | D | **Get a problem report** from any run and read it | understandable; no key in it |
+
+For each step note: did it work, how long it took, where you hesitated, and what you expected instead. Add the problem report when
+something failed.

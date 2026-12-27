@@ -4,6 +4,8 @@ API-first multi-agent development environment for building reviewable STEM learn
 
 This repository is being rebuilt as a product that next year's cohort can use through a chat interface. A user creates a run, talks with specialist agents, reviews decisions, watches implementation and QA progress, and receives a module workspace plus traceable evidence.
 
+**New here? Read the [user guide](docs/user-guide.md):** setup, building a module, working as a team, and what to do when something fails.
+
 ## Start
 
 You need Python 3.12 or newer ([python.org](https://www.python.org/downloads/); on Windows tick "Add python.exe to PATH") and, for
