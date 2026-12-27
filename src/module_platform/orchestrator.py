@@ -45,9 +45,10 @@ class Orchestrator:
         return self.workspaces.project_module(project_id)
 
     def create_run(self, goal: str, created_by: str = "local-user", provider: str | None = None, project_id: str | None = None,
-                   mode: str | None = None) -> RunRecord:
+                   mode: str | None = None, setup: bool = False) -> RunRecord:
         """`mode="change"` on a project that already has module files (an uploaded module) skips planning:
-        the run starts in review, ready for direct change requests to the Builder, like after a build."""
+        the run starts in review, ready for direct change requests to the Builder, like after a build.
+        `setup=True`: the first message starts the guided setup (brief.py) instead of the plan."""
         goal = goal.strip()
         if not goal:
             raise ValueError("goal is required")
@@ -67,7 +68,8 @@ class Orchestrator:
             run.workspace_path = str(self.workspaces.create(run.id))
         provided = [f["path"] for f in module_files(run.module_path)] if run.kind == "module" and run.module_path else []
         run.append_event("run.created", {"goal": goal, "created_by": run.created_by, "provider": provider,
-                                         "project_id": project_id, "kind": run.kind, **({"provided": provided} if provided else {})})
+                                         "project_id": project_id, "kind": run.kind, **({"provided": provided} if provided else {}),
+                                         **({"setup": True} if setup and run.kind != "change" else {})})
         return self.store.create(run)
 
     def delete_project(self, project_id: str) -> int:

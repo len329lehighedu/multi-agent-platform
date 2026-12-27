@@ -1,0 +1,37 @@
+{
+  "type": "object",
+  "required": ["topic", "understanding", "features", "questions", "settled", "assumptions", "out_of_scope"],
+  "properties": {
+    "topic": {"type": "string", "minLength": 2},
+    "understanding": {"type": "string", "minLength": 10},
+    "features": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["title", "why", "level"], "properties": {
+      "id": {"type": "string"},
+      "title": {"type": "string", "minLength": 2},
+      "why": {"type": "string", "minLength": 3},
+      "level": {"type": "string", "enum": ["core", "recommended", "advanced"]},
+      "selected": {"type": "boolean"},
+      "said": {"type": "string"}}}},
+    "questions": {"type": "array", "items": {"type": "object", "required": ["id", "group", "question", "why", "options", "recommended", "multiple"], "properties": {
+      "id": {"type": "string"},
+      "group": {"type": "string"},
+      "question": {"type": "string", "minLength": 5},
+      "why": {"type": "string"},
+      "options": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["value", "label", "explain"], "properties": {
+        "value": {"type": "string", "minLength": 1},
+        "label": {"type": "string", "minLength": 1},
+        "explain": {"type": "string"}}}},
+      "recommended": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+      "multiple": {"type": "boolean"},
+      "settles": {"type": "array", "items": {"type": "string"}}}}},
+    "settled": {"type": "array", "items": {"type": "object", "required": ["question", "answer"], "properties": {
+      "id": {"type": "string"},
+      "question": {"type": "string", "minLength": 3},
+      "answer": {"type": "string", "minLength": 1},
+      "said": {"type": "string"}}}},
+    "changes": {"type": "array", "items": {"type": "object", "required": ["text", "why"], "properties": {
+      "text": {"type": "string"},
+      "why": {"type": "string"}}}},
+    "assumptions": {"type": "array", "items": {"type": "string"}},
+    "out_of_scope": {"type": "array", "items": {"type": "string"}}
+  }
+}

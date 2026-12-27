@@ -153,6 +153,10 @@ own artifacts and chat under the data root.
 
 ## Who asks the user
 
+With the guided setup (the console's default for a new module or feature) the questions come before planning: the agent
+looks into the topic, proposes features and asks what decides the module, for at most three rounds, and the team
+plans from the confirmed brief (`brief.py`; see api-contract.md, Guided setup). The steps below then ask only about a real conflict.
+
 Each planning step may ask one question (the run pauses in `awaiting_user` and resumes on the answer):
 the Project Manager only when the goal or scope is unclear (it organizes and scopes the specialists'
 work), the Researcher about the depth of the science (how advanced the method is, which advanced

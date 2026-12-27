@@ -3,7 +3,7 @@
 Used for the test campaign (docs/test-campaign.md). The platform must be running
 (PYTHONPATH=src .venv/bin/python -m module_platform) with the provider you want.
 
-  python scripts/campaign.py new "Name" prompt.txt [--auto]   create a project and a run, send the prompt, follow it
+  python scripts/campaign.py new "Name" prompt.txt [--auto] [--setup]   create a project and a run, send the prompt, follow it
   python scripts/campaign.py follow RUN [--auto]              print events until the run needs a human or ends
   python scripts/campaign.py answer RUN "text"                answer a question, then follow
   python scripts/campaign.py approve RUN                      approve the plan, then follow
@@ -14,6 +14,7 @@ Used for the test campaign (docs/test-campaign.md). The platform must be running
 
 --auto answers each specialist question with its recommended answer and approves the plan,
 so a run goes from prompt to build without stopping (criterion questions still stop).
+--setup starts with the guided setup and confirms its brief with the recommended answers.
 """
 
 from __future__ import annotations
@@ -57,6 +58,10 @@ def describe(event: dict) -> str:
         return f"accepted {data.get('name')}"
     if kind == "question.asked":
         return f"QUESTION from {data.get('agent_id')}: {short(data.get('question'), 900)}"
+    if kind == "brief.proposed":
+        features = "; ".join(f"{'+' if f['selected'] else '-'}{f['title']} ({f['level']})" for f in data.get("features", []))
+        questions = "".join(f"\n      {q['id']} {q['question']} -> {', '.join(q['recommended'])}" for q in data.get("questions", []))
+        return f"BRIEF round {data.get('round')}: {short(data.get('understanding'), 400)}\n      features: {features}{questions}"
     if kind == "criterion.question":
         return f"CRITERION QUESTION: {short(data, 900)}"
     if kind == "build.checks":
@@ -81,7 +86,7 @@ def recommended(question) -> str:
     return "Use your recommended answer."
 
 
-def follow(run_id: str, auto: bool, after: int = 0) -> None:
+def follow(run_id: str, auto: bool, after: int = 0, setup: bool = False) -> None:
     seen = after
     while True:
         run = call("GET", f"/runs/{run_id}")
@@ -96,6 +101,11 @@ def follow(run_id: str, auto: bool, after: int = 0) -> None:
             continue
         last = types[-1] if types else ""
         pending_question = next((e for e in reversed(events) if e["type"] in ("question.asked", "criterion.question")), None)
+        if status == "awaiting_user" and (run.get("brief") or {}).get("status") == "proposed" and (auto or setup):
+            print("      -> confirm the brief with the recommendations", flush=True)
+            call("POST", f"/runs/{run_id}/brief", {"action": "confirm"})
+            time.sleep(2)
+            continue
         if status == "awaiting_user" and pending_question and pending_question["type"] == "question.asked" and auto:
             answer = recommended(pending_question["data"].get("question"))
             print(f"      -> auto answer: {short(answer, 400)}", flush=True)
@@ -126,19 +136,21 @@ def main(argv: list[str]) -> None:
     if not argv:
         raise SystemExit(__doc__)
     auto = "--auto" in argv
-    args = [a for a in argv if a != "--auto"]
+    setup = "--setup" in argv
+    args = [a for a in argv if a not in ("--auto", "--setup")]
     command = args[0]
     if command == "new":
         name, prompt_file = args[1], args[2]
         prompt = open(prompt_file, encoding="utf-8").read().strip()
         existing = [p for p in call("GET", "/projects").get("items", []) if p["name"].lower() == name.lower()]
         project = existing[0] if existing else call("POST", "/projects", {"name": name})
-        run = call("POST", "/runs", {"goal": prompt, "project_id": project["id"], "provider": "claude"})
+        run = call("POST", "/runs", {"goal": prompt, "project_id": project["id"], "provider": "claude",
+                                      **({"setup": True} if setup else {})})
         print(f"project {project['id']} run {run['id']}", flush=True)
         call("POST", f"/runs/{run['id']}/chat", {"content": prompt})
-        follow(run["id"], auto)
+        follow(run["id"], auto, setup=setup)
     elif command == "follow":
-        follow(args[1], auto, int(args[2]) if len(args) > 2 else 0)
+        follow(args[1], auto, int(args[2]) if len(args) > 2 else 0, setup)
     elif command in ("answer", "change"):
         before = len(call("GET", f"/runs/{args[1]}")["events"])
         call("POST", f"/runs/{args[1]}/chat", {"content": args[2]})

@@ -23,6 +23,7 @@ from threading import Condition, Thread
 from uuid import uuid4
 
 from . import artifacts as checks
+from . import brief
 from . import design_kit
 from . import gitinfo
 from . import healing
@@ -584,6 +585,9 @@ class ModuleBuilder:
         run = self.store.get(run_id)
         version = self._version(run)
         text = checks.render_build_summary(known["task_spec"], qa, files, checks_result, version)
+        features = brief.feature_report(run, known, qa, checks_result.get("tests"))
+        if features:
+            text += "\n\n" + brief.render_features(features)
         if seen:
             text += "\n\n" + seen
         amended = self._amendments(run)
@@ -603,7 +607,8 @@ class ModuleBuilder:
             if not baseline.active:
                 baseline.take(module, "first build")
         run.append_event("build.completed", {"version": version, "files": files, "checks_passed": True, "kind": run.kind,
-                                              "verdict": qa["verdict"] if qa else None, "module_path": str(module)})
+                                              "verdict": qa["verdict"] if qa else None, "module_path": str(module),
+                                              **({"features": features} if features else {})})
         self.store.save(run)
 
     def _verify_healing(self, run_id: str, known: dict, checks_result: dict, files: list[str]) -> dict | None:

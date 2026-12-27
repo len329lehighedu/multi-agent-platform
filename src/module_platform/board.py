@@ -41,11 +41,14 @@ def _title(run: RunRecord) -> str | None:
 def _waiting_reason(run: RunRecord) -> str | None:
     """Why the run waits for the developer, or None."""
     for event in reversed(run.events):
-        if event.type in ("question.answered", "criterion.answered", "plan.approved"):
+        if event.type in ("question.answered", "criterion.answered", "plan.approved", "brief.confirmed"):
             return None
         if event.type == "criterion.question":
             d = event.data
             return f"{d.get('criterion_id')}: measured {d.get('measured')}; proposed {d.get('proposed')}"
+        if event.type == "brief.proposed":
+            count = len(event.data["questions"])
+            return f"Planning it with you: {count} question{'s' if count != 1 else ''} to look at" if count else "The brief is ready to confirm"
         if event.type == "question.asked":
             return str(event.data.get("question", ""))[:160]
         if event.type == "plan.ready":

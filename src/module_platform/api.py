@@ -30,6 +30,7 @@ from .build import ModuleBuilder
 from .preview import PreviewManager
 from . import visual
 from .environment import available_packages
+from . import brief
 from . import reports
 from . import board
 
@@ -59,6 +60,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     skills.validate(orchestrator.agents)
     schemas = ArtifactSchemas.load(root / "config" / "schemas")
     workflow = PlanningWorkflow(orchestrator, providers, default_provider, skills, schemas)
+    workflow.setup.recover()
     builder = ModuleBuilder(workflow)
     previews = previews or PreviewManager()
 
@@ -131,7 +133,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         if provider not in providers:
             raise ValueError(f"provider is not available: {provider}")
         run = orchestrator.create_run(str(payload.get("goal", "")), str(payload.get("created_by", "local-user")), provider,
-                                      payload.get("project_id") or None, payload.get("mode") or None)
+                                      payload.get("project_id") or None, payload.get("mode") or None, payload.get("setup") is True)
         return jsonify(run.to_dict()), 201
 
     def run_summary(run):
@@ -304,7 +306,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     def get_run(run_id: str):
         run = orchestrator.store.get(run_id)
         can_retry = workflow.can_retry(run) or builder.can_retry(run) or builder.can_continue(run)
-        return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry)})
+        return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry), "brief": brief.latest(run)})
 
     @app.get("/api/v1/runs/<run_id>/problem-report")
     def problem_report(run_id: str):
@@ -331,6 +333,12 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
             raise ValueError("answer the criterion question first: accept, keep or stop")
         run = builder.revise(run_id, content) if builder.has_build(current) else workflow.submit(run_id, content)
         return jsonify(run.to_dict()), 202
+
+    @app.post("/api/v1/runs/<run_id>/brief")
+    def answer_brief(run_id: str):
+        """Confirm the open brief, or refine it for another round (guided setup)."""
+        run = workflow.setup.answer(run_id, dict(json_object()))
+        return jsonify({**run.to_dict(), "brief": brief.latest(run)}), 202
 
     @app.post("/api/v1/runs/<run_id>/approve")
     def approve(run_id: str):
