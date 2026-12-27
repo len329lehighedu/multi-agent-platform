@@ -154,12 +154,27 @@ its runs (`{"deleted": true, "runs_removed": n}`); it returns 400 while any of i
 `"first build"`). `GET /projects/{id}/diff?path=...` returns one file's unified diff against that baseline.
 Unknown projects return 404 `project_not_found`.
 
-Through the API only, `POST /projects` also accepts `module_path`, an absolute path to a developer's own
-folder outside the platform and its data root (new, or an existing module, opened in place);
+`POST /projects` also accepts `module_path`, an absolute path to a folder outside the platform and its data
+root (new, or an existing module, opened in place): the project is then *linked* to it (`external: true`).
 `POST /module-folder` `{"module_path"}` reports what that would do. For such a project `changes` and `diff`
-compare with the folder's last git commit instead (`repo`, `branch`), the platform never commits, a build
-approved while the folder has uncommitted work adds `module.uncommitted`, and deleting the project leaves
-the folder on disk.
+compare with the folder's last git commit instead (`repo`, `branch`, `conflicts`; hidden files such as
+`.gitignore` are listed, a rename is a deleted and an added file), a build approved while the folder has
+uncommitted work adds `module.uncommitted`, and deleting the project leaves the folder on disk. Runs never
+commit; see [Team work](#team-work) for what the developer can do with git.
+
+A linked folder is one people work in too, so the platform never replaces what someone else changed there:
+
+- A file that changes while the Builder writes (a `git pull`, an editor) is shown to it and asked for again
+  (`module.changed_during_run` with `step`, `files`, `asked_again`); when it keeps changing the step stops.
+- A rollback leaves files alone that someone changed after the platform wrote them (`module.restored` with
+  `skipped`, and a chat message). Continuing a kept attempt has the Builder make its change again on top of
+  files that changed since (`build.files_written` with `skipped`).
+- A plan made before the module changed: `GET /runs/{id}` (and the approve response) has
+  `stale: {"message", "files", "head_then", "head_now", "commits"}` or `null`; approving stays allowed and
+  records it as the event `plan.stale`. `module.version` (`head`) marks where planning began.
+- 409 `unresolved_conflicts` (files with an unfinished merge) and 409 `folder_missing` (the folder was moved)
+  refuse runs, chat, approval, retries, edits, download and preview. A missing folder is never made again;
+  `GET /projects/{id}` has `folder_missing`.
 
 ## Planning artifacts
 
@@ -188,7 +203,9 @@ platform added), `build.files_read` (the files the Builder chose to read in a la
 `build.checks` (`passed`, `command`, `output`, `round`), `build.completed`, `build.failed`,
 `revision.requested`, `revision.completed`, `revision.failed`, `build.retried`, `module.uncommitted`
 (the folder had uncommitted changes when the build was approved; a warning, never a block) and
-`module.restored` (`files` put back after a failed feature or change). `build.checks` runs the module's
+`module.restored` (`files` put back after a failed feature or change). A finished build or feature of a linked module writes a note for the team,
+`docs/history/<date>-<slug>.md` (goal, criteria, decisions, what was checked; by code, `history.written` with
+`path`); agents that plan a feature get the latest five, up to 5,000 characters. `build.checks` runs the module's
 unit tests with the module's interpreter, loads the entry file as a Bokeh app and renders every page of
 `flask_app.py` (`/` and each `/fragment/<name>`), so API misuse or a broken page fails the build. After a repair the tests that failed run first (`partial: true` when they still
 fail); the whole suite, the app and its pages run once they pass, and always before a build counts as passing.
@@ -228,7 +245,11 @@ what to add (the control or the tab file) and lists what the design has now. Wha
 module file. It applies the Builder's rules (relative path inside the module, an allowed suffix,
 at most 200,000 characters), takes the project's single-writer claim (400 while an agent is writing),
 keeps a copy of the file's previous content in the platform's records, runs the same checks as a build
-and returns `{"saved", "path", "edit", "checks"}`. A file whose checks fail is kept, with the failing
+and returns `{"saved", "path", "edit", "hash", "checks"}`. An optional `base_hash` is the hash of the file the editor
+opened, from the `X-File-Hash` header of the routes that return a file's text (`""`: the file is new); when the file
+is another one by now the save is refused with 409 `file_changed` and nothing is written. Without it a save works as
+before. `PUT /projects/{id}/files/{path}` and `POST /projects/{id}/revert-edit` do the same for a project without a
+run (no run event is recorded). A file whose checks fail is kept, with the failing
 output returned. Event: `file.edited` (`path`, `by`, `edit`, `checks_passed`).
 `POST /runs/{run_id}/revert-edit` with `{"edit": "<id>"}` undoes the latest manual edit, only while the
 file is still exactly as that edit left it (else 400); event `file.edit_reverted`. The console's Files tab is the
@@ -247,9 +268,70 @@ platform's records, never into the module folder.
   `stopped`, `failed` or `no_entry` (no script that calls `curdoc()`). `log` is the tail of the logs on failure.
 - `POST /projects/{id}/preview` starts, or restarts so changed code is loaded, and waits until the
   module answers. Starts of one project are serialized.
+- A running preview whose module moved to another commit with other files (a pull) is started again by the
+  next `GET`, and right away by the team routes; its `url` changes.
 - `DELETE /projects/{id}/preview` stops it. Deleting a project also stops its preview.
 
 At most three previews run at once; the oldest is stopped first, and all stop when the platform exits.
+
+## Team work
+
+A module that several people build lives in its own GitHub repository; each member has a clone in the modules folder
+(`MODULE_FOUNDRY_MODULES`, default `modules/` next to the platform) linked to a project. The loop is get latest,
+prompt, open a pull request, review, merge on GitHub, get latest. `team.py` runs git only for these calls, with the
+member's own git identity and sign-in; it never asks for a password or token, never force pushes, and never uses
+`reset --hard`, `clean` or `stash`. A refusal is 409 with a `message` that says what to do next; `error` may also have
+`files`, `checks` or `detail` (the end of git's own answer).
+
+- `GET /module-folders`: `{"root", "items": [{"path", "name", "entry", "repo", "remote_url", "linked_project_id"}]}`.
+- `POST /projects/clone` `{"url", "name"?}`: clones an `https://` or `git@` address into the modules folder and links
+  it; 201 with the project. An address with a name or token in it is refused.
+- `GET /projects/{id}/team?fetch=1`: the state below; `fetch=1` asks the remote first (`fetch_error` says why it could not).
+- `POST .../team/publish` `{"remote_url"}`: the first share of a module that lives in the platform. Copies it to the
+  modules folder, adds a starter `.gitignore`, commits, pushes to the empty repository, and links the project (its
+  earlier runs too) to that folder. When any part fails the project keeps working on the platform's copy, which is only read.
+- `POST .../team/pull`: get latest, only onto a folder without changes. Fast-forward on the default branch, or on a work
+  branch a teammate added to. When the work branch is merged (also squashed): back to the default branch, then fast-forward.
+- `POST .../team/combine`: merges the newest default branch into work that is not merged yet, only when that is clean,
+  then runs the module's checks. The merge stays when they fail (nothing is sent), so the Builder can fix it.
+- `POST .../team/share` `{"message", "paths", "mode"?, "title"?, "description"?}`: runs the module's checks (failing:
+  409 `checks_failed`, nothing shared), commits exactly these paths, pushes. `mode` `pull_request` (default) starts a
+  branch `<name>/<slug>` when the default branch, or a branch that is already merged, is checked out; otherwise it
+  updates the branch's pull request. `direct` pushes to the current branch. With `paths: []` it sends commits that
+  were not sent yet. 409 `teammate_first`: the commit is made but the push was not possible; combine, then share again.
+  The first commit of an empty repository always goes to its default branch.
+- `GET .../team/share-draft`: `{"message", "title", "description", "paths"}`, by code from the finished runs that wrote
+  the changed files.
+- `GET .../team/branches?fetch=1`: an array of teammates' branches that are not merged:
+  `{"branch", "author", "subject", "when", "ahead", "files": [path], "mergeable"}`.
+- `POST .../team/review` `{"branch"}`: checks the branch out as a git worktree under the data root, runs its checks,
+  starts its preview: `{"branch", "folder", "path", "commit", "files", "commits", "checks", "preview", "fetch_error"}`. The
+  member's folder is not touched. One review per project; `DELETE` ends it (`{"ended"}`) and removes only that worktree.
+
+`pull`, `combine`, `share` and `publish` return the new state plus `done`: `{"action", "message", "files", "checks"}`
+(`share` also `commit` and `branch`).
+
+```json
+{"linked": true, "path": "/work/modules/Gas_Laws", "git_installed": true, "repo": true, "branch": "bob/noise-slider",
+ "remote_url": "https://github.com/team/gas-laws", "fetched_at": "…", "fetch_error": null,
+ "ahead": 1, "behind": 2, "unpushed": 0, "diverged": true, "mergeable": true,
+ "incoming": [{"author": "Ann", "subject": "Add a residual plot", "when": "…"}],
+ "changes": [{"path": "tabs/a.py", "status": "modified", "blocked": null}, {"path": ".env", "status": "added", "blocked": "looks like a secret"}],
+ "conflicts": [], "in_progress": null, "default_branch": "main", "work_branch": "bob/noise-slider",
+ "pull_request": {"branch": "bob/noise-slider", "url": "https://github.com/team/gas-laws/compare/main...bob/noise-slider?expand=1&title=…",
+                  "created": false, "merged": false, "pushed": true, "message": null},
+ "review": null,
+ "actions": {"pull": {"ok": false, "why": "…"}, "combine": {"ok": true, "why": null}, "share": {"ok": true, "why": null}, "publish": {"ok": false, "why": "…"}}}
+```
+
+`ahead` and `behind` count against the default branch as last fetched (`behind` also what a teammate pushed to the same
+work branch); `unpushed` are commits only this computer has. `conflicts` are files with an unfinished merge, or, when
+`mergeable` is false, the files both sides changed on the same lines. `mergeable` is `null` when there is nothing to
+merge or git is older than 2.38. `pull_request.url` is GitHub's page with title and text filled in, or the pull request
+itself (`created: true`) when the GitHub command line tool is installed and signed in; `null` with a `message` for
+another host. Files that look like keys, hold conflict markers or are over 100 MB are `blocked` and never shared. The
+project's write lock is held while git changes the folder; the calls are refused while agents work, a build waits for an
+answer, a merge or rebase is unfinished, or no branch is checked out.
 
 ## Usage reports
 

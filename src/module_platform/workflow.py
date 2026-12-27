@@ -24,7 +24,9 @@ from threading import Condition, Thread
 
 from . import artifacts as checks
 from . import brief as setup
+from . import gitinfo
 from . import healing
+from . import history
 from .recovery import retry_note
 from .artifacts import ArtifactSchemas
 from .domain import Message, RunRecord, RunStage, RunStatus
@@ -33,9 +35,10 @@ from .orchestrator import Orchestrator
 from .providers.base import ModelProvider, ModelRequest, loads_lenient
 from .skills import SkillLibrary
 from .layout import entry_stem
-from .workspaces import file_index, module_files, provided_files, provided_files_note
+from .workspaces import file_index, fingerprint, module_files, provided_files, provided_files_note
 
 MANAGER = "project_manager"
+PLANNED_FROM = "module-at-plan.json"  # in the run's records: the commit and the files the planning agents worked from
 RELEASE_WAIT = 3.0  # seconds a request waits for a run that is finishing
 
 REPLY_FORMAT = """
@@ -305,6 +308,7 @@ class PlanningWorkflow:
         if step.artifact:
             system_prompt += f"\nThe `artifact` is a {step.artifact} with these fields (`?` = optional):\n{self.schemas.describe(step.artifact, () if agreed else ('feature_criteria',))}\n"
         existing = {f["path"] for f in module_files(Path(run.module_path))} if run.kind == "feature" and run.module_path else None
+        self._note_version(run_id)
         prefix = module_environment_note(run.module_path) if agent.id in ("researcher", "builder") else ""
         if existing is None and run.module_path and agent.id == "builder":
             prefix += (f"New module. Name the Bokeh entry file {entry_stem(Path(run.module_path).name)}.py. Every path is relative "
@@ -459,10 +463,25 @@ class PlanningWorkflow:
         earlier = [r.goal for r in self.orchestrator.store.list()
                    if r.project_id == run.project_id and r.id != run.id and any(e.type == "build.completed" for e in r.events)]
         listing = file_index(Path(run.module_path), limit=80)
-        history = "\n".join(f"- {goal[:160]}" for goal in reversed(earlier)) or "- (none: an existing module opened in the platform)"
+        earlier_goals = "\n".join(f"- {goal[:160]}" for goal in reversed(earlier)) or "- (none: an existing module opened in the platform)"
         return ("This run adds a NEW FEATURE to an existing, working module. Scope, research and design only the addition: reuse "
                 "the existing code and its conventions, do not redesign or rebuild what exists, and list in the design only files "
-                f"you add or change.\nExisting module files:\n{listing}\nWhat was built before:\n{history}\n\n")
+                f"you add or change.\nExisting module files:\n{listing}\nWhat was built before:\n{earlier_goals}\n{self._team_notes(run)}\n")
+
+    def _team_notes(self, run: RunRecord) -> str:
+        """What teammates' builds left in a linked module about why it is as it is (their run records are on their computers)."""
+        return history.latest_notes(Path(run.module_path)) if self.orchestrator.is_external(self.orchestrator.projects.get(run.project_id)) else ""
+
+    def _note_version(self, run_id: str) -> None:
+        """What a linked module looked like when its planning began, so approval can say that it changed since (a pull)."""
+        run, projects = self.orchestrator.store.get(run_id), self.orchestrator.projects
+        if not run.project_id or not self.orchestrator.is_external(projects.get(run.project_id)) or any(e.type == "module.version" for e in run.events):
+            return
+        head, module = gitinfo.head(Path(run.module_path)), Path(run.module_path)
+        if head:
+            files = {f["path"]: (fingerprint(module / f["path"]) or "")[:16] for f in module_files(module)}
+            (Path(run.workspace_path) / "artifacts" / PLANNED_FROM).write_text(json.dumps({"head": head, "files": files}), encoding="utf-8")
+            self._emit(run_id, "module.version", {"head": head})
 
     def _provider_id(self, run: RunRecord) -> str:
         created = next((e for e in run.events if e.type == "run.created"), None)
