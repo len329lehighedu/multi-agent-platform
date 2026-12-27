@@ -158,6 +158,13 @@ class RunTests(unittest.TestCase):
         self.assertIn("--clear", made.call_args.args[0])
         self.assertIn("making it again", text)
 
+    def test_a_name_the_terminal_cannot_show_does_not_stop_the_start(self):
+        raw = io.BytesIO()
+        terminal = io.TextIOWrapper(raw, encoding="cp1252")
+        with contextlib.redirect_stdout(terminal):
+            self.run.say("commits carry the name Nguyễn")
+        self.assertIn(b"Nguy?n", raw.getvalue())
+
     def test_help_runs(self):
         done = subprocess.run([sys.executable, str(ROOT / "run.py"), "--help"], capture_output=True, encoding="utf-8")
         self.assertIn("--check", done.stdout)

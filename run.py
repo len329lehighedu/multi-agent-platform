@@ -31,7 +31,10 @@ def path(*parts):
 
 
 def say(text):
-    print(text)
+    try:
+        print(text)
+    except UnicodeEncodeError:  # a name or folder with accents, in a Windows terminal or log that has no such letters
+        print(text.encode("ascii", "replace").decode("ascii"))
     sys.stdout.flush()  # before the output of the programs started here
 
 
