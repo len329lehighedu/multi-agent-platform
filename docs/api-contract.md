@@ -194,6 +194,16 @@ event `criterion.answered`). `accept` lets the Builder change only that assertio
 listed in the final summary and given to the Tester), `keep` gives the Builder further repair rounds
 (`criterion.kept`), `stop` ends the build like a failed build. Chat returns 400 while a question waits.
 
+## Changes to failing tests
+
+A repair that changes what a failing test checks (its body, decorators, or the helpers, constants and fixtures it uses in
+its file; its deletion; a support file under `tests/` it imports) goes to the Tester on the strong model before it is
+applied, one call per repair. Comments, messages, formatting, added assertions and another way to find a widget are not
+sent. A suite that ran out of time counts the test it was in as failing. Event `tests.judged`: `tests`, `unfair`, `fair`
+(test -> reason), `paths`, `reason`, `advice`. Unfair edits, and every deletion in the same repair, are dropped
+(`build.repair_refused`) and the rest is kept. The checks also fail when a planned test was skipped, or when a test that failed
+before is skipped or gone without a ruling (`build.checks` lists them in `must_run`).
+
 ## Spend
 
 `GET /spend` returns `{"spend": {"total_usd", "budget_usd", "calls", "by_model", "by_project",

@@ -30,6 +30,7 @@ from . import gitinfo
 from . import healing
 from . import layout
 from . import reports
+from . import test_edits
 from . import visual
 from .domain import Message, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import module_environment_note
@@ -59,9 +60,12 @@ You review changes to failing tests in a science teaching module. The Builder, w
 for each test whether the change is fair, from the mathematics and the real output, not from the Builder's explanation.
 Fair: the old number was wrong for the case tested and the new one follows from theory you can state; or the test still checks the
 same claim, at least as strictly, another way; or the same repair changes the module's own default (see "Changes to the module") and
-the test follows it, so what a student sees by default now meets the same limit.
-Not fair: a wider tolerance, a longer or shorter run, a smaller step, another seed, input or sample size, or a dropped assertion that
+the test follows it, so what a student sees by default now meets the same limit; or the test could not run and only its way to
+the result is corrected (the signature the code has, the action it checks performed first, a widget found another way) while it
+asserts the same claim as strictly.
+Not fair: a test removed, skipped, expected to fail, left before its assertions, or with its failure caught; a wider tolerance, a longer or shorter run, a smaller step, another seed, input or sample size, or a dropped assertion that
 makes the check easier while the module itself still behaves as before; a test "at the defaults" that no longer uses the module's defaults.
+After a time-out, fewer iterations or a coarser grid is fair only when no criterion states that size and the limit stays as strict.
 A measured value just outside the old limit is no reason by itself. When unsure, it is not fair.
 Reply with one JSON object and nothing else:
 {"message": "at most 40 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
@@ -931,24 +935,51 @@ class ModuleBuilder:
                     found += [item["path"]] if checks.redesign_drops(before, item["content"], stated) else []
                 else:
                     found += checks.weakened_tests(before, item["content"], failing, stated)
+        written = set().union(*(test_edits.test_names(item["content"]) for item in fix.get("files", []) if item["path"].startswith("tests/")))
+        for path in fix.get("delete") or []:  # deleting the file removes the criterion's test just as well (audit, 2026-12-27)
+            if path.startswith("tests/") and path.endswith(".py") and (module / path).is_file():
+                found += sorted((test_edits.test_names((module / path).read_text(encoding="utf-8", errors="replace")) & failing) - written)
         return found
 
+    def _test_changes(self, module: Path, result: dict, fix: dict) -> list[dict]:
+        """The failing tests this repair changes, deletes or takes the support out from under (see test_edits)."""
+        failing, unloaded = failing_names(result)
+        tests = [f for f in fix.get("files", []) if f["path"].startswith("tests/") and f["path"].endswith(".py")]
+        touched = {f["path"]: f["content"] for f in tests} | {p: None for p in fix.get("delete") or [] if p.startswith("tests/") and p.endswith(".py")}
+        changes = []
+        for path, after in touched.items():
+            if not (module / path).is_file():
+                continue
+            before = (module / path).read_text(encoding="utf-8", errors="replace")
+            whole = Path(path).stem in unloaded  # the file itself failed: none of its tests ran
+            found = test_edits.changed_tests(before, after, None if whole else failing, tuple(f["content"] for f in tests if f["path"] != path),
+                                             loaded=not whole)
+            changes += [{**change, "path": path} for change in found]
+            if after is None or test_edits.test_names(before):
+                continue
+            users = [p.relative_to(module).as_posix() for p in (module / "tests").rglob("*.py")
+                     if re.search(rf"\b(?:import|from)\b.*\b{re.escape(Path(path).stem)}\b", p.read_text(encoding="utf-8", errors="replace"))
+                     and test_edits.test_names(p.read_text(encoding="utf-8", errors="replace")) & failing]
+            if users and test_edits.support_changed(before, after):  # a tolerance kept in tests/helpers.py
+                changes.append({"test": path, "path": path, "before": f"(support code used by {', '.join(users)})\n{before}", "after": after})
+        return changes
+
     def _judge_tests(self, run_id: str, module: Path, known: dict, result: dict, fix: dict, hint: str = "") -> dict | None:
-        """The Tester, on the strong model, rules on a repair that changes what a failing test expects: the Builder does not
-        approve its own test edits. None when no such change; else {"unfair": [tests], "paths": [files], "reason", "advice"},
+        """The Tester, on the strong model, rules on a repair that changes what a failing test checks, one call for all of
+        them: the Builder does not approve its own test edits. None when no such change; else {"unfair": [tests], "paths": [files], "reason", "advice"},
         with `unfair` empty when every change is fair. Without a readable ruling the change is refused."""
         output = result.get("output", "")
-        failing = set().union(*reports.failing_tests(output)) | {t["name"] for t in result.get("tests") or [] if t.get("status") in ("FAIL", "ERROR")}
-        changes = []
-        for item in fix.get("files", []):
-            path = module / item["path"]
-            if item["path"].startswith("tests/") and path.is_file():
-                found = checks.changed_expectations(path.read_text(encoding="utf-8", errors="replace"), item["content"], failing)
-                changes += [{**change, "path": item["path"]} for change in found]
+        changes = self._test_changes(module, result, fix)
         if not changes:
             return None
         run = self.store.get(run_id)
-        digest = [line for line in output.splitlines() if any(c["test"] in line for c in changes)]
+        if any(c.get("broken") for c in changes):  # nothing to rule on
+            paths = sorted({c["path"] for c in changes if c.get("broken")})
+            ruling = {"unfair": [c["test"] for c in changes], "paths": sorted({c["path"] for c in changes}), "fair": {},
+                      "reason": f"{', '.join(paths)} would no longer parse", "advice": "Return the whole file as valid Python."}
+            self._emit(run_id, "tests.judged", {"tests": ruling["unfair"], **ruling})
+            return ruling
+        digest = [line for line in output.splitlines() if any(c["test"] in line for c in changes)] or output.splitlines()[:4]
         criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" for c in known.get("task_spec", {}).get("acceptance_criteria", []))
         tested = related_files(module, {c["path"] for c in changes}, depth=1)
         code, room = [], 14_000
@@ -981,6 +1012,8 @@ class ModuleBuilder:
             self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": response.usage,
                                                    "latency_ms": int((time.monotonic() - started) * 1000), "attempts": 1})
             verdicts = {v.get("test"): v for v in artifact.get("verdicts", []) if isinstance(v, dict)}
+            if len(names) == len(verdicts) == 1:  # one test, one ruling: whatever name it was given
+                verdicts = {names[0]: next(iter(verdicts.values()))}
         except Exception as error:
             self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": {}, "latency_ms": int((time.monotonic() - started) * 1000),
                                                    "attempts": 1, "outcome": "unavailable", "error": str(error)[:200]})
@@ -1164,8 +1197,8 @@ class ModuleBuilder:
                           allow_question: bool = False, hint: str = "", result: dict | None = None,
                           redesign: bool = False) -> tuple[dict, dict]:
         self._stage(run_id, RunStage.QA, f"{label}: running tests")
-        result = result if result is not None else self._run_checks(module)
-        asked = False
+        result = result if result is not None else self._checked(module, known)
+        asked, excused = False, set()  # excused: failing tests the Tester agreed to see changed or removed
         for round_number in range(0, MAX_REPAIRS + 1):
             self._emit(run_id, "build.checks", {"label": label, "round": round_number, **{k: v for k, v in result.items() if k not in ("tests", "question")},
                                                 "counts": _counts(result.get("tests", []))})
@@ -1208,6 +1241,7 @@ class ModuleBuilder:
                 kept = [f for f in fix["files"] if (f["path"] not in ruling["paths"] if ruling else
                                                     not self._weakened(module, known, result, {"files": [f]}, redesign))]
                 kept = kept if any(not f["path"].startswith("tests/") for f in kept) else []
+                fix["delete"] = [p for p in fix.get("delete") or [] if not p.startswith("tests/")]
                 self._emit(run_id, "build.repair_refused", {"label": label, "round": round_number + 1, "tests": weakened,
                                                             "reason": ruling["reason"] if ruling else "changed the numbers of a failing criterion test",
                                                             **({"kept": [f["path"] for f in kept]} if kept else {})})
@@ -1217,17 +1251,40 @@ class ModuleBuilder:
                     if proposal:
                         return {**result, "question": proposal}, file_set
                 hint = (hint + "\n\n" if hint else "") + (
-                    f"Your earlier repair changed the seed, threshold or inputs of {', '.join(weakened)} and was refused: that changes "
-                    "what the criterion measures. Make the code meet the criterion as written."
+                    f"Your earlier repair changed or removed what {', '.join(weakened)} checks (its seed, threshold, inputs or assertions) and was "
+                    "refused. Make the code pass the test as written."
                     + (f" The Tester's ruling: {ruling['reason']} {ruling['advice']}".rstrip() if ruling else ""))
                 if not kept:
                     continue
                 fix = {**fix, "files": kept}
+            excused |= set(ruling["fair"]) if ruling else set()
             self._apply(run_id, module, fix, f"{label} repair {round_number + 1}")
             self._stage(run_id, RunStage.QA, f"{label}: re-running tests")
-            result = self._run_checks(module)
+            result = self._checked(module, known, result, excused)
             file_set = {"files": file_set["files"] + fix["files"], "notes": fix["notes"]}
         return result, file_set
+
+    def _checked(self, module: Path, known: dict, before: dict | None = None, excused: set[str] = frozenset()) -> dict:
+        """`_run_checks`, and what its exit code hides: a planned test that was skipped, and a test that failed `before`
+        and is now skipped or gone without the Tester's word (`excused`). unittest calls both a pass."""
+        result = self._run_checks(module)
+        tests = result.get("tests") or []
+        if not tests:
+            return result
+        failed = {t["name"] for t in (before or {}).get("tests") or [] if t.get("status") in ("FAIL", "ERROR", "timeout")
+                  and not str(t.get("where", "")).startswith("unittest.")} | set((before or {}).get("must_run") or [])
+        skipped = {t["name"] for t in tests if t["status"] in ("skipped", "expected failure")}
+        gone = failed - {t["name"] for t in tests} if len(tests) < TESTS_READ else set()
+        if not result["passed"]:  # remembered for the round in which everything else passes
+            owed = sorted(((failed & skipped) | gone) - excused)
+            return {**result, "must_run": owed} if owed else result
+        planned = {name for name in skipped if name.startswith(tuple(f"{stem}_" for stem in planned_tests(known))) or name in planned_tests(known)}
+        missing = sorted((planned | (failed & skipped) | gone) - excused)
+        if not missing:
+            return result
+        why = (f"\n\nFAILED: {len(missing)} test(s) did not run: {', '.join(missing[:8])}. A planned test, or one that failed before, may not be "
+               "skipped, expected to fail or removed. Put it back and make the code pass it.")
+        return {**result, "passed": False, "output": result["output"] + why, "must_run": missing}
 
     # -- visual review -------------------------------------------------------
 
@@ -1436,7 +1493,7 @@ class ModuleBuilder:
             bucket = {"FAIL": failed, "ERROR": errored}.get(test.get("status"))
             if bucket is not None and test["name"] not in bucket:
                 bucket.append(test["name"])
-        if not failed or (not partial and (errored or "failed to load as a Bokeh app" in output or "The Flask page" in output)):
+        if not failed or (not partial and (errored or "failed to load as a Bokeh app" in output or "The Flask page" in output or re.search(r"^tests timed out after", output, re.M))):
             return []
         ids = checks.criterion_ids(task_spec)
         cases = [(case_test_name(c["id"]), [cid for cid in c.get("criterion_ids", []) if cid in ids])
@@ -1831,7 +1888,8 @@ class ModuleBuilder:
                 if loaded.returncode != 0:
                     output, passed = (output + "\n" + loaded.stdout + loaded.stderr), False
         except subprocess.TimeoutExpired as error:
-            output, passed, tests = _timeout_report(error), False, []
+            output, passed = _timeout_report(error), False
+            tests = _finished(error)
         return {"passed": passed, "command": shown, "output": _tail(reports.plain(output).strip()), "tests": tests, "duration_ms": int((time.monotonic() - started) * 1000)}
 
 
@@ -1849,6 +1907,26 @@ def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:
             + (f"\nNot runnable here (no test needed): {'; '.join(map(str, skip))[:600]}" if skip else ""))
 
 
+def planned_tests(known: dict) -> list[str]:
+    """How the tests of the plan are named: after a case or a criterion that automated tests can check here."""
+    plan, spec = known.get("test_plan") or {}, known.get("task_spec") or {}
+    elsewhere = " ".join(map(str, plan.get("not_runnable") or []))
+    return ([case_test_name(c["id"]) for c in plan.get("cases", []) if c.get("layer") != "browser" and c["id"] not in elsewhere]
+            + [case_test_name(c["id"]) for c in spec.get("acceptance_criteria", []) if c.get("verification") not in ("manual", "browser_check")])
+
+
+def failing_names(result: dict) -> tuple[set[str], set[str]]:
+    """(tests that fail, test files that failed as a whole). A suite that ran out of time names the test it was in; an
+    import error or a failing setUpClass names no test, so every test of that file counts."""
+    output = reports.plain(str(result.get("output", "")))
+    names = set().union(*reports.failing_tests(output)) | set(result.get("must_run") or [])
+    names |= {t["name"] for t in result.get("tests") or [] if t.get("status") in ("FAIL", "ERROR", "timeout")}
+    names |= set(re.findall(r"while running (test\w*)", output))
+    loader = set(re.findall(r"^ERROR: (\w+) \(unittest\.loader\._FailedTest", output, re.M))
+    fixtures = {part for where in re.findall(r"^ERROR: (?:setUp|tearDown)(?:Class|Module) \(([\w.]+)\)", output, re.M) for part in where.split(".")}
+    return names - loader, loader | fixtures
+
+
 def case_test_name(case_id: str) -> str:
     return "test_" + re.sub(r"[^a-z0-9]+", "_", case_id.lower()).strip("_")
 
@@ -1863,18 +1941,31 @@ def test_results(output: str) -> list[dict]:
         if status:
             found.append({"name": m.group(1), "where": m.group(2).rsplit(".", 1)[0],
                           **({"doc": m.group(3).strip()[:160]} if m.group(3) else {}), "status": status.group(1) or status.group(2)})
-    return found[:400]
+    return found[:TESTS_READ]
 
 
+TESTS_READ = 400  # test results kept of one run
 UNEVEN_SOURCE = "ColumnDataSource's columns must be of the same length"
 RELEASE_WAIT = 3.0  # seconds a request waits for a run of the same project that is finishing
 CHECK_HOOKS = Path(__file__).parent / "check_hooks"  # sitecustomize: errors a handler shows in a status Div reach the test output
 
 
+def _partial(error: subprocess.TimeoutExpired) -> str:
+    return reports.plain("".join(part.decode("utf-8", "replace") if isinstance(part, bytes) else (part or "") for part in (error.stdout, error.stderr)))
+
+
+def _finished(error: subprocess.TimeoutExpired) -> list[dict]:
+    """The tests of a suite that ran out of time: those that finished, and the one it was in (status "timeout")."""
+    partial = _partial(error)
+    done = test_results(partial)
+    running = next(((name, where) for name, where in reversed(re.findall(r"^(test\w*) \(([\w.]+)\)", partial, re.M))
+                    if name not in {t["name"] for t in done}), None)
+    return done + ([{"name": running[0], "where": running[1].rsplit(".", 1)[0], "status": "timeout"}] if running else [])
+
+
 def _timeout_report(error: subprocess.TimeoutExpired) -> str:
     """A suite that ran out of time: which test was running when it stopped and which had finished (from the -v output so far)."""
-    partial = "".join(part.decode("utf-8", "replace") if isinstance(part, bytes) else (part or "") for part in (error.stdout, error.stderr))
-    partial = reports.plain(partial)
+    partial = _partial(error)
     done = test_results(partial)
     started = re.findall(r"^(test\w*) \(([\w.]+)\)", partial, re.M)
     running = next((f"{name} ({where})" for name, where in reversed(started) if name not in {t["name"] for t in done}), None)
