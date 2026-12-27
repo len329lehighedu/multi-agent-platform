@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 import os
 import shutil
 import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Condition, Thread
 from uuid import uuid4
@@ -29,7 +31,7 @@ from . import healing
 from . import layout
 from . import reports
 from . import visual
-from .domain import Message, RunRecord, RunStage, RunStatus
+from .domain import Message, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import module_environment_note
 from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
 from .workspaces import (Baseline, Snapshot, file_index, importers, module_files, provided_files, provided_files_note,
@@ -81,6 +83,7 @@ out (a minimum of a quantity that never rises by construction, equality of two t
 the intended effect; "request" when what was asked cannot be done with this data or method (say what can). Never propose weakening
 a scientific check.
 """
+UNNAMED_WAIT = 900  # seconds after which an active run that names no server (saved by an earlier version) counts as stopped
 CONTINUE_LIMIT = 4  # times a developer can let the Builder continue from a failed attempt in one run
 SECOND_OPINIONS = 2  # strong-model readings of a criterion per run; after that the developer is asked
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
@@ -237,24 +240,63 @@ class ModuleBuilder:
         return Snapshot(Path(run.workspace_path) / "snapshot-step")
 
     def can_retry(self, run: RunRecord) -> bool:
-        """A build that stopped while the Builder was writing (a provider error) can be run again from the approved plan."""
-        types = [e.type for e in run.events]
-        return (run.status == RunStatus.FAILED and "plan.approved" in types and run.stage == RunStage.BUILDING
-                and "build.completed" not in types and "build.failed" not in types)
+        """A build or change that stopped before the Builder had written anything can be run again from its start: the
+        approved plan, or the change request."""
+        return self._redo(run) is not None
+
+    def _redo(self, run: RunRecord) -> tuple | None:
+        """What `retry` runs again, with its arguments."""
+        stopped, start = self._stopped(run), self._work_start(run)
+        if stopped is None or start is None or self._wrote(run):
+            return None
+        if start.type == "revision.requested":
+            return self._revise, (start.data.get("number"), start.data.get("request", ""))
+        return (self._build, None) if stopped.type in self.HALTED and run.stage in (RunStage.REVIEW, RunStage.BUILDING) else None
+
+    @staticmethod
+    def _work_start(run: RunRecord) -> RunEvent | None:
+        """What the Builder was last asked for: the approved build, or a change after it."""
+        return next((e for e in reversed(run.events) if e.type in ("plan.approved", "revision.requested")), None)
+
+    def _wrote(self, run: RunRecord) -> bool:
+        start = self._work_start(run)
+        return start is not None and any(e.type == "build.files_written" and e.sequence > start.sequence for e in run.events)
+
+    def _stopped(self, run: RunRecord) -> RunEvent | None:
+        """The failure a run stopped on: failing tests, an exception, or a closed platform. None while it works, waits for
+        an answer, or ended well."""
+        if run.status in (RunStatus.ACTIVE, RunStatus.AWAITING_USER):
+            return None
+        last = next((e for e in reversed(run.events) if e.type in (*self.TERMINAL, *self.HALTED, "build.retried", "revision.requested")
+                     or (e.type == "build.continued" and not e.data.get("auto"))), None)
+        return last if last and last.type in ("build.failed", "revision.failed", *self.HALTED) else None
+
+    def _failure(self, run: RunRecord) -> RunEvent:
+        """The failure to continue from. An exception or a closed platform (HALTED) stops a build or change half
+        way just as failing tests do, so it is read as one of those."""
+        event = next(e for e in reversed(run.events) if e.type in ("build.failed", "revision.failed", *self.HALTED))
+        if event.type not in self.HALTED:
+            return event
+        start = self._work_start(run)
+        change = start.type == "revision.requested"
+        restored = any(e.type == "module.restored" and e.sequence > start.sequence for e in run.events)
+        return RunEvent(event.sequence, "revision.failed" if change else "build.failed", event.created_at,
+                        {"rolled_back": restored and (change or run.kind == "feature"), **({"number": start.data.get("number")} if change else {})})
 
     def retry(self, run_id: str) -> RunRecord:
         self.w.claim(run_id)
         claimed = False
         try:
             run = self.store.get(run_id)
-            if not self.can_retry(run):
-                raise ValueError("only a build that stopped while the Builder was writing can be retried")
+            redo = self._redo(run)
+            if redo is None:
+                raise ValueError("only a build or change that stopped while the Builder was writing can be retried")
             self._claim_project(run)
             claimed = True
             run.append_event("build.retried", {"by": run.created_by})
             run.status = RunStatus.ACTIVE
             self.store.save(run)
-            Thread(target=self._guarded, args=(run_id, self._build, None), daemon=True).start()
+            Thread(target=self._guarded, args=(run_id, *redo), daemon=True).start()
         except Exception:
             self.w.release(run_id)
             if claimed:
@@ -264,17 +306,21 @@ class ModuleBuilder:
 
     # -- continue after a failure ------------------------------------------
 
+    HALTED = ("agent.failed", "run.interrupted")  # stopped by an exception, or by closing the platform, not by its tests
     TERMINAL = ("build.failed", "revision.failed", "build.completed", "revision.completed")
 
     def can_continue(self, run: RunRecord) -> bool:
-        """A build, feature or change that failed its tests can continue from where it stopped: the Builder picks up the
-        attempt (put back from the records when it was rolled back) and fixes it with the diagnosis and the developer's note."""
-        last = next((e for e in reversed(run.events) if e.type in self.TERMINAL or (e.type == "build.continued" and not e.data.get("auto"))), None)
-        if last is None or last.type not in ("build.failed", "revision.failed") or run.status == RunStatus.ACTIVE:
+        """A build, feature or change that failed its tests, or was stopped by an exception or a closed platform after the
+        Builder wrote its files, can continue from where it stopped: the Builder picks up the attempt (put back from the
+        records when it was rolled back) and fixes it with the diagnosis and the developer's note. Only continues after
+        failing tests are counted: a spent budget (live audit, 2026-12-27) must not use them up."""
+        stopped = self._stopped(run)
+        if stopped is None or (stopped.type in self.HALTED and not self._wrote(run)):
             return False
-        if sum(e.type == "build.continued" and not e.data.get("auto") for e in run.events) >= CONTINUE_LIMIT:
+        used = sum(e.type == "build.continued" and not e.data.get("auto") and e.data.get("after") not in self.HALTED for e in run.events)
+        if stopped.type not in self.HALTED and used >= CONTINUE_LIMIT:
             return False
-        if last.data.get("rolled_back"):
+        if self._failure(run).data.get("rolled_back"):
             return self._attempt_dir(run) is not None
         return True
 
@@ -294,11 +340,11 @@ class ModuleBuilder:
                 raise ValueError("this run has no failed attempt to continue from")
             self._claim_project(run)
             claimed = True
-            failure = next(e for e in reversed(run.events) if e.type in ("build.failed", "revision.failed"))
-            run.append_event("build.continued", {"after": failure.type, **({"note": note.strip()[:1000]} if note.strip() else {})})
+            failure = self._failure(run)
+            run.append_event("build.continued", {"after": self._stopped(run).type, **({"note": note.strip()[:1000]} if note.strip() else {})})
             run.status = RunStatus.ACTIVE
             self.store.save(run)
-            Thread(target=self._guarded, args=(run_id, self._continue, (failure.type, note.strip()[:1000])), daemon=True).start()
+            Thread(target=self._guarded, args=(run_id, self._continue_stopped, (failure.type, note.strip()[:1000])), daemon=True).start()
         except Exception:
             self.w.release(run_id)
             if claimed:
@@ -306,11 +352,15 @@ class ModuleBuilder:
             raise
         return run
 
+    def _continue_stopped(self, run_id: str, after: str, note: str) -> None:
+        self._undo_unfinished(self.store.get(run_id), "an unfinished change is put back before it continues")
+        self._continue(run_id, after, note)
+
     def _continue(self, run_id: str, after: str, note: str) -> None:
         run = self.store.get(run_id)
         known = self.w.artifacts(run)
         module = self.module_dir(run)
-        failure = next(e for e in reversed(run.events) if e.type == after)
+        failure = self._failure(run)
         rolled_back = bool(failure.data.get("rolled_back"))
         label = f"revision {failure.data.get('number')}" if after == "revision.failed" else ("feature" if run.kind == "feature" else "build")
         snapshot = self._change_snapshot(run)
@@ -452,7 +502,10 @@ class ModuleBuilder:
     def has_build(self, run: RunRecord) -> bool:
         if run.kind == "change":  # a direct change to an existing module: there is a module, no plan
             return True
-        return any(e.type == "build.completed" or (e.type == "build.failed" and not e.data.get("rolled_back")) for e in run.events)
+        if any(e.type == "build.completed" or (e.type == "build.failed" and not e.data.get("rolled_back")) for e in run.events):
+            return True
+        # Stopped after its files were written (a spent budget): the module is there, so a change can be asked for too.
+        return run.kind == "module" and run.status == RunStatus.FAILED and self._wrote(run)
 
     def module_dir(self, run: RunRecord) -> Path:
         return Path(run.module_path) if run.module_path else Path(run.workspace_path) / "module"
@@ -475,10 +528,10 @@ class ModuleBuilder:
                 raise ValueError("another run in this project is working on the module; wait for it to finish")
             lock = self._lock_file(run.project_id)
             holder = _read_lock(lock)
-            if holder and holder.get("pid") != os.getpid() and _alive(holder.get("pid")):
+            if holder and not self.store.server.ours(holder) and self.store.server.alive(holder):
                 raise ValueError("another platform process is working on this module (run "
                                  f"{str(holder.get('run_id', '?'))[:8]}); wait for it to finish")
-            lock.write_text(json.dumps({"pid": os.getpid(), "run_id": run.id, "since": time.time()}), encoding="utf-8")
+            lock.write_text(json.dumps({**self.store.server.stamp(), "run_id": run.id, "since": time.time()}), encoding="utf-8")
             self._writing.add(run.project_id)
 
     def _release_project(self, project_id: str | None) -> None:
@@ -488,7 +541,7 @@ class ModuleBuilder:
             if project_id:
                 lock = self._lock_file(project_id)
                 holder = _read_lock(lock)
-                if holder and holder.get("pid") == os.getpid():
+                if self.store.server.ours(holder):
                     lock.unlink(missing_ok=True)
 
     def _lock_file(self, project_id: str) -> Path:
@@ -506,27 +559,106 @@ class ModuleBuilder:
         try:
             target(run_id, *(args if args is not None else ()))
         except Exception as error:
+            text = str(error)[:400]
+            try:
+                self._undo_unfinished(self.store.get(run_id), "failed feature" if target == self._build else "the agents stopped part way")
+            except Exception as failure:  # its snapshot stays, and the next try puts the module back first
+                text += f" (the module could not be put back yet: {str(failure)[:200]})"
             run = self.store.get(run_id)
             run.status = RunStatus.FAILED
-            run.append_event("agent.failed", {"agent_id": agent_id, "error": str(error)[:400]})
+            run.append_event("agent.failed", {"agent_id": agent_id, "error": text})
             self.store.save(run)
         finally:
             self._release_project(self.store.get(run_id).project_id)
             self.w.release(run_id)
 
+    def _undo_unfinished(self, run: RunRecord, why: str) -> None:
+        """Put the module back when a feature or change stopped before it was finished: its snapshot still holds the working
+        version, and beginning another change would overwrite the only copy (audit, 2026-12-27: a budget error in a
+        change's repair left the module broken). A new module's build has no earlier version: its files stay."""
+        if self._step_snapshot(run).active:
+            self._restore(run, why, step=True)
+        change = self._change_snapshot(run)
+        if change.active and change.meta().get("why") != "continue build":
+            self._restore(self.store.get(run.id), why)
+
+    # -- a platform that was closed while agents worked ----------------------
+
+    def recover_stopped(self) -> list[str]:
+        """At startup: runs whose server is gone are marked as stopped, with a way on. They used to stay "working" for ever
+        and refuse every request (audit, 2026-12-27). A run of another live server on the same data is left alone."""
+        stopped = []
+        for run in self.store.list():
+            if run.status != RunStatus.ACTIVE or not any(e.type in ("workflow.started", "plan.approved", "revision.requested") for e in run.events):
+                continue  # not working (a run that was only created is active too)
+            if self.store.server.alive(run.process) or (run.process is None and self._maybe_working(run)):
+                continue
+            try:
+                self._mark_closed(run)
+                stopped.append(run.id)
+            except Exception:  # one damaged run must not keep the platform from starting
+                logging.getLogger(__name__).exception("run %s could not be marked as stopped", run.id)
+        return stopped
+
+    def _maybe_working(self, run: RunRecord) -> bool:
+        """A run saved by an earlier version names no server: its module's lock, or a recent event, says it may still work."""
+        holder = _read_lock(self._lock_file(run.project_id)) if run.project_id else None
+        if holder and holder.get("run_id") == run.id:
+            return self.store.server.alive(holder)
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(run.updated_at)).total_seconds() < UNNAMED_WAIT
+
+    def _mark_closed(self, run: RunRecord) -> None:
+        types = {e.type for e in run.events}
+        building = bool(types & {"plan.approved", "revision.requested"})
+        if "plan.ready" in types and not building:  # closed in the moment between the finished plan and its last event
+            run.status = RunStatus.READY_FOR_REVIEW
+            run.append_event("workflow.completed", {"outcome": "plan_ready", "built": False, "artifacts": sorted(self.w.artifacts(run))})
+            self.store.save(run)
+            return
+        if building:
+            last = next((e for e in reversed(run.events) if e.type in ("criterion.answered", "criterion.amended", "build.continued", "revision.requested")), None)
+            if last and last.type == "criterion.answered" and last.data.get("decision") == "accept":
+                question = next(e.data for e in reversed(run.events) if e.type == "criterion.question")
+                self._ask_again(run.id, question, "the platform was closed")
+                return
+            self._put_back_after_close(run)
+            run = self.store.get(run.id)
+        agent = next((e.data.get("agent_id") for e in reversed(run.events) if e.type == "agent.started"), None) or MANAGER
+        run.status = RunStatus.FAILED
+        run.append_event("run.interrupted", {"agent_id": agent, "message": "The platform was closed while the agents were working. Keep going and they pick up where they stopped."})
+        self.store.save(run)
+
+    def _put_back_after_close(self, run: RunRecord) -> None:
+        later = any(other.id != run.id and other.project_id and other.project_id == run.project_id
+                    and any(e.type == "build.files_written" and e.created_at > run.updated_at for e in other.events) for other in self.store.list())
+        try:
+            self._claim_project(run)
+        except ValueError:  # another live server is writing this module now
+            later, claimed = True, False
+        else:
+            claimed = True
+        try:
+            if not later:
+                self._undo_unfinished(run, "the platform was closed")
+                return
+            for snapshot in (self._step_snapshot(run), self._change_snapshot(run)):
+                if snapshot.active:  # another run built on these files since: putting the old ones back would undo its work
+                    kept = snapshot.folder.with_name(f"{snapshot.folder.name}-superseded")
+                    shutil.rmtree(kept, ignore_errors=True)
+                    snapshot.folder.rename(kept)
+        finally:
+            if claimed:
+                self._release_project(run.project_id)
+
     def _build(self, run_id: str) -> None:
+        self._undo_unfinished(self.store.get(run_id), "an unfinished change is put back before the build")
         run = self.store.get(run_id)
         feature = run.kind == "feature"
         label = "feature" if feature else "build"
         module = self.module_dir(run)
         if feature:
             self._change_snapshot(run).begin({"why": "feature"})
-        try:
-            self._build_files(run_id, run, feature, label, module)
-        except Exception:
-            if feature:
-                self._restore(run, "failed feature")
-            raise
+        self._build_files(run_id, run, feature, label, module)  # an exception puts a feature back (_guarded)
 
     def _build_files(self, run_id: str, run: RunRecord, feature: bool, label: str, module: Path) -> None:
         known = self.w.artifacts(run)
@@ -584,6 +716,9 @@ class ModuleBuilder:
         run = self.store.get(run_id)
         version = self._version(run)
         text = checks.render_build_summary(known["task_spec"], qa, files, checks_result, version)
+        skipped = next((e.data.get("reason", "") for e in reversed(run.events) if e.type == "qa.skipped"), "") if qa is None else ""
+        if skipped:
+            text += f"\n\nThe Tester's report was not made ({skipped[:200].rstrip('.')}). The automated checks above passed without it."
         if seen:
             text += "\n\n" + seen
         amended = self._amendments(run)
@@ -607,13 +742,15 @@ class ModuleBuilder:
         self.store.save(run)
 
     def _verify_healing(self, run_id: str, known: dict, checks_result: dict, files: list[str]) -> dict | None:
-        """The Tester's report, retried once on its own; None when it will not validate (the passing build stands)."""
+        """The Tester's report, retried on its own; None when it cannot be had: the build passed its tests and stands. A
+        budget that ran out at this step used to fail the build and roll a finished feature back (audit, 2026-12-27)."""
         for turn in range(healing.AUTO_RETRIES + 1):
             try:
                 return self._verify(run_id, known, checks_result, files)
             except Exception as error:
                 if not healing.retryable(error):
-                    raise
+                    self._emit(run_id, "qa.skipped", {"reason": str(error)[:400]})
+                    return None
                 self._emit(run_id, "agent.retried", {"agent_id": "tester", "step": "verify", "auto": True, "error": str(error)[:400]})
                 if turn == healing.AUTO_RETRIES:
                     self._emit(run_id, "qa.skipped", {"reason": str(error)[:400]})
@@ -717,6 +854,7 @@ class ModuleBuilder:
                                                **({"attempt": str(attempt), "attempt_files": kept} if kept else {})})
 
     def _revise(self, run_id: str, number: int, request: str) -> None:
+        self._undo_unfinished(self.store.get(run_id), "an unfinished change is put back before the next one")
         run = self.store.get(run_id)
         known = self.w.artifacts(run)
         module = self.module_dir(run)
@@ -1442,7 +1580,11 @@ class ModuleBuilder:
                        f"Measured: {question['measured']}. Change the threshold from {question.get('current')} to {question.get('proposed')}.\n\n"
                        "Test files:\n" + self._files_block(module, {p for p in existing if p.startswith("tests/")}, only_in=question["criterion_id"].lower())
                        + "\n\nYour task: edit only the assertion(s) for this criterion so they check the approved threshold. Change nothing else. Return only the files you change (complete content). Reply with the JSON object described in your instructions.")
-            fix = self._builder(run_id, f"{label}: amend {question['criterion_id']}", context, known, initial=False, existing=existing, kind="amend")
+            try:
+                fix = self._builder(run_id, f"{label}: amend {question['criterion_id']}", context, known, initial=False, existing=existing, kind="amend")
+            except Exception as error:  # nothing was changed yet, and going on without it would lose the developer's decision
+                self._ask_again(run_id, question, str(error)[:300])
+                return
             self._apply(run_id, module, fix, f"{label}: amend {question['criterion_id']}")
             self._emit(run_id, "criterion.amended", {k: question.get(k) for k in ("criterion_id", "measured", "current", "proposed")})
         else:
@@ -1450,6 +1592,14 @@ class ModuleBuilder:
         result, file_set = self._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, label, allow_question=False)
         result, _ = self._keep_fixing(run_id, module, known, result, file_set, label)
         self._finish_build(run_id, module, known, result, feature, restorable)
+
+    def _ask_again(self, run_id: str, question: dict, why: str) -> None:
+        run = self.store.get(run_id)
+        run.append_message(Message.create("agent", f"The new threshold for {question['criterion_id']} could not be put into its test yet ({why.rstrip('.')}). "
+                                          "Nothing was changed; answer the question again to go on.", agent_id=MANAGER))
+        run.append_event("criterion.question", question)
+        run.status = RunStatus.AWAITING_USER
+        self.store.save(run)
 
     @staticmethod
     def _amendments(run: RunRecord) -> list[dict]:
@@ -1923,11 +2073,3 @@ def _read_lock(lock: Path) -> dict | None:
         return json.loads(lock.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-
-
-def _alive(pid) -> bool:
-    try:
-        os.kill(int(pid), 0)
-    except (OSError, TypeError, ValueError):
-        return False
-    return True

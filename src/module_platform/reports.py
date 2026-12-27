@@ -140,7 +140,7 @@ def run_report(run: RunRecord) -> dict:
     by_agent: dict[str, float] = defaultdict(float)
     for row in rows:
         by_agent[row["agent"]] += row["cost_usd"]
-    outcome = next((e.type for e in reversed(run.events) if e.type in ("build.completed", "build.failed", "plan.ready", "agent.failed")), "in progress")
+    outcome = next((e.type for e in reversed(run.events) if e.type in ("build.completed", "build.failed", "plan.ready", "agent.failed", "run.interrupted")), "in progress")
     return {
         "run_id": run.id, "project_id": run.project_id, "kind": run.kind, "goal": run.goal[:160], "outcome": outcome,
         "replayed": replayed, "priced": priced, "cost_usd": round(sum(r["cost_usd"] for r in rows), 6),

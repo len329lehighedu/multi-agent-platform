@@ -235,10 +235,16 @@ class Snapshot:
         self._manifest = self.folder / "manifest.json"
 
     def begin(self, meta: dict | None = None) -> None:
-        import json
         shutil.rmtree(self.folder, ignore_errors=True)
         (self.folder / "files").mkdir(parents=True)
-        self._manifest.write_text(json.dumps({"files": {}, "meta": meta or {}}), encoding="utf-8")
+        self._write({"files": {}, "meta": meta or {}})
+
+    def _write(self, data: dict) -> None:
+        """In one step: a platform closed half way must not leave a manifest that cannot be read, and with it no way back."""
+        import json
+        temporary = self._manifest.with_suffix(".tmp")
+        temporary.write_text(json.dumps(data), encoding="utf-8")
+        temporary.replace(self._manifest)
 
     @property
     def active(self) -> bool:
@@ -253,7 +259,6 @@ class Snapshot:
 
     def record(self, module: Path, paths) -> None:
         """Keep the original of each path before its first change (or note that it did not exist)."""
-        import json
         if not self.active:
             return
         data = self._read()
@@ -268,7 +273,7 @@ class Snapshot:
                 data["files"][path] = "present"
             else:
                 data["files"][path] = "absent"
-        self._manifest.write_text(json.dumps(data), encoding="utf-8")
+        self._write(data)
 
     def keep_attempt(self, module: Path, dest: Path) -> list[str]:
         """Copy what the change wrote (the current content of every recorded file) to `dest`, before an undo.
