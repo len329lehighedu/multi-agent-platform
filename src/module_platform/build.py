@@ -2323,8 +2323,10 @@ def failing_set(result: dict) -> frozenset:
 
 
 def repair_purpose(label: str) -> str:
-    """The first repairs of a failure are ordinary; those of the self-fix loop or a continue follow repairs that did not help."""
-    return "hard_repair" if "(self-fix" in label or "(continued" in label else "repair"
+    """The first repairs, and the first self-fix with its diagnosis, are ordinary. What still fails then is hard: the fast model
+    went round five times on four failures of its own making (live, 2026-12-27) where the strong one needs a call or two."""
+    round_ = re.search(r"\(self-fix (\d+)\)", label)
+    return "hard_repair" if "(continued" in label or (round_ and int(round_.group(1)) >= 2) else "repair"
 
 
 def failure_digest(output: str) -> str:

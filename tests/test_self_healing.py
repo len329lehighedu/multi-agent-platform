@@ -244,6 +244,11 @@ class HealingRules(unittest.TestCase):
         self.assertEqual({"artifact": {"covers": ["AC1"]}}, loads_lenient('{"artifact": {"covers": ["AC1"]}}}'))
         self.assertEqual({"a": 1}, loads_lenient('Here it is: {"a": 1}\nThanks!}'))
 
+    def test_what_the_first_rounds_could_not_fix_is_a_hard_repair(self):
+        from module_platform.build import repair_purpose
+        self.assertEqual([repair_purpose(f"feature{label}") for label in ("", " (self-fix 1)", " (self-fix 2)", " (self-fix 5)", " (continued)", " (continued) (self-fix 1)")],
+                         ["repair", "repair", "hard_repair", "hard_repair", "hard_repair", "hard_repair"])
+
     def test_a_forgotten_last_brace_is_added(self):
         """Live (2026-12-22): the Tester's ruling was right and complete but for its last brace, and was thrown away."""
         from module_platform.providers.base import loads_lenient

@@ -6,7 +6,7 @@ Models by tier: the agent manifest marks each agent "fast" or "strong".
 Fixing a build (request metadata `purpose`) uses the agent's own tier unless one of these names a model, at
 CLAUDE_EFFORT_REPAIR (default low):
   diagnosis   -> CLAUDE_MODEL_DIAGNOSIS    why tests still fail, and whether a criterion is reachable
-  hard_repair -> CLAUDE_MODEL_HARD_REPAIR  repairs after the first rounds did not help
+  hard_repair -> CLAUDE_MODEL_HARD_REPAIR  repairs after the first rounds did not help (default: the strong model)
   any of them -> CLAUDE_MODEL_REPAIR       every repair, the first ones too
 
 Every call is priced from its real usage and added to a persistent ledger. Calls stop with a
@@ -164,7 +164,8 @@ class AnthropicProvider:
         model = self._model_for(tier)
         effort = os.getenv(f"CLAUDE_EFFORT_{tier.upper()}", EFFORT[tier])
         purpose = request.metadata.get("purpose")
-        repair_model = (os.getenv(f"CLAUDE_MODEL_{purpose.upper()}") or os.getenv("CLAUDE_MODEL_REPAIR")) if purpose in PURPOSES else None
+        repair_model = (os.getenv(f"CLAUDE_MODEL_{purpose.upper()}") or os.getenv("CLAUDE_MODEL_REPAIR")
+                        or (self._model_for("strong") if purpose == "hard_repair" else None)) if purpose in PURPOSES else None
         if repair_model:
             model, effort = repair_model, os.getenv("CLAUDE_EFFORT_REPAIR", "low")
         big = str(request.metadata.get("key", "")).startswith("file_set")

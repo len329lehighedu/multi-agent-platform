@@ -125,7 +125,7 @@ class AnthropicProviderTests(unittest.TestCase):
             for purpose in ("diagnosis", "repair", "hard_repair"):
                 provider.generate(repair(purpose))
         same, sonnet, build = client.calls[:3]
-        self.assertEqual([c["model"].split("-")[1] for c in client.calls[3:]], ["sonnet", "haiku", "haiku"])
+        self.assertEqual([c["model"].split("-")[1] for c in client.calls[3:]], ["sonnet", "haiku", "sonnet"])  # what the first rounds could not fix goes to the strong model
         self.assertEqual((same["model"], same["output_config"]["effort"]), ("claude-haiku-5-5", "medium"))
         self.assertEqual((sonnet["model"], sonnet["output_config"]["effort"]), ("claude-sonnet-5-5", "low"))
         self.assertNotIn("thinking", sonnet)  # Sonnet 5.5 answers 400 to disabled thinking
