@@ -192,7 +192,7 @@ option { background: var(--panel); }
 /* ---------- project console ---------- */
 /* The conversation sits on the console's matte ground, like a transcript; the workspace is the one
    raised white panel, the instrument beside it. */
-.console { display: flex; flex-direction: column; height: calc(100vh - var(--top)); background: var(--panel); }
+.console { display: flex; flex-direction: column; height: calc(100vh - var(--top) - var(--notice, 0px)); background: var(--panel); }
 .runbar { display: flex; align-items: center; gap: 20px; padding: 10px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .runbar-tools { display: flex; align-items: center; gap: 2px; flex: none; margin: -4px 0 -4px -10px; padding-right: 14px; border-right: 1px solid var(--line); }
 .tool-btn { position: relative; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--muted); transition: background .15s var(--ease), color .15s var(--ease), border-color .15s var(--ease); }
@@ -590,6 +590,13 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 .brief-hint { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 13px; }
 .brief-actions button:disabled { opacity: .45; cursor: not-allowed; }
 
+.change-why { color: var(--muted); }
+.plan-stale { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--amber-line); border-radius: 8px; background: #fff; font-size: 13.5px; }
+.plan-stale p { margin: 0; color: #4d3200; }
+.plan-stale-files { margin: 4px 0 6px; padding-left: 18px; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.plan-stale-files:empty { display: none; }
+.plan-stale .plan-stale-next { color: var(--muted); font-size: 12.5px; }
+
 /* The new-run guide: a few words on what helps, and starters that only fill the box. */
 .empty.guide { max-width: 440px; margin-top: 7%; text-align: left; }
 .empty.guide h2 { font-size: 20px; }
@@ -671,6 +678,58 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 .editor-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-bottom: 1px solid var(--amber-line); background: var(--amber-soft); }
 .editor-conflict p { flex: 1 1 260px; margin: 0; color: #4d3200; font-size: 13.5px; }
 .editor-conflict-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* The loop, small and quiet: where this folder is in Get latest, Prompt, Pull request, Review. */
+.team-loop { display: flex; flex-wrap: wrap; align-items: center; gap: 0; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.team-loop li { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 99px; white-space: nowrap; cursor: default; }
+.team-loop li + li::before { content: ""; width: 10px; height: 1px; margin: 0 6px 0 -8px; background: var(--line-2); }
+.team-loop li[aria-current="step"] { background: var(--blue-soft); color: var(--blue-ink); font-weight: 650; }
+.team-strip[data-tone=green] .team-icon { color: var(--green); }
+.team-link { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.team-link .icon { width: 13px; height: 13px; vertical-align: 0; }
+#team-mates-toggle .count { margin-left: 2px; color: var(--muted); font-weight: 650; }
+.team-mates { flex: 1 1 100%; order: 10; padding: 6px 0 4px; }
+.team-mates-note { margin: 0 0 6px; color: var(--muted); font-size: 13px; }
+.team-mates-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.mate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.mate-text { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.mate-facts { display: block; color: var(--muted); font-size: 12.5px; }
+.mate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+
+/* A teammate's version in the workspace: impossible to mistake for one's own. */
+.review-bar { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; padding: 10px 16px; border-bottom: 1px solid #c9b8f0; background: #f4f0fd; color: #3b2a6b; }
+.review-bar > .icon { margin-top: 3px; color: var(--agent-researcher); }
+.review-text { flex: 1 1 260px; min-width: 0; }
+.review-title { margin: 0; font-weight: 650; font-size: 14px; overflow-wrap: anywhere; }
+.review-detail { margin: 2px 0 0; font-size: 13px; }
+.review-more { margin-top: 6px; font-size: 12.5px; }
+.review-more summary { cursor: pointer; font-weight: 600; }
+.review-more pre { max-height: 160px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; border-radius: 6px; background: #fff; font: 12px/1.5 var(--mono); white-space: pre-wrap; }
+.reviewing .module-panel { box-shadow: inset 0 0 0 3px #c9b8f0; }
+
+/* Pull request dialog. */
+#share-pr-title, #share-description { width: 100%; padding: 9px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: #fff; font: 15px var(--sans); }
+#share-description { font-size: 14px; line-height: 1.5; resize: vertical; }
+#share-pr-title:focus, #share-description:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-ring); }
+.share-files { margin-top: 14px; }
+.share-other { margin-top: 12px; font-size: 13px; }
+.share-other summary { width: fit-content; color: var(--muted); font-weight: 600; cursor: pointer; }
+.share-direct { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--ink); cursor: pointer; }
+.share-direct input { margin: 0; accent-color: var(--blue); }
+.confirm-icon.done { color: var(--green); background: var(--green-soft); }
+#share-done-title:focus { outline: none; }
+#share-done-link[hidden] { display: none; }
+
+/* Problem report: on every failure card, and in the run bar. */
+.report-line { margin-top: 8px; }
+.report-link { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.report-link .icon { width: 14px; height: 14px; vertical-align: 0; }
+.report-btn { flex: none; }
+
+/* The provider in use is not the one wanted: a plain, lasting line under the top bar. */
+.provider-notice { display: flex; align-items: flex-start; gap: 10px; padding: 9px 24px; border-bottom: 1px solid var(--amber-line); background: var(--amber-soft); color: #4d3200; font-size: 13.5px; }
+.provider-notice .icon { margin-top: 2px; color: var(--amber); }
+.provider-notice p { margin: 0; max-width: 110ch; }
 
 @media (max-width: 1200px) {
   .home-grid { grid-template-columns: 300px minmax(0, 1fr); }

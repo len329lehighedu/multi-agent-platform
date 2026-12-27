@@ -165,37 +165,58 @@ Most people type a thin prompt and are not sure yet what they want. A new run no
   "Looks right, make the plan" (confirm).
 - A chat message while the brief is open goes out as refine, with the form's current choices and the text
   as notes, so typing never throws the ticks away.
-- What the developer changes is stored per run in localStorage (only what they touched), so a reload keeps
-  it and the next round keeps their answers to questions it still asks. A question they were unsure about
-  takes the new recommendation. Confirming clears it.
+- The brief on `GET /runs/{id}` carries what was sent before (`answers`, `unsure`, `other`, and `selected`
+  on features), so the next round shows the developer's answers on any computer. localStorage only keeps
+  edits not sent yet in this round, so a reload loses nothing. A question they were unsure about takes the
+  new recommendation. Each question's own answer travels as `other`. From round 2, the server's
+  `changes` (text and why) are shown when present, and otherwise the console works them out.
 - After confirm the tab reads as a short record: the features kept and dropped, each answer, the notes.
 
 ## Team work on a shared module repo (December 2026)
 
-A module can live in its own GitHub repo, cloned next to the platform (contract:
-docs/team-and-setup-design.md). The console speaks plainly: "Get latest", "Share my changes",
-"2 new from the team". Git terms only appear under Details.
+Four students, no subscription each, working the way a coding agent does: get latest, prompt, open a pull
+request on the module's GitHub repo, review, merge (contract: docs/team-and-setup-design.md, "The loop").
+The words stay plain: "Get latest", "Open a pull request", "2 new from the team". Git terms only appear
+under Details.
 
-- New module has two more ways to start. "Open from GitHub" takes a pasted repo link (an https or SSH
-  link) and posts `/projects/clone`. "Open a folder" lists what `GET /module-folders` finds, tagged
-  "Already open here", "Shared on GitHub" or "No flask_app.py", and also takes a typed path. A folder that
-  is already a project just opens it.
-- A quiet strip under the run bar shows where the module stands, from `GET /projects/{id}/team`. It reads
-  "Up to date with the team", "2 new from the team" (the first author and subject, the rest folded),
-  "3 changes not shared yet", or both. It turns amber when GitHub could not be reached and red for
-  changes that touch the same lines. It is checked with `fetch=1` when a linked project opens and on
-  "Check for updates", without fetch after a build, a change or a saved file, and never in a loop.
-- Buttons follow the actions map. Get latest, Combine and Share my changes appear when their action is
-  `ok`. When a button that would matter here is off, its `why` is shown instead, in the server's words.
-- Share my changes opens a dialog that lists the changed files with checkboxes. A blocked file (a secret,
-  a large file) cannot be ticked and shows its reason. There is a one-line message field, and the module's
-  checks run before anything is shared.
-- A module that lives in the platform gets "Share with my team", a two-step dialog: create an empty
-  GitHub repo with every box unticked, then paste its link. That posts `/team/publish`.
-- Saving a file that changed underneath (409) keeps what was typed. "Load the new version" shows the
-  file as it is now, then "Put my text back" or "Copy my text".
-- When the run reports that the platform was closed during it, or that the module changed since the
-  plan, the server's message shows in an amber notice above the composer.
+- New module has two more ways to start. "Open from GitHub" takes a pasted repo link (https or SSH) and
+  posts `/projects/clone`. "Open a folder" lists `GET /module-folders`, each tagged "Already open here",
+  "Shared on GitHub" or "No flask_app.py", and also takes a typed path.
+- A quiet strip under the run bar comes from `GET /projects/{id}/team`. On a linked project it starts with
+  the loop as four small steps (Get latest, Prompt, Pull request, Review), with the current one marked, so
+  a newcomer sees the shape without a tutorial. It then reads one of:
+  - "Up to date with the team"
+  - "2 new from the team" (first author and subject, the rest folded)
+  - "3 changes not shared yet", with Open a pull request
+  - "Your pull request is open" with its link, and Update the pull request when there are newer changes
+  - "main has moved", with Bring it in (combine)
+  - "Merged. Get latest to go back to main."
+
+  It turns amber when GitHub cannot be reached and red on a conflict. A button shows only when its action
+  is `ok`; otherwise the server's `why` appears. Checked with `fetch=1` when a linked project opens and on
+  the refresh button, and without fetch after a build, a change or a saved file. Never in a loop.
+- Open a pull request is a dialog. The title and description come from `team/share-draft`; the files have
+  checkboxes, with the draft's paths ticked and blocked files left out with their reason. One button sends
+  it. "Send straight to the shared version (main)" is a small choice folded under "Other ways to share".
+  The result step links to GitHub: either the pull request itself, or GitHub's page with everything filled
+  in and "one step left".
+- Teammates' work (`team/branches`, hidden when the endpoint is missing) lists open pull requests with
+  who, what, the number of files and when. "Try it" starts a review (`POST team/review`): its checks and
+  its preview, in the Module tab, under a violet bar that says whose version it is, that Files and Checks
+  still show one's own folder, and "Close their version" (`DELETE`). "Open on GitHub" opens the compare page.
+- A module that lives in the platform gets "Share with my team", a two-step publish dialog.
+- Saving a file that changed underneath (409) keeps what was typed. "Load the new version", then "Put my
+  text back" or "Copy my text".
+- Every message says what happened, whether the work is safe, and the next step. A refusal (409) adds
+  that nothing was changed; other errors do not claim it.
+
+Help when something goes wrong: every failure card ends with "Get a problem report" (from
+`/runs/{id}/problem-report`, no keys in it) and one line saying to send the file to whoever is helping.
+The run bar has the same download as an icon. A plan older than the module (`plan.stale`, or `stale` on
+the run) shows its message and files at the approve button; approving stays allowed. A run the platform
+was closed during (`run.interrupted`) shows its message above the composer, next to the usual recovery
+card. When `/config` returns a `notice` (the wanted provider is not in use, for example no API key so runs
+replay a recorded demo), an amber line under the top bar says so on every page.
 
 ## Accessibility
 

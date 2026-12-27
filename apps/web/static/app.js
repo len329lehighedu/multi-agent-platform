@@ -440,6 +440,7 @@ async function loadRecovery() {
 function setPhase(phase, hint = '') {
   state.phase = phase;
   if (phase !== 'running') setWorking(null, false); // nobody works while the run waits, stops or is done
+  else setRunNotice('');
   state.failure = state.pendingFailure;
   state.pendingFailure = null;
   const locked = phase === 'running' || phase === 'plan' || phase === 'failed' || phase === 'criterion';
@@ -607,6 +608,13 @@ function ensurePreview(restart) {
 }
 
 async function doEnsurePreview(restart) {
+  if (team.review) {
+    const url = team.review.preview?.url || team.review.url;
+    $('#preview-state').textContent = 'teammate\u2019s version';
+    previewNote(url ? '' : team.review.preview?.message || 'Their version did not start. Close it and look at the pull request on GitHub instead.');
+    if (url && ($('#module-frame').getAttribute('src') !== url || restart)) $('#module-frame').src = url;
+    return;
+  }
   if (!state.projectId || !(state.project?.versions || state.project?.files)) {
     $('#module-frame').removeAttribute('src');
     previewNote('No module yet. Describe one in the chat and approve the plan; it appears here once it is built and tested.');
@@ -1163,9 +1171,12 @@ function handle(event) {
       break;
     }
     case 'run.interrupted':
+      setRunNotice(data.message || 'The platform was closed while this run was working. Your files are safe; keep going to pick up where it stopped.');
+      addTimeline('The platform was closed during this run', 'amber', data.message);
+      break;
     case 'plan.stale':
-      setRunNotice(data.message);
-      addTimeline(data.message || (event.type === 'plan.stale' ? 'The module changed since the plan was made' : 'The platform was closed during this run'), 'amber');
+      setStale(data);
+      addTimeline('The module changed since this plan was made', 'amber', data.message);
       break;
     case 'brief.confirmed':
       if (state.brief) state.brief.status = 'confirmed';
@@ -1238,6 +1249,7 @@ function handle(event) {
       break;
     case 'plan.approved':
       state.approved = true;
+      setStale(null);
       setPhase('running');
       addTimeline('You approved the plan', 'blue', 'The Builder starts writing the module.');
       break;
@@ -1417,20 +1429,27 @@ function dropDraft() {
   try { localStorage.removeItem(briefKey()); } catch { /* nothing stored */ }
 }
 
-// What the form shows: the developer's own changes where they still fit this round, else the brief's defaults.
-// A question they were unsure about takes the agents' new recommendation.
+// What the form shows. The brief carries what was sent before (answers, other, features' selected); the local
+// draft only holds edits not sent yet in this round. A question the developer was unsure about takes the new
+// recommendation. A server that does not echo answers yet falls back to the draft of the round before.
 function briefChoices(brief) {
-  const draft = loadDraft();
-  const sameRound = draft.round === brief.round;
+  const stored = loadDraft();
+  const sameRound = stored.round === brief.round;
+  const echoes = brief.answers !== undefined;
+  const draft = sameRound || !echoes ? stored : {};
+  const sentUnsure = new Set([...(brief.unsure || []), ...(!echoes && !sameRound ? stored.unsure || [] : [])]);
   const features = Object.fromEntries(brief.features.map((f) => [f.id, draft.features && f.id in draft.features ? draft.features[f.id] : !!f.selected]));
   const answers = {};
   brief.questions.forEach((q) => {
     const known = new Set(q.options.map((o) => o.value));
-    const mine = draft.answers?.[q.id] && !(draft.unsure || []).includes(q.id) ? draft.answers[q.id].filter((v) => known.has(v)) : null;
-    answers[q.id] = mine ?? q.recommended.filter((v) => known.has(v));
+    const pick = (values) => (values ? values.filter((v) => known.has(v)) : null);
+    const mine = sameRound ? pick(draft.answers?.[q.id]) : null;
+    const sent = sentUnsure.has(q.id) ? null : pick(echoes ? brief.answers[q.id] : draft.answers?.[q.id]);
+    answers[q.id] = mine ?? sent ?? q.recommended.filter((v) => known.has(v));
     if (!q.multiple) answers[q.id] = answers[q.id].slice(0, 1);
   });
-  return { features, answers, other: draft.other || {}, unsure: sameRound ? draft.unsure || [] : [], notes: sameRound ? draft.notes || '' : '' };
+  const other = { ...(echoes ? brief.other || {} : {}), ...(draft.other || {}) };
+  return { features, answers, other, unsure: sameRound ? draft.unsure || [] : [], notes: sameRound ? draft.notes || '' : '' };
 }
 
 function briefTag(text, tone) {
@@ -1621,14 +1640,17 @@ function renderBrief() {
   body.append(understood);
 
   const before = state.briefs[brief.round - 1];
-  if (before && !confirmed) {
+  if ((before || brief.changes?.length) && brief.round > 1 && !confirmed) {
     const changes = briefSection(`What changed since round ${brief.round - 1}`);
-    const items = briefChanges(before, brief);
+    const written = (brief.changes || []).filter((c) => c?.text);
+    const items = written.length ? written.map((c) => ['edit', c.text, c.why]) : before ? briefChanges(before, brief) : [];
     const list = el('ul', 'brief-changes');
     if (!items.length) list.append(el('li', 'muted', 'No changes to the features or questions. Your choices are kept.'));
-    items.forEach(([name, text]) => {
+    items.forEach(([name, text, why]) => {
       const item = el('li');
-      item.append(icon(name), el('span', '', text));
+      const words = el('span', '', text);
+      if (why) words.append(el('span', 'change-why', ` ${why}`));
+      item.append(icon(name), words);
       list.append(item);
     });
     changes.append(list);
@@ -1739,8 +1761,7 @@ function questionText(id) {
 // said: a chat message sent while the brief is open; it travels as notes with the form's choices.
 async function submitBrief(action, said = '') {
   const choices = collectBrief();
-  const ownAnswers = Object.entries(choices.other).map(([id, text]) => `My answer to “${questionText(id)}”: ${text}`);
-  const notes = [said, choices.notes, ...ownAnswers].filter(Boolean).join('\n').slice(0, 4000);
+  const notes = [said, choices.notes].filter(Boolean).join('\n').slice(0, 4000);
   state.briefBusy = action;
   renderBrief();
   setPhase('running');
@@ -1771,10 +1792,21 @@ function openBrief() {
 }
 
 /* ---------- team: a module shared through its own GitHub repo ---------- */
-// GET /projects/{id}/team says where the module stands against the team's repo and which buttons may run
-// (actions: {ok, why}). It is checked when a project opens and on the button, never in a loop.
-const team = { state: null, busy: null, folders: [] };
+// The loop: Get latest, prompt, open a pull request, review, merge on GitHub. GET /projects/{id}/team says
+// where the folder stands and which buttons may run (actions: {ok, why}); it is checked when a project opens
+// and on the button, never in a loop. Plain words first; git terms only under Details.
+const team = { state: null, busy: null, folders: [], branches: null, review: null, draft: null };
 const CHANGE_WORD = { modified: 'Changed', added: 'New', untracked: 'New', deleted: 'Deleted', renamed: 'Renamed' };
+
+// A refusal (409) means the platform did nothing, so it is safe to say so; any other error, it is not.
+const refused = (error, text) => (error.status === 409 ? text : '');
+
+function githubWeb(remote) {
+  if (!remote) return null;
+  const ssh = remote.match(/^git@github\.com:(.+?)(\.git)?$/);
+  const web = ssh ? `https://github.com/${ssh[1]}` : remote.replace(/\.git$/, '');
+  return web.startsWith('https://github.com/') ? web : null;
+}
 
 function teamButton(action, label, iconName, primary) {
   const button = el('button', `${primary ? 'primary' : 'ghost'} small`);
@@ -1783,6 +1815,22 @@ function teamButton(action, label, iconName, primary) {
   button.disabled = !!team.busy;
   button.addEventListener('click', () => runTeamAction(action));
   $('#team-actions').append(button);
+}
+
+function teamLink(url, label) {
+  const link = el('a', 'team-link');
+  Object.assign(link, { href: url, target: '_blank', rel: 'noopener' });
+  link.append(label, icon('external'));
+  return link;
+}
+
+// Which step of the loop the folder is at, for the small steps on a linked project.
+function loopStep(t) {
+  const pr = t.pull_request;
+  if (pr?.merged || (!t.work_branch && t.behind)) return 'latest';
+  if (t.work_branch && pr) return 'review';
+  if ((t.changes?.length || 0) + (t.ahead || 0)) return 'pr';
+  return 'prompt';
 }
 
 function renderTeam() {
@@ -1798,6 +1846,8 @@ function renderTeam() {
   $('#team-more').hidden = true;
   strip.dataset.tone = '';
   $('#team-check').disabled = !!team.busy;
+  const linked = t.linked && t.repo !== false && t.git_installed !== false;
+  $('#team-loop').hidden = !linked;
 
   if (!t.linked) {
     text.textContent = 'This module is only on this computer.';
@@ -1808,22 +1858,34 @@ function renderTeam() {
   } else {
     $('#team-check').hidden = false;
     $('#team-details').hidden = false;
-    $('#team-git').textContent = [t.branch && `Branch ${t.branch}`, t.remote_url, t.repo ? `${t.ahead || 0} ahead, ${t.behind || 0} behind${t.diverged ? ', diverged' : ''}` : '',
-      t.path].filter(Boolean).join(' \u00b7 ');
+    $('#team-git').textContent = [t.work_branch ? `On branch ${t.work_branch}` : t.branch && `On ${t.branch}`, t.remote_url,
+      t.repo ? `${t.ahead || 0} ahead, ${t.behind || 0} behind${t.diverged ? ', diverged' : ''}` : '', t.path].filter(Boolean).join(' \u00b7 ');
     if (t.git_installed === false) {
-      text.textContent = 'Git is not installed on this computer, so the team buttons are off.';
+      text.textContent = 'Git is not installed on this computer, so the team buttons are off. Your files are fine.';
+      whys.push('Install Git from git-scm.com, restart the platform, then press the refresh button here.');
       strip.dataset.tone = 'amber';
     } else if (t.repo === false) {
-      text.textContent = 'This folder is not shared through Git, so there is nothing to get or share.';
+      text.textContent = 'This folder is not connected to a GitHub repo yet, so there is nothing to get or share. Your files are fine.';
     } else {
+      const pr = t.pull_request;
       const unshared = (t.changes?.length || 0) + (t.ahead || 0);
-      const parts = [];
-      if (t.behind) parts.push(`${t.behind} new from the team`);
-      if (unshared) parts.push(`${plural(unshared, 'change')} not shared yet`);
-      text.textContent = parts.join(' \u00b7 ') || 'Up to date with the team';
+      if (pr?.merged) {
+        text.textContent = 'Merged. Get latest to go back to main.';
+        strip.dataset.tone = 'green';
+      } else if (t.work_branch && pr) {
+        text.replaceChildren(pr.created ? 'Your pull request is open' : 'Your pull request is ready to open on GitHub',
+          ' ', teamLink(pr.url, pr.created ? 'View it' : 'Finish it on GitHub'));
+        if (unshared) text.append(el('span', 'team-when', ` \u00b7 ${plural(unshared, 'newer change')} not in it yet`));
+        if (actions.combine?.ok) text.append(el('span', 'team-when', ' \u00b7 main has moved'));
+      } else {
+        const parts = [];
+        if (t.behind) parts.push(`${t.behind} new from the team`);
+        if (unshared) parts.push(`${plural(unshared, 'change')} not shared yet`);
+        text.textContent = parts.join(' \u00b7 ') || 'Up to date with the team';
+      }
       if (t.fetched_at && !t.fetch_error) text.append(el('span', 'team-when', ` \u00b7 checked ${ago(t.fetched_at)}`));
-      if (t.behind) strip.dataset.tone = 'blue';
-      if (t.incoming?.length) {
+      if (t.behind && !t.work_branch) strip.dataset.tone = 'blue';
+      if (t.incoming?.length && !pr?.merged) {
         const [first, ...rest] = t.incoming;
         $('#team-more-summary').textContent = `${first.author}: ${first.subject}${rest.length ? `, and ${rest.length} more` : ''}`;
         $('#team-incoming').replaceChildren(...t.incoming.map((c) => {
@@ -1834,22 +1896,30 @@ function renderTeam() {
         $('#team-more').hidden = false;
       }
       if (t.fetch_error) {
-        whys.push(`Could not check GitHub: ${t.fetch_error}`);
+        whys.push(`Could not reach GitHub, so this may be out of date. Your files are safe. ${t.fetch_error}`);
         strip.dataset.tone = 'amber';
       }
       if (t.conflicts?.length) strip.dataset.tone = 'red';
       if (actions.pull?.ok) teamButton('pull', 'Get latest', 'download', true);
-      if (actions.combine?.ok) teamButton('combine', 'Combine', 'merge', true);
-      if (actions.combine?.ok) whys.push('You and the team both changed the module. Combine puts the two together and runs the checks.');
-      if (actions.share?.ok) teamButton('share', 'Share my changes', 'up', !actions.pull?.ok && !actions.combine?.ok);
-      // Say why a button that would matter here is off, in the server's words.
-      if (t.behind && !t.diverged && blocked('pull')) whys.push(blocked('pull'));
+      if (actions.combine?.ok) {
+        teamButton('combine', t.work_branch ? 'Bring it in' : 'Combine', 'merge', !actions.pull?.ok);
+        whys.push(t.work_branch ? 'Teammates changed the shared version (main) since you started. Bring it in so your pull request stays up to date; the checks run again.'
+          : 'You and the team both changed the module. Combine puts the two together and runs the checks.');
+      }
+      if (actions.share?.ok) teamButton('share', t.work_branch && pr ? 'Update the pull request' : 'Open a pull request', 'up', !actions.pull?.ok && !actions.combine?.ok);
+      if (t.behind && !t.diverged && !t.work_branch && blocked('pull')) whys.push(blocked('pull'));
       if (t.diverged && blocked('combine')) whys.push(blocked('combine'));
       if (unshared && !t.behind && blocked('share')) whys.push(blocked('share'));
     }
+    const step = loopStep(t);
+    document.querySelectorAll('#team-loop li').forEach((li) => {
+      if (li.dataset.step === step) li.setAttribute('aria-current', 'step');
+      else li.removeAttribute('aria-current');
+    });
   }
   if (team.busy) whys.splice(0, whys.length, team.busy);
   $('#team-why').textContent = [...new Set(whys)].join(' ');
+  renderBranches();
 }
 
 // quiet: a background refresh hides the strip if the team endpoint is not there; a button press says why.
@@ -1857,6 +1927,7 @@ async function loadTeam(fetchRemote = false, quiet = true) {
   const project = state.project;
   if (!project || (!project.external && !project.files)) {
     team.state = null;
+    team.branches = null;
     renderTeam();
     return;
   }
@@ -1876,10 +1947,59 @@ async function loadTeam(fetchRemote = false, quiet = true) {
     team.busy = null;
   }
   renderTeam();
+  if (team.state?.linked && team.state.repo !== false) loadBranches(project.id);
 }
 
-const TEAM_BUSY = { pull: 'Getting the team\u2019s changes\u2026', combine: 'Combining your work with the team\u2019s and running the checks\u2026' };
-const TEAM_DONE = { pull: 'You have the latest from the team', combine: 'Combined with the team\u2019s work. The checks passed.' };
+// Teammates' open work. The backend may add this last: without the endpoint the button stays hidden.
+async function loadBranches(projectId) {
+  try {
+    const result = await api(`/api/v1/projects/${projectId}/team/branches`);
+    if (state.project?.id !== projectId) return;
+    team.branches = Array.isArray(result) ? result : result.items || result.branches || [];
+  } catch {
+    team.branches = null;
+  }
+  renderBranches();
+}
+
+function renderBranches() {
+  const list = team.branches;
+  const toggle = $('#team-mates-toggle');
+  toggle.hidden = !team.state?.linked || !list;
+  if (!list) {
+    $('#team-mates').hidden = true;
+    return;
+  }
+  $('#team-mates-count').textContent = list.length;
+  const web = githubWeb(team.state?.remote_url);
+  const base = team.state?.default_branch || 'main';
+  $('#team-mates-list').replaceChildren(...(list.length ? list.map((b) => {
+    const item = el('li', 'mate');
+    const words = el('div', 'mate-text');
+    words.append(el('b', '', b.author || 'A teammate'), ` ${b.subject || b.branch}`);
+    const facts = [b.files !== undefined ? plural(b.files, 'file') : '', b.when ? ago(b.when) : '', b.mergeable === false ? 'needs the newest main brought in' : ''].filter(Boolean);
+    words.append(el('span', 'mate-facts', facts.join(' \u00b7 ')));
+    const buttons = el('div', 'mate-actions');
+    const reviewing = team.review?.branch === b.branch;
+    const tryIt = el('button', 'ghost small', reviewing ? 'Trying it' : 'Try it');
+    tryIt.type = 'button';
+    tryIt.disabled = reviewing || !!team.busy;
+    tryIt.addEventListener('click', () => startReview(b));
+    buttons.append(tryIt);
+    if (web) buttons.append(teamLink(`${web}/compare/${encodeURIComponent(base)}...${encodeURIComponent(b.branch)}`, 'Open on GitHub'));
+    item.append(words, buttons);
+    return item;
+  }) : [el('li', 'muted', 'No open pull requests from teammates right now.')]));
+}
+
+function toggleMates() {
+  const open = $('#team-mates').hidden;
+  $('#team-mates').hidden = !open;
+  $('#team-mates-toggle').setAttribute('aria-expanded', String(open));
+}
+
+const TEAM_BUSY = { pull: 'Getting the newest version from GitHub\u2026', combine: 'Bringing the team\u2019s changes in and running the checks\u2026' };
+const TEAM_DONE = { pull: 'You have the newest version', combine: 'The team\u2019s changes are in. The checks passed.' };
 
 async function runTeamAction(action) {
   if (action === 'share') return openShare();
@@ -1894,7 +2014,7 @@ async function runTeamAction(action) {
   } catch (error) {
     team.busy = null;
     renderTeam();
-    $('#team-why').textContent = error.message;
+    $('#team-why').textContent = `${error.message}${refused(error, ' Nothing in your folder was changed.')}`;
     $('#team-strip').dataset.tone = 'red';
   }
 }
@@ -1904,64 +2024,147 @@ function afterTeamChange(result) {
   if (result?.actions) {
     team.state = result;
     renderTeam();
+    if (team.state.linked) loadBranches(state.projectId);
   } else loadTeam(false);
   scheduleRefresh(true);
   if (state.tab === 'files') loadFiles();
 }
 
+/* Open a pull request (or update it): title and text written from the runs, the files to include. */
 function syncShareCount() {
   const boxes = [...document.querySelectorAll('#share-list input:not(:disabled)')];
   const picked = boxes.filter((box) => box.checked).length;
-  $('#share-count').textContent = `${picked} of ${plural(boxes.length, 'file')} selected`;
+  const updating = !!(team.state?.work_branch && team.state?.pull_request);
+  const direct = $('#share-direct').checked;
+  $('#share-count').textContent = boxes.length ? `${picked} of ${plural(boxes.length, 'file')} selected` : '';
   $('#share-all').textContent = picked === boxes.length ? 'Select none' : 'Select all';
   $('#share-all').hidden = !boxes.length;
-  $('#share-submit').textContent = picked ? `Share ${plural(picked, 'file')}` : 'Share';
-  $('#share-submit').disabled = !picked;
+  $('#share-submit').textContent = direct ? 'Send to main' : updating ? 'Update the pull request' : 'Open the pull request';
+  $('#share-submit').disabled = !picked && !team.state?.ahead;
 }
 
-function openShare() {
-  const changes = team.state?.changes || [];
+async function openShare() {
+  const t = team.state || {};
+  const updating = !!(t.work_branch && t.pull_request);
+  $('#share-compose').hidden = false;
+  $('#share-done').hidden = true;
+  $('#share-title').textContent = updating ? 'Update the pull request' : 'Open a pull request';
+  $('#share-lead').textContent = updating
+    ? 'Your newer changes are added to the same pull request, so teammates review the latest version.'
+    : 'Your changes go to GitHub as a proposal your teammates can try and review. The team\u2019s shared version does not change until someone merges it.';
+  $('#share-other').hidden = updating;
+  $('#share-direct').checked = false;
+  $('#share-error').textContent = '';
+  let draft = {};
+  try { draft = await api(`/api/v1/projects/${state.projectId}/team/share-draft`); } catch { /* no draft: the fields start empty */ }
+  team.draft = draft;
+  $('#share-pr-title').value = draft.title || draft.message || '';
+  $('#share-description').value = draft.description || '';
+  const suggested = draft.paths ? new Set(draft.paths) : null;
+  const changes = t.changes || [];
   $('#share-list').replaceChildren(...changes.map((change) => {
     const item = el('li', change.blocked ? 'is-blocked' : '');
     const row = el('label', 'share-row');
     const box = el('input');
-    Object.assign(box, { type: 'checkbox', value: change.path, checked: !change.blocked, disabled: !!change.blocked });
-    const path = el('span', 'share-path', change.path);
-    row.append(box, path, el('span', `share-status ${change.status}`, CHANGE_WORD[change.status] || change.status));
+    Object.assign(box, { type: 'checkbox', value: change.path, disabled: !!change.blocked,
+      checked: !change.blocked && (!suggested || suggested.has(change.path)) });
+    row.append(box, el('span', 'share-path', change.path), el('span', `share-status ${change.status}`, CHANGE_WORD[change.status] || change.status));
     item.append(row);
-    if (change.blocked) item.append(el('span', 'share-blocked', `Not shared: ${change.blocked}`));
+    if (change.blocked) item.append(el('span', 'share-blocked', `Left out: ${change.blocked}`));
     return item;
   }));
-  if (!changes.length && team.state?.ahead) $('#share-list').append(el('li', 'muted', `${plural(team.state.ahead, 'saved change')} ready to send.`));
-  $('#share-error').textContent = '';
+  if (!changes.length && t.ahead) $('#share-list').append(el('li', 'muted', `${plural(t.ahead, 'saved change')} ready to send.`));
   syncShareCount();
-  if (!changes.length && team.state?.ahead) $('#share-submit').disabled = false;
   $('#share-dialog').showModal();
-  $('#share-message').focus();
+  $('#share-pr-title').focus();
 }
 
 async function submitShare(event) {
   event.preventDefault();
-  const message = $('#share-message').value.trim();
+  const title = $('#share-pr-title').value.trim();
+  const description = $('#share-description').value.trim();
   const paths = [...document.querySelectorAll('#share-list input:checked')].map((box) => box.value);
-  if (!message) {
-    $('#share-error').textContent = 'Write one line about what you changed.';
-    $('#share-message').focus();
+  const direct = $('#share-direct').checked;
+  if (!title) {
+    $('#share-error').textContent = 'Give it a title: one line your teammates read first.';
+    $('#share-pr-title').focus();
     return;
   }
   $('#share-submit').disabled = true;
-  $('#share-submit').textContent = 'Checking and sharing\u2026';
+  $('#share-submit').textContent = 'Running the checks and sending\u2026';
   $('#share-error').textContent = '';
   try {
-    const result = await api(`/api/v1/projects/${state.projectId}/team/share`, { method: 'POST', body: JSON.stringify({ message, paths }) });
-    $('#share-dialog').close();
-    $('#share-message').value = '';
-    notice(paths.length ? `Shared ${plural(paths.length, 'file')} with the team` : 'Shared with the team');
-    afterTeamChange(result);
+    const result = await api(`/api/v1/projects/${state.projectId}/team/share`, { method: 'POST',
+      body: JSON.stringify({ message: title, title, description, paths, mode: direct ? 'direct' : 'pull_request' }) });
+    const pr = result.pull_request || (result.actions ? result.pull_request : null);
+    $('#share-compose').hidden = true;
+    $('#share-done').hidden = false;
+    const link = $('#share-done-link');
+    if (direct || !pr?.url) {
+      $('#share-done-title').textContent = 'Sent to main';
+      $('#share-done-text').textContent = 'Your teammates get it with Get latest.';
+      link.hidden = true;
+    } else {
+      link.hidden = false;
+      link.href = pr.url;
+      $('#share-done-title').textContent = pr.created ? 'Your pull request is open' : 'One step left on GitHub';
+      $('#share-done-text').textContent = pr.created
+        ? 'Teammates can try it under Teammates\u2019 work, review it and merge it on GitHub.'
+        : 'GitHub opens with the title and text filled in. Press \u201cCreate pull request\u201d there and it is open for review.';
+      link.lastChild.textContent = pr.created ? 'View it on GitHub' : 'Finish it on GitHub';
+    }
+    $('#share-done-title').focus();
+    afterTeamChange(result.actions ? result : null);
   } catch (error) {
-    $('#share-error').textContent = error.message;
+    $('#share-error').textContent = `${error.message}${refused(error, ' Nothing was sent; your files are as they were.')}`;
     syncShareCount();
   }
+}
+
+/* Try a teammate's pull request: its checks and its preview, in a separate folder; one's own folder is untouched. */
+async function startReview(branch) {
+  team.busy = `Getting ${branch.author || 'the teammate'}\u2019s version and running its checks\u2026`;
+  renderTeam();
+  try {
+    const result = await api(`/api/v1/projects/${state.projectId}/team/review`, { method: 'POST', body: JSON.stringify({ branch: branch.branch }) });
+    team.review = { ...result, branch: branch.branch, author: branch.author, subject: branch.subject };
+    renderReview();
+    showTab('module');
+    ensurePreview(true);
+  } catch (error) {
+    notice(error.message, 'alert');
+  } finally {
+    team.busy = null;
+    renderTeam();
+  }
+}
+
+function renderReview() {
+  const r = team.review;
+  $('#review-bar').hidden = !r;
+  document.body.classList.toggle('reviewing', !!r);
+  if (!r) return;
+  $('#review-title').textContent = `You are trying ${r.author || 'a teammate'}\u2019s version: ${r.subject || r.branch}`;
+  const checks = r.checks;
+  const verdict = checks ? (checks.passed ? 'Its checks passed.' : 'Its checks failed; the output is below.') : '';
+  $('#review-detail').textContent = `${verdict} The Module tab shows their version; Files and Checks still show your own folder, which is untouched. Review and merge it on GitHub.`.trim();
+  $('#review-more').hidden = !checks?.output;
+  $('#review-output').textContent = checks?.output || '';
+}
+
+function endReviewQuietly() {
+  const projectId = state.projectId;
+  if (projectId) fetch(`/api/v1/projects/${projectId}/team/review`, { method: 'DELETE' }).catch(() => {});
+  team.review = null;
+  renderReview();
+}
+
+async function closeReview() {
+  try { await api(`/api/v1/projects/${state.projectId}/team/review`, { method: 'DELETE' }); } catch (error) { console.error(error); }
+  team.review = null;
+  renderReview();
+  renderBranches();
+  ensurePreview(true);
 }
 
 function openPublish() {
@@ -1988,7 +2191,7 @@ async function submitPublish(event) {
     notice('Shared. Teammates can now open it with Open from GitHub.');
     afterTeamChange(result);
   } catch (error) {
-    $('#publish-error').textContent = error.message;
+    $('#publish-error').textContent = `${error.message}${refused(error, ' Your module is unchanged and still here.')}`;
   } finally {
     $('#publish-submit').disabled = false;
     $('#publish-submit').textContent = 'Share';
@@ -2078,6 +2281,15 @@ function setRunNotice(message) {
   $('#run-notice-text').textContent = message || '';
 }
 
+// The plan is older than the module (a teammate's update came in): say so at the approve button. Approving stays allowed.
+function setStale(stale) {
+  const files = stale?.files || [];
+  $('#plan-stale').hidden = !stale;
+  $('#plan-stale-text').textContent = stale ? stale.message || 'The module changed after this plan was made.' : '';
+  $('#plan-stale-files').replaceChildren(...files.slice(0, 8).map((f) => el('li', '', f)));
+  if (files.length > 8) $('#plan-stale-files').append(el('li', 'muted', `and ${files.length - 8} more`));
+}
+
 /* ---------- actions ---------- */
 function emptyState() {
   const node = $('#empty-template').content.cloneNode(true);
@@ -2098,6 +2310,13 @@ function emptyState() {
 }
 
 function syncUrl() {
+  const report = state.runId ? `/api/v1/runs/${state.runId}/problem-report` : null;
+  $('#run-report').hidden = !report;
+  $('#failure-report').closest('.report-line').hidden = !report;
+  if (report) {
+    $('#run-report').href = report;
+    $('#failure-report').href = report;
+  }
   const params = new URLSearchParams();
   if (state.projectId) params.set('project', state.projectId);
   if (state.runId) params.set('run', state.runId);
@@ -2113,6 +2332,7 @@ function resetConsole() {
     brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null });
   renderBrief();
   setRunNotice('');
+  setStale(null);
   $('#messages').replaceChildren(emptyState());
   $('#prompt').value = '';
   buildGraph();
@@ -2441,6 +2661,7 @@ async function showHome() {
   $('#download-module').hidden = true;
   $('#delete-project').hidden = true;
   $('#new-project').hidden = false;
+  if (team.review) endReviewQuietly();
   team.state = null;
   renderTeam();
   setCrumb('');
@@ -2464,6 +2685,7 @@ function enterConsole(project) {
   $('#delete-project').hidden = !project;
   $('#new-project').hidden = true;
   $('#new-run').textContent = project?.versions || project?.has_module ? 'New feature' : 'New run';
+  if (team.review) endReviewQuietly();
   resetConsole();
   team.state = null;
   loadTeam(!!project?.external);
@@ -2658,13 +2880,28 @@ async function restore(runId) {
     state.pendingMessages = new Map(run.messages.map((m) => [m.id, m]));
     state.replayUntil = run.events.at(-1)?.sequence ?? 0;
     state.briefRound = run.brief?.status === 'proposed' ? run.brief.round : null;
-    setRunNotice(run.notice?.message || '');
+    setStale(run.stale);
     flushPending(0);
     openStream(0);
   } catch (error) {
     resetConsole();
     showError(error.message);
   }
+}
+
+// When the wanted provider is not the one in use (no API key, so runs replay a recorded demo), say so on every page.
+async function loadConfig() {
+  try {
+    const config = await api('/api/v1/config');
+    $('#provider-notice').hidden = !config.notice;
+    $('#provider-notice-text').textContent = config.notice || '';
+  } catch (error) { console.error(error); }
+  syncNoticeHeight();
+}
+
+function syncNoticeHeight() {
+  const banner = $('#provider-notice');
+  document.documentElement.style.setProperty('--notice', `${banner.hidden ? 0 : banner.offsetHeight}px`);
 }
 
 async function loadModels() {
@@ -2679,6 +2916,7 @@ async function loadModels() {
 
 async function init() {
   loadModels();
+  loadConfig();
   $('#composer').addEventListener('submit', send);
   $('#show-activity').addEventListener('change', (e) => $('#messages').classList.toggle('hide-activity', !e.target.checked));
   $('#new-run').addEventListener('click', resetConsole);
@@ -2752,6 +2990,11 @@ async function init() {
     syncShareCount();
   });
   $('#share-cancel').addEventListener('click', () => $('#share-dialog').close());
+  $('#share-close').addEventListener('click', () => $('#share-dialog').close());
+  $('#share-direct').addEventListener('change', syncShareCount);
+  $('#team-mates-toggle').addEventListener('click', toggleMates);
+  $('#review-close').addEventListener('click', closeReview);
+  window.addEventListener('resize', syncNoticeHeight);
   $('#publish-form').addEventListener('submit', submitPublish);
   $('#publish-cancel').addEventListener('click', () => $('#publish-dialog').close());
   ['#share-dialog', '#publish-dialog'].forEach((id) => $(id).addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }));
