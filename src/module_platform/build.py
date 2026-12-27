@@ -71,6 +71,10 @@ Not fair: a test removed, skipped, expected to fail, left before its assertions,
 makes the check easier while the module itself still behaves as before; a test "at the defaults" that no longer uses the module's defaults.
 After a time-out, fewer iterations or a coarser grid is fair only when no criterion states that size and the limit stays as strict.
 A measured value just outside the old limit is no reason by itself. When unsure, it is not fair.
+Where a number comes from matters. One an acceptance criterion states belongs to the user and stays. A limit only the test plan or the
+test itself has is an estimate made before anything ran, and it can be impossible: two things that differ by definition (ridge with a
+small penalty and least squares) do not agree to 1e-6. Then work out what a correct implementation gives here; when it misses the old
+limit too, a new limit of that order is fair.
 Reply with one JSON object and nothing else:
 {"message": "at most 40 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
   "verdicts": [{"test": "name", "fair": true | false, "reason": "one or two sentences with the theory or the number that decides it"}],
@@ -1139,7 +1143,13 @@ class ModuleBuilder:
                       "reason": f"{', '.join(paths)} would no longer parse", "advice": "Return the whole file as valid Python."}
             self._emit(run_id, "tests.judged", {"tests": ruling["unfair"], **ruling})
             return ruling
-        digest = [line for line in output.splitlines() if any(c["test"] in line for c in changes)] or output.splitlines()[:4]
+        # With one failing test there is no digest line, only its block: the referee once ruled "the measured gap is not given".
+        digest = [line for line in output.splitlines() if line.startswith("- ") and any(c["test"] in line for c in changes)]
+        for change in changes:
+            block = re.search(rf"^(?:FAIL|ERROR): {re.escape(change['test'])}\b.*?(?=^={{20,}}|^-{{20,}}\nRan |\Z)", output, re.M | re.S)
+            if block:
+                digest.append(block.group(0)[-1_500:])
+        digest = digest or [output[:2_000]]
         criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" for c in known.get("task_spec", {}).get("acceptance_criteria", []))
         tested = related_files(module, {c["path"] for c in changes}, depth=1)
         code, room = [], 14_000
@@ -1154,11 +1164,20 @@ class ModuleBuilder:
                 before = (module / item["path"]).read_text(encoding="utf-8", errors="replace")
                 others.append("\n".join(difflib.unified_diff(before.splitlines(), item["content"].splitlines(), item["path"], item["path"], lineterm="", n=1))[:3000])
         advised = self._criterion_advice(run_id)[0]
+        planned = [f"- {case['id']}: {case.get('description', '')}" for case in (known.get("test_plan") or {}).get("cases", [])
+                   if any(c["test"].startswith(case_test_name(case["id"])) for c in changes)]
+        # Three refusals in a row of the same right correction (live, 2026-12-27): the plan had asked for agreement to 1e-6
+        # of two estimators that differ by definition, and the referee was not told where the number came from.
+        refused = sum(bool({c["test"] for c in changes} & set(e.data.get("unfair") or [])) for e in run.events if e.type == "tests.judged")
         context = "\n\n".join(part for part in [
-            f"Acceptance criteria:\n{criteria}", "Real failures before the change:\n" + "\n".join(digest[:12]),
+            f"Acceptance criteria:\n{criteria}", "Real failures before the change, with the measured values:\n" + "\n".join(digest[:12]),
             *(f"Test {c['test']} BEFORE:\n{c['before'][:3000]}\n\nAFTER:\n{c['after'][:3000]}" for c in changes),
             f"The Builder's explanation: {str(fix.get('notes', ''))[:900]}", f"Diagnosis it was given: {hint[:900]}" if hint else "",
             f"An earlier check of the criterion advised: {advised}" if advised else "",
+            "What the test plan asks of these tests:\n" + "\n".join(planned) if planned else "",
+            (f"You refused {refused} earlier change(s) to these tests, and the module still misses the original limit. Do not repeat yourself: work out the value a "
+             "correct implementation gives in this case, from the code and the numbers in the test. If it misses the original limit too, the limit was wrong and a new "
+             "one of that order is fair; if it does not, name the exact line of the module that is wrong.") if refused else "",
             "Changes to the module in the same repair:\n" + ("\n".join(others) or "(none)"),
             "Code under test (before the change):\n" + "\n".join(code) if code else "", "Reply with the JSON object described in your instructions."] if part)
         self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "test change review", "skills": [], "references": [],

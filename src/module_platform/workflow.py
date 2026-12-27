@@ -48,7 +48,8 @@ Reply with one JSON object and nothing else:
 """
 
 SIZES_NOTE = ("These plots have no entry in `magnitudes`, so a curve of the right shape but the wrong size would pass. For each give "
-              "{plot, case_id, at, expected, tolerance}, the case that pins its value at a known point, or {plot, skip_reason}: ")
+              "{plot, case_id, at, expected, tolerance}, the case that pins its value at a known point, or {plot, skip_reason}. "
+              "It guards against a value ten times off, so the tolerance is wide (within a factor of two, or 20%), never tight agreement of two different methods: ")
 
 
 @dataclass(frozen=True, slots=True)

@@ -512,7 +512,7 @@ class SelfHealingTests(Helpers):
         refused = [e.data for e in builder.store.get(run_id).events if e.type == "build.repair_refused"]
         self.assertEqual((refused[0]["tests"], refused[0]["kept"]), (["test_a"], ["engine/a.py"]))
 
-    def judged(self, verdict):
+    def judged(self, verdict, output="x"):
         """One repair that fixes code and loosens a failing test, with the Tester answering `verdict` (or raising it)."""
         client = self.make_client({"replay": Tweaked()})
         run_id = client.post("/api/v1/runs", json={"goal": "x"}).get_json()["id"]
@@ -534,7 +534,7 @@ class SelfHealingTests(Helpers):
             data = {"message": "Ruled.", "artifact": verdict}
             return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
 
-        results = iter([{"passed": False, "output": "x", "tests": [{"name": "test_slope", "status": "FAIL"}]}] * 9)
+        results = iter([{"passed": False, "output": output, "tests": [{"name": "test_slope", "status": "FAIL"}]}] * 9)
         with mock.patch.multiple(builder, _stage=mock.DEFAULT, _design_context=mock.Mock(return_value=""), _repair_files=mock.Mock(return_value=""),
                                  _builder=lambda _run, _label, context, *a, **k: hints.append(context) or {**fix, "files": [dict(f) for f in fix["files"]]},
                                  _run_checks=lambda _m: next(results), _apply=lambda _r, _m, change, _l: applied.append([f["path"] for f in change["files"]])), \
@@ -551,6 +551,17 @@ class SelfHealingTests(Helpers):
         self.assertEqual(applied[0], ["engine/a.py"])  # the code fix stays, the looser test does not
         self.assertEqual(judged[0]["unfair"], ["test_slope"])
         self.assertIn("Fit from delta0.", hints[1])  # the next repair is told what would pass honestly
+
+    def test_the_referee_sees_the_measured_value_and_its_own_refusals(self):
+        """Live (ridge and least squares, 2026-12-27): with a single failing test it was never told the measured value, and refused
+        the same right correction three times; the Builder then special-cased the engine to pass an impossible limit."""
+        block = ("test_slope (t.T.test_slope) ... FAIL\n\n" + "=" * 70 + "\nFAIL: test_slope (t.T.test_slope)\n" + "-" * 70
+                 + "\nTraceback (most recent call last):\n  self.assertLess(err, 0.15)\nAssertionError: 0.0023 not less than 0.001\n\n" + "-" * 70 + "\nRan 1 test in 0.001s\n")
+        asked, *_ = self.judged({"verdicts": [{"test": "test_slope", "fair": False, "reason": "No theory."}], "advice": "Fix it."}, output=block)
+        first, second = (r.messages[0]["content"] for r in asked[:2])
+        self.assertIn("0.0023 not less than 0.001", first)
+        self.assertNotIn("You refused", first)
+        self.assertIn("You refused 1 earlier change(s)", second)
 
     def test_a_fair_change_to_a_wrong_test_is_applied(self):
         _, applied, _, judged = self.judged({"verdicts": [{"test": "test_slope", "fair": True, "reason": "Theory gives 0.4."}]})
