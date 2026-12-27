@@ -27,6 +27,7 @@ from uuid import uuid4
 from . import artifacts as checks
 from . import brief
 from . import design_kit
+from . import drawn
 from . import gitinfo
 from . import healing
 from . import history
@@ -83,6 +84,18 @@ Reply with one JSON object and nothing else:
   "advice": "when something is not fair: what to change in the module (estimator, default, algorithm) so the original test passes, or
    that the original limit cannot be met and why (at most 60 words)"}}
 """
+DRAWN_FORMAT = """
+A fix for the look of a page in a science teaching module changed how something it plots is computed. Every test already passed before
+the fix, and the tests may not look at the plot itself, so you decide whether the change may stand.
+Judge the code: compare BEFORE with AFTER as mathematics. The problem list says what was asked for, which is not always what was done.
+Allowed: the same quantity written another way; a quantity that was missing, empty or raised an error and is now drawn; realistic example
+data in place of an exact or constant one; another choice where no criterion says which.
+Not allowed: another formula, estimator, line or data than an acceptance criterion states or than the plot's label says it is; a value
+clipped, rescaled or invented so that it looks better.
+Reply with one JSON object and nothing else:
+{"message": "at most 30 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
+  "allowed": true | false, "reason": "one or two sentences naming the plotted quantity and the criterion that decides it"}}
+"""
 DIAGNOSE_FORMAT = """
 Diagnosis: the module's tests still fail after the repair rounds. Find the real cause from the output and the code, the way a senior
 developer would before trying again. Reply with one JSON object and nothing else:
@@ -121,7 +134,10 @@ unused (plots pushed to one side), a time-series plot too narrow to follow the t
 ends. Each tab was captured after pressing its buttons with the
 default settings (the caption says which): a plot that is still empty, or shows only a flat line, means a default or a callback is
 wrong, and that is an issue (name the default to change). A tab whose caption names no button pressed may be empty by design.
-The browser draws a file input's button and placeholder text itself: never an issue. Use verdict "fix" only for such problems, at most 6 issues, most important first; each `fix` names the file to change.
+The browser draws a file input's button and placeholder text itself: never an issue. You judge the look, not the mathematics: the
+acceptance criteria are settled, so never ask for another formula, estimator or reference line than they state, and leave the
+starting values of parts the request did not ask for. Values around 1e-16 mean the example data is exact (points on a perfect
+line, no noise): ask for realistic example data, not for another axis or formula. Use verdict "fix" only for such problems, at most 6 issues, most important first; each `fix` names the file to change.
 Reply with one JSON object and nothing else:
 {"message": "at most 60 words", "question": null, "handoff_summary": "at most 30 words", "artifact": <visual_review described below>}
 """
@@ -857,6 +873,9 @@ class ModuleBuilder:
         if amended:
             text += "\n\nCriteria you changed during this build:\n" + "\n".join(f"- {a['criterion_id']}: {a['current']} -> {a['proposed']} (measured {a['measured']})" for a in amended)
         text += self._changed_expectations(run, module)
+        moved = self._moved_starts(run, module) if feature else []
+        if moved:
+            text += "\n\nParts that were there before and now start differently (say so if you do not want this):\n" + "\n".join(f"- {line}" for line in moved)
         run.append_message(Message.create("agent", text, agent_id=MANAGER))
         if run.stage != RunStage.REVIEW:
             run.transition(RunStage.REVIEW, "build verified")
@@ -1538,6 +1557,16 @@ class ModuleBuilder:
                 lines.append(f"- {change['test']}: {_first_difference(change)} ({who})")
         return "\n\nTests a repair changed in what they expect:\n" + "\n".join(lines) if lines else ""
 
+    def _moved_starts(self, run: RunRecord, module: Path) -> list[str]:
+        """For the summary of a change: controls and example data the module already had that now start at something else."""
+        kept, lines = self._change_snapshot(run).folder / "files", []
+        for original in sorted(kept.rglob("*.py")) if kept.is_dir() else []:
+            path = original.relative_to(kept)
+            if path.parts[0] != "tests" and (module / path).is_file():
+                lines += [f"{line} ({path.as_posix()})" for line in drawn.moved_starts(original.read_text(encoding="utf-8", errors="replace"),
+                                                                                      (module / path).read_text(encoding="utf-8", errors="replace"))]
+        return lines[:12]
+
     def _checked(self, module: Path, known: dict, before: dict | None = None, excused: set[str] = frozenset()) -> dict:
         """`_run_checks`, and what its exit code hides: a planned test that was skipped, and a test that failed `before`
         and is now skipped or gone without the Tester's word (`excused`). unittest calls both a pass.
@@ -1583,7 +1612,7 @@ class ModuleBuilder:
         run = self.store.get(run_id)
         if self.screenshots is None or not run.project_id or self.w._provider_id(run) == "replay" or not layout.has_page(module):
             return checks_result, ""
-        ui = known.get("ui_spec") or {}
+        ui, spec = known.get("ui_spec") or {}, known.get("task_spec") or {}
         fixed: list[str] = []
         designer_issues: list[dict] = []
         pending: dict | None = None
@@ -1616,15 +1645,15 @@ class ModuleBuilder:
                     return checks_result, (f"Visual review: after {len(fixed)} fix(es) the app still has problems in the browser: "
                                            + "; ".join(i["problem"] for i in found[:3]))
                 if designer_issues:  # the last fix's look is checked once more, with nothing left to fix it
-                    still = (self._designer_review(run_id, shots, ui, found, earlier=designer_issues) or {}).get("issues", [])
+                    still = (self._designer_review(run_id, shots, ui, found, earlier=designer_issues, spec=spec) or {}).get("issues", [])
                     self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if still else "looks_right", "issues": still})
                     if still:
                         return checks_result, (f"Visual review: after {len(fixed)} fix(es) the Designer still sees: "
                                                + "; ".join(str(i.get("problem", "")) for i in still[:3]))
                 break
             # The Designer judges the look; after a fix of what it found it looks again at those issues only.
-            review = (self._designer_review(run_id, shots, ui, found) if round_number == 1 else
-                      self._designer_review(run_id, shots, ui, found, earlier=designer_issues) if designer_issues else None)
+            review = (self._designer_review(run_id, shots, ui, found, spec=spec) if round_number == 1 else
+                      self._designer_review(run_id, shots, ui, found, earlier=designer_issues, spec=spec) if designer_issues else None)
             designer_issues = (review or {}).get("issues", [])
             issues = (found + designer_issues)[:8]
             self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if issues else "looks_right", "issues": issues})
@@ -1687,7 +1716,7 @@ class ModuleBuilder:
         found += layout_problems(shots.get("layout") or {})
         return found
 
-    def _designer_review(self, run_id: str, shots: dict, ui: dict, found: list[dict], earlier: list[dict] | None = None) -> dict | None:
+    def _designer_review(self, run_id: str, shots: dict, ui: dict, found: list[dict], earlier: list[dict] | None = None, spec: dict | None = None) -> dict | None:
         """The Designer's look at the screenshots. With `earlier` (issues it found before the Builder's fix) it reports
         only those still visible, and nothing new unless it makes a plot unreadable, so the loop ends."""
         run = self.store.get(run_id)
@@ -1695,6 +1724,9 @@ class ModuleBuilder:
         composed = self.w.skills.compose(agent, ())
         system = f"{composed.text}\n\n{REVIEW_FORMAT}\nThe `artifact` has these fields (`?` = optional):\n{self.w.schemas.describe('visual_review')}\n"
         notes = [f"ui_spec (condensed):\n{json.dumps(condense('ui_spec', ui), separators=(',', ':'))}" if ui else "No ui_spec (an uploaded module)."]
+        criteria = [f"- {c.get('id', '')}: {c.get('statement', '')}" for c in (spec or {}).get("acceptance_criteria", [])]
+        if criteria:
+            notes.append("Acceptance criteria (settled, do not ask for anything that breaks one):\n" + "\n".join(criteria))
         if earlier:
             notes.insert(0, "These screenshots were taken after the Builder fixed the issues you found before:\n"
                          + "\n".join(f"- {i.get('where', '')}: {i.get('problem', '')}" for i in earlier)
@@ -1744,9 +1776,16 @@ class ModuleBuilder:
                    + "\n\nRelevant files:\n" + self._files_block(module, shown - UNREAD)
                    + "\n\nYour task: fix exactly these problems with the smallest edit. Keep every function's signature and return value unless "
                      "you update every caller in the same answer. Return only the files you change (complete content). "
-                     "Do not change the science or the tests. Reply with the JSON object described in your instructions.")
+                     "Do not change the science or the tests: the numbers a plot draws are computed as they are now, unless a problem above "
+                     "is that they are missing or raise an error. Reply with the JSON object described in your instructions.")
         try:
             fix = self._builder(run_id, "visual fix", context, known, initial=False, existing=existing, kind="visual")
+            refused = self._judge_drawn(run_id, module, known, fix, listing)
+            if refused:  # once more, told why; what it may not do is left as it was
+                fix = self._builder(run_id, "visual fix", context + f"\n\nAn earlier answer was refused: {refused} Fix the other problems and leave "
+                                    "that computation exactly as it is in the files above.", known, initial=False, existing=existing, kind="visual")
+                if self._judge_drawn(run_id, module, known, fix, listing):
+                    raise ValueError("the fix changed what a plot computes, against the criteria")
             self._apply(run_id, module, fix, "visual fix")
             # A fix that breaks a test is repaired, not thrown away (a live fix changed a tab's arguments and broke the entry).
             result, _ = self._check_and_repair(run_id, module, known, fix, "visual fix",
@@ -1763,6 +1802,36 @@ class ModuleBuilder:
         # The snapshot stays until the next capture shows the app still draws (_visual_check clears or restores it).
         self._emit(run_id, "visual.fixed", {"passed": True, "files": [f["path"] for f in fix["files"]]})
         return result
+
+    def _judge_drawn(self, run_id: str, module: Path, known: dict, fix: dict, listing: str) -> str:
+        """Why a fix for the look may not stand: it computes a plotted quantity in a way a criterion rules out. "" when it may. Code finds
+        the changed columns; only then does the strong model rule on them. Without a readable ruling the fix is refused."""
+        changes = []
+        for item in fix.get("files", []):
+            if item["path"].endswith(".py") and not item["path"].startswith("tests/") and (module / item["path"]).is_file():
+                changes += [{**c, "path": item["path"]} for c in drawn.recomputed((module / item["path"]).read_text(encoding="utf-8", errors="replace"), item["content"])]
+        if not changes:
+            return ""
+        run, started = self.store.get(run_id), time.monotonic()
+        criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" for c in known.get("task_spec", {}).get("acceptance_criteria", []))
+        context = "\n\n".join([f"Acceptance criteria:\n{criteria or '(none: a module written outside the platform)'}", f"Problems the fix answers:\n{listing}",
+                               *(f"{c['path']}, plotted column {c['plotted']}\nBEFORE: {c['before'][:1500]}\nAFTER: {c['after'][:1500]}" for c in changes[:12]),
+                               "Reply with the JSON object described in your instructions."])
+        self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "plot change review", "skills": [], "references": [], "prompt_tokens_est": len(DRAWN_FORMAT) // 4})
+        usage, ruling = {}, {}
+        try:
+            response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
+                run_id, "tester", DRAWN_FORMAT, ({"role": "user", "content": context},),
+                metadata={"json": True, "tier": "strong", "key": "plot_judgement", "project_id": run.project_id}))
+            usage, ruling = response.usage, parse_agent_reply(response).get("artifact") or {}
+        except Exception as error:
+            ruling = {"allowed": False, "reason": f"the change could not be reviewed ({str(error)[:120]})"}
+        self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "plot change review", "usage": usage, "attempts": 1,
+                                               "latency_ms": int((time.monotonic() - started) * 1000)})
+        allowed = ruling.get("allowed") is True
+        reason = str(ruling.get("reason") or "no ruling, so the plot stays as it was")[:400]
+        self._emit(run_id, "plots.judged", {"plotted": [c["plotted"] for c in changes], "allowed": allowed, "reason": reason})
+        return "" if allowed else reason
 
     # -- criterion questions ------------------------------------------------
 

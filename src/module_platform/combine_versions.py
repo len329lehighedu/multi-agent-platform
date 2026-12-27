@@ -2,12 +2,20 @@
 
 Git can only say "conflict". A student who has never resolved one is stuck there, while the platform has agents that read
 code. The agent sees the common start and both versions of each file; it never runs git and never touches the member's
-folder (`team.py` works in a copy and takes the result over only when the module's checks pass)."""
+folder (`team.py` works in a copy and takes the result over only when the module's checks pass).
+
+The commonest clash needs no agent: both only added something in the same place. Live (2026-12-27) three people each added a method at the
+end of one class and a name to one import line, and Git called all of it a conflict. `both_added` keeps both, without a call."""
 
 from __future__ import annotations
 
 import ast
 import re
+import subprocess
+import tempfile
+import textwrap
+from html.parser import HTMLParser
+from pathlib import Path
 
 from .providers.base import ModelRequest
 from .workflow import parse_agent_reply
@@ -60,6 +68,109 @@ def lost(path: str, start: str, mine: str, theirs: str, combined: str) -> list[s
         if len(added) >= 4 and len(kept) < len(added) / 2:
             errors.append(f"{path}: most of what {who} added is missing (kept {len(kept)} of {len(added)} lines)")
     return errors
+
+
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+CLASH = re.compile(r"^<{7} MINE\n(.*?)^\|{7} START\n(.*?)^={7}\n(.*?)^>{7} THEIRS\n", re.M | re.S)
+
+
+class _Balance(HTMLParser):
+    """Whether a piece of a page opens and closes its own elements."""
+
+    def __init__(self, text: str):
+        super().__init__()
+        self.open, self.whole = [], True
+        self.feed(text)
+        self.close()
+        self.whole = self.whole and not self.open
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in VOID:
+            self.open.append(tag)
+
+    def handle_endtag(self, tag):
+        if not self.open or self.open.pop() != tag:
+            self.whole = False
+
+
+def _defined(piece: str) -> set[str] | None:
+    """What a piece of Python defines, when it is nothing but whole functions, classes and constants; else None."""
+    try:
+        body = ast.parse(textwrap.dedent(piece)).body
+    except SyntaxError:
+        return None
+    names = set()
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) and t.id.isupper() for t in node.targets):
+            names |= {t.id for t in node.targets}
+        else:
+            return None
+    return names
+
+
+def _imports(piece: str) -> list[tuple] | None:
+    """[("from engine import", name)] of a piece that is nothing but one-line imports at the left edge; else None."""
+    found = []
+    for line in filter(str.strip, piece.splitlines()):
+        try:
+            body = ast.parse(line).body
+        except SyntaxError:
+            return None
+        if len(body) != 1 or not isinstance(body[0], (ast.Import, ast.ImportFrom)) or "#" in line:
+            return None
+        node = body[0]
+        start = "import" if isinstance(node, ast.Import) else f"from {'.' * node.level}{node.module or ''} import"
+        found += [(start, a.name + (f" as {a.asname}" if a.asname else "")) for a in node.names]
+    return found
+
+
+def _both(path: str, mine: str, start: str, theirs: str) -> str | None:
+    if start.strip():  # the same import lines, each with a name more
+        parts = [_imports(piece) for piece in (start, mine, theirs)] if path.endswith(".py") else [None]
+        if any(part is None for part in parts) or not set(parts[0]) <= set(parts[1]) & set(parts[2]):
+            return None
+        lines: dict[str, list[str]] = {}
+        for begin, name in dict.fromkeys(parts[1] + parts[2]):
+            lines.setdefault(begin, []).append(name)
+        return "".join(f"import {name}\n" for name in lines.pop("import", [])) + "".join(f"{begin} {', '.join(names)}\n" for begin, names in lines.items())
+    if not mine.strip() or not theirs.strip():
+        return None
+    if path.endswith(".py"):
+        names = _defined(mine), _defined(theirs)
+        if None in names or names[0] & names[1]:
+            return None
+    elif path.endswith((".html", ".htm")):
+        if not (_Balance(mine).whole and _Balance(theirs).whole):
+            return None
+    elif not path.endswith(".md"):
+        return None
+    apart = "" if mine.endswith("\n\n") or theirs.startswith("\n") else "\n"
+    return mine + apart + theirs
+
+
+def both_added(path: str, start: str, mine: str, theirs: str) -> str | None:
+    """The file with what both added, when in every place that clashes both only added something whole (functions, constants,
+    imported names, parts of a page) and nothing either did is lost. None when someone has to decide."""
+    if "\r" in start + mine + theirs or any(text and not text.endswith("\n") for text in (start, mine, theirs)):
+        return None
+    with tempfile.TemporaryDirectory() as folder:
+        for name, text in (("mine", mine), ("start", start), ("theirs", theirs)):
+            (Path(folder) / name).write_text(text, encoding="utf-8", newline="")
+        done = subprocess.run(["git", "merge-file", "-p", "--diff3", "-L", "MINE", "-L", "START", "-L", "THEIRS", "mine", "start", "theirs"],
+                              cwd=folder, capture_output=True, encoding="utf-8")
+    if not 0 <= done.returncode < 128:
+        return None
+    pieces, at = [], 0
+    for clash in CLASH.finditer(done.stdout):
+        both = _both(path, clash[1], clash[2], clash[3])
+        if both is None:
+            return None
+        pieces += [done.stdout[at:clash.start()], both]
+        at = clash.end()
+    combined = "".join(pieces) + done.stdout[at:]
+    return None if lost(path, start, mine, theirs, combined) else combined
 
 
 def ask(provider, project_id: str, files: list[dict], history: str, failure: str = "") -> tuple[dict[str, str], list[str], list[str]]:

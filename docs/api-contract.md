@@ -294,7 +294,8 @@ member's own git identity and sign-in; it never asks for a password or token, ne
   branch a teammate added to. When the work branch is merged (also squashed): back to the default branch, then fast-forward.
 - `POST .../team/combine`: merges the newest default branch into work that is not merged yet, only when that is clean,
   then runs the module's checks. The merge stays when they fail (nothing is sent), so the Builder can fix it.
-- `POST .../team/resolve`: both changed the same lines (`actions.resolve.ok`). In a copy of the repository an agent on the strong model
+- `POST .../team/resolve`: both changed the same lines (`actions.resolve.ok`). In a copy of the repository, files where both only
+  added something whole (functions, imported names, parts of a page) are combined by code; for the others an agent on the strong model
   combines the versions of each conflicted file; code checks that nothing either side added is missing, and the module's checks run
   there. Only when they pass does the member's folder take the merge over; `done.choices` says where one version had to win.
   Otherwise 409 `cannot_resolve` and nothing changed.
@@ -371,6 +372,10 @@ sent. A suite that ran out of time counts the test it was in as failing. Event `
 (test -> reason), `paths`, `reason`, `advice`. Unfair edits, and every deletion in the same repair, are dropped
 (`build.repair_refused`) and the rest is kept. The checks also fail when a planned test was skipped, or when a test that failed
 before is skipped or gone without a ruling (`build.checks` lists them in `must_run`).
+
+A fix for the look of the page may not change what a plot computes. When it does, the Tester rules on it before it is written: event
+`plots.judged` with `plotted` (data source and column), `allowed` and `reason`. A refused fix is asked for once more. The summary of a
+change also lists controls and example data the module already had that now start at something else.
 
 Every repair that writes or deletes a file under `tests/` keeps a diff in the run's records (`artifacts/test-changes/<build or
 revision-N>/NN-<label>.diff`; event `tests.changed`: `label`, `files`, `tests` that now check something else, `path`). The build

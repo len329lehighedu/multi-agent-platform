@@ -129,6 +129,37 @@ class ResolveTests(TeamCase):
         self.assertIn("lives only on this computer", eve.call("GET", f"/projects/{project}/team")["actions"]["resolve"]["why"])
 
 
+    def test_two_additions_in_one_place_need_no_agent(self):
+        """Live: three people each added a method to one class and a name to one import line; Git called it a conflict."""
+        start = "from engine import data\n\n\nclass Engine:\n    def fit(self):\n        return data.X\n"
+        one = start.replace("import data", "import cv, data") + "\n    def folds(self):\n        return cv.K\n"
+        two = start.replace("import data", "import data, qq") + "\n    def residuals(self):\n        return qq.R\n"
+        with mock.patch.dict(globals(), {"START": start, "ALICE": one, "BOB": two}):
+            alice, provider = self.clash()  # no answer scripted: a call would fail
+            done = alice.team("/resolve")["done"]
+        self.assertEqual(provider.asked, [])
+        self.assertIn("You both only added things", done["message"])
+        self.assertEqual((alice.folder / PATH).read_text(), start.replace("import data", "import cv, data, qq")
+                         + "\n    def folds(self):\n        return cv.K\n\n    def residuals(self):\n        return qq.R\n")
+
+
+class BothAddedTests(TeamCase):
+    def test_what_code_may_keep_together_and_what_someone_must_decide(self):
+        both = combine_versions.both_added
+        self.assertIsNone(both(PATH, START, ALICE, BOB))  # a list both changed: an agent's work
+        base = "def a():\n    return 1\n"
+        self.assertIsNone(both("a.py", base, base + "\ndef b():\n    return 2\n", base + "\ndef b():\n    return 3\n"))  # the same name twice
+        self.assertIsNone(both("a.py", base, base.replace("1", "2"), base.replace("1", "3")))
+        self.assertIsNone(both("a.py", base, base.replace("    return", "    x = 5\n    return"), base.replace("    return", "    x = 6\n    return")))
+        self.assertIsNone(both("a.py", "import data\n", "import cv\n", "import data, qq\n"))  # one removed an import
+        page = "<div>\n<p>start</p>\n</div>\n"
+        kept = both("a.html", page, page.replace("</div>", "<p>mine</p>\n</div>"), page.replace("</div>", "<p>theirs</p>\n</div>"))
+        self.assertLess(kept.index("mine"), kept.index("theirs"))
+        self.assertTrue(kept.endswith("</div>\n"))
+        self.assertIsNone(both("a.html", page, page.replace("</div>", "<section>\n</div>"), page.replace("</div>", "<p>theirs</p>\n</div>")))
+        self.assertIsNone(both("a.css", "a {}\n", "a {}\nb {}\n", "a {}\nc {}\n"))
+
+
 class LostWork(TeamCase):
     def test_what_counts_as_lost(self):
         self.assertEqual(combine_versions.lost(PATH, START, ALICE, BOB, BOTH), [])

@@ -362,7 +362,7 @@ class TeamService:
             folder.parent.mkdir(parents=True, exist_ok=True)
             self._must(repo.path, "worktree", "add", "--force", "--detach", str(folder), "HEAD")
             try:
-                choices, checks = self._combine_in(folder, repo, provider, project_id)
+                choices, checks, by_agents = self._combine_in(folder, repo, provider, project_id)
                 done = gitinfo.head(folder)
                 self._must(repo.path, "merge", "--ff-only", "--no-autostash", done)
             finally:
@@ -370,12 +370,13 @@ class TeamService:
             files = gitinfo.changed_between(repo.path, before, "HEAD")
             self._after_change(project_id, files)
             self._log(project_id, "resolve", {"from": before, "to": done, "files": repo.clashes, "choices": choices})
-        told = (f"The agents combined your version and the team's in {_names(repo.clashes)}" + (", and the module's checks pass" if checks else "") + ". "
+        who = "The agents combined your version and the team's" if by_agents else "You both only added things, so your version and the team's are kept together"
+        told = (f"{who} in {_names(repo.clashes)}" + (", and the module's checks pass" if checks else "") + ". "
                 "Try the module and look at the changes, then share to " + ("send them." if repo.on_default else "update your pull request."))
         return self._answer(project_id, "resolve", told, files=files, checks=checks, choices=choices)
 
-    def _combine_in(self, folder: Path, repo: module_repo.Repo, provider, project_id: str) -> tuple[list[str], dict | None]:
-        module, chosen, asked, checks = folder / repo.prefix, [], [], None
+    def _combine_in(self, folder: Path, repo: module_repo.Repo, provider, project_id: str) -> tuple[list[str], dict | None, bool]:
+        module, chosen, asked, checks, by_agents = folder / repo.prefix, [], [], None, False
         for ref in repo.missing:
             self._run(folder, "merge", "--no-commit", "--no-ff", "--no-autostash", ref)
             clashes = [p for p in (gitinfo.read(folder, "diff", "--name-only", "--diff-filter=U", "-z") or "").split("\0") if p]
@@ -385,24 +386,28 @@ class TeamService:
                 if mine.returncode or theirs.returncode or "\0" in mine.stdout + theirs.stdout:
                     raise Refused(f"{path} was deleted by one of you, or is not a text file, so the agents cannot combine it. Nothing was changed. {RESOLVE}", "cannot_resolve", files=[path])
                 files.append({"path": path, "start": start.stdout if start.returncode == 0 else "", "mine": mine.stdout, "theirs": theirs.stdout})
-            if sum(len(f["start"] + f["mine"] + f["theirs"]) for f in files) > combine_versions.MAX_CHARS:
+            added = {f["path"]: combine_versions.both_added(**f) for f in files}
+            left = [f for f in files if added[f["path"]] is None]
+            if sum(len(f["start"] + f["mine"] + f["theirs"]) for f in left) > combine_versions.MAX_CHARS:
                 raise Refused(f"{_names(clashes)} are too large for the agents to combine at once. Nothing was changed. {RESOLVE}", "cannot_resolve", files=clashes)
             if files:
                 subjects = lambda *range_: "; ".join(c["subject"] for c in gitinfo.commits(folder, *range_, limit=8)) or "(no message)"
                 told = f"MINE: {subjects('HEAD', '--not', ref)}\nTHEIRS: {subjects(ref, '--not', 'HEAD')}"
-                chosen += self._write_combined(folder, provider, project_id, files, told)
+                self._put(folder, {path: text for path, text in added.items() if text is not None})
+                if left:
+                    by_agents, chosen = True, chosen + self._write_combined(folder, provider, project_id, left, told)
                 asked.append((files, told))
             self._must(folder, "commit", "--no-edit", "--allow-empty", "--no-verify", "-q", *(["-m", f"Combine with {ref.removeprefix('refs/remotes/')}"] if not files else []))
         checks = self._checks(module)
         if checks and not checks["passed"] and asked:  # each half worked alone: one more try, told how they fail together
             files, told = asked[-1]
-            chosen = self._write_combined(folder, provider, project_id, files, told, checks["output"][:6_000])
+            by_agents, chosen = True, self._write_combined(folder, provider, project_id, files, told, checks["output"][:6_000])
             self._must(folder, "commit", "-q", "--allow-empty", "--no-verify", "-m", "Make both parts work together")
             checks = self._checks(module)
         if checks and not checks["passed"]:
-            raise Refused("The agents combined the two versions, but together they fail the module's checks. Nothing was changed. Ask a teammate to look at it with you, or "
+            raise Refused("The two versions could be combined, but together they fail the module's checks. Nothing was changed. Ask a teammate to look at it with you, or "
                           f"{RESOLVE[0].lower()}{RESOLVE[1:]}", "cannot_resolve", files=repo.clashes, checks=checks)
-        return chosen, checks
+        return chosen, checks, by_agents
 
     def _write_combined(self, folder: Path, provider, project_id: str, files: list[dict], told: str, failure: str = "") -> list[str]:
         try:
@@ -411,10 +416,14 @@ class TeamService:
             raise Refused(f"The agents could not be asked: {str(error)[:200]}. Nothing was changed. {RESOLVE}", "cannot_resolve", files=[f["path"] for f in files]) from error
         if errors:
             raise Refused(f"The agents could not combine both versions without losing something ({errors[0]}). Nothing was changed. {RESOLVE}", "cannot_resolve", files=[f["path"] for f in files])
+        self._put(folder, combined)
+        return choices
+
+    def _put(self, folder: Path, combined: dict[str, str]) -> None:
         for path, content in combined.items():
             (folder / path).write_text(content, encoding="utf-8", newline="\n")
-        self._must(folder, "add", "--", *combined)
-        return choices
+        if combined:
+            self._must(folder, "add", "--", *combined)
 
     def _drop_copy(self, path: Path, home: Path, folder: Path) -> None:
         """Remove the copy a combination was made in: only the platform's own folder, never another worktree of the member."""
