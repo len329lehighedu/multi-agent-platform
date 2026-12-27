@@ -5,17 +5,19 @@ Windows and Linux branches are simulated here by patching; `.github/workflows/te
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import types
+import threading
 import unittest
 import zipfile
 from pathlib import Path
 from unittest import mock
 from urllib.parse import unquote
 
-from module_platform import healing, visual
+from module_platform import api, healing, visual
 from module_platform.build import ModuleBuilder, failure_digest
 from module_platform.environment import _other_interpreter
 from module_platform.files import locked, replace_file
@@ -267,6 +269,71 @@ class LedgerTests(unittest.TestCase):
         with mock.patch.object(Path, "replace", lambda source, target: (_ for _ in ()).throw(busy.pop()) if busy else real(source, target)):
             replace_file(self.path, "done")
         self.assertEqual([p.name for p in self.path.parent.glob("spend.json*") if p.suffix != ".lock"], ["spend.json"])
+
+
+class StartTests(Helpers):
+    def config(self, **environment):
+        root = Path(tempfile.mkdtemp())
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "OPENAI", "MODULE_FOUNDRY"))}
+        with mock.patch.dict("os.environ", {**clean, **environment}, clear=True):
+            return api.create_app(data_root=root).test_client().get("/api/v1/config").get_json()
+
+    def test_config_says_when_the_wanted_agents_are_not_the_ones_in_use(self):
+        """Without a key the recorded demo ran and ended in a finished module, which looked like success."""
+        with mock.patch.object(api, "load_env"):
+            missing = self.config(MODULE_FOUNDRY_PROVIDER="claude")
+            self.assertEqual((missing["default_provider"], missing["wanted_provider"]), ("replay", "claude"))
+            self.assertIn("CLAUDE_API_KEY= in the .env file", missing["notice"])
+            self.assertIn("not claude, openai or replay", self.config(MODULE_FOUNDRY_PROVIDER="cluade")["notice"])
+            for fine in ({}, {"MODULE_FOUNDRY_PROVIDER": "replay"}, {"MODULE_FOUNDRY_PROVIDER": " Claude", "CLAUDE_API_KEY": "test"}):
+                self.assertIsNone(self.config(**fine)["notice"], fine)
+
+    def test_port_in_env_file_is_used(self):
+        """PORT was read before .env was loaded, so setting it there did nothing."""
+        root = Path(tempfile.mkdtemp())
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        (root / ".env").write_text(f"\ufeffPORT={port}\n", encoding="utf-8")
+        environment = {k: v for k, v in os.environ.items() if k != "PORT"}
+        with mock.patch.dict("os.environ", environment, clear=True), mock.patch.object(api, "ROOT", root), \
+                mock.patch.object(api, "create_app") as create, mock.patch("builtins.print"):
+            create.return_value.extensions = {"module_foundry": {"workflow": types.SimpleNamespace(default_provider="replay")}}
+            api.main()
+        self.assertEqual(create.return_value.run.call_args.kwargs["port"], port)
+
+    def test_a_taken_port_stops_the_start_and_names_the_setting(self):
+        from werkzeug.serving import make_server
+
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            other.settimeout(0.1)
+            port = other.getsockname()[1]
+            with mock.patch.dict("os.environ", PORT=str(port)), mock.patch.object(api, "create_app") as create, \
+                    mock.patch.object(api, "load_env"), mock.patch("urllib.request.urlopen", side_effect=OSError), self.assertRaises(SystemExit) as stopped:
+                api.main()
+            create.assert_not_called()  # a second copy must not touch the first one's runs
+            self.assertIn(f"Port {port} cannot be used", str(stopped.exception))
+            self.assertIn("set PORT in .env", str(stopped.exception))
+        self.assertIsNone(api.port_problem(port))
+        server = make_server("127.0.0.1", 0, self.make_client({"replay": Tweaked()}).application, threaded=True)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.assertIn("already running", api.port_problem(server.server_port))
+
+    def test_a_port_that_is_no_number_is_explained(self):
+        with mock.patch.dict("os.environ", PORT="80a"), self.assertRaises(SystemExit) as stopped:
+            api.chosen_port()
+        self.assertIn("PORT=80a", str(stopped.exception))
+
+    def test_windows_binds_exclusively_so_two_copies_never_share_a_port(self):
+        fake = mock.MagicMock()
+        with mock.patch("sys.platform", "win32"), mock.patch.object(socket, "SO_EXCLUSIVEADDRUSE", -5, create=True), \
+                mock.patch.object(api.socket, "socket", return_value=fake):
+            self.assertIsNone(api.port_problem(8169))
+        fake.__enter__().setsockopt.assert_called_once_with(socket.SOL_SOCKET, -5, 1)
 
 
 if __name__ == "__main__":

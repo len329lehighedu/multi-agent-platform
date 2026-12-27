@@ -32,7 +32,7 @@ class SetupTests(unittest.TestCase):
         every = {"numpy": "2", "scipy": "1", "pandas": "3", "scikit-learn": "1"}
         self.assertFalse([n for n in startup_notes("claude", "claude", True, every) if "WARNING" in n])
         text = "\n".join(startup_notes("replay", "claude", False, {"numpy": "2"}))
-        self.assertIn("MODULE_FOUNDRY_PROVIDER=claude is not available", text)
+        self.assertIn("No API key for claude", text)
         self.assertIn("browser check is off", text)
         self.assertIn("scipy, pandas, scikit-learn", text)
 

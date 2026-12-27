@@ -42,7 +42,10 @@ A finished or already-working run returns 400. The workflow ends with a project 
 
 `POST /runs` also accepts an optional `"provider"` (`claude`, `openai` or `replay`);
 `GET /config` lists available providers and the default. The default is `replay` unless
-`MODULE_FOUNDRY_PROVIDER` names another, so a paid provider is never used by accident.
+`MODULE_FOUNDRY_PROVIDER` names another, so a paid provider is never used by accident. It returns
+`{"providers", "default_provider", "wanted_provider", "notice"}`: `default_provider` is the one in use,
+`wanted_provider` is what `MODULE_FOUNDRY_PROVIDER` asks for (`null` when unset), and `notice` is one plain
+sentence to show when they differ (usually a missing API key, so every run is the recorded demo), else `null`.
 
 ## Projects
 
@@ -56,8 +59,11 @@ many files whose names are relative paths (a browser folder pick, `SINDy/engine/
 hidden folders (`.git`), environments, caches, `logs/` and `__MACOSX` are skipped; at most 50 MB and
 3,000 files. The files are copied in: agents change the platform's copy, never the original.
 
+Folder and file names are plain ASCII (`Nhiệt động học` -> `Nhiet_dong_hoc/`; `module/` when no Latin letter is
+left), because Bokeh cannot serve an app under any other name; the project keeps its own name.
+
 `GET /projects/{id}/download` returns the module as `<Name>.zip` with one top folder `<Name>/`, without
-hidden folders or caches. When the module has no `command.txt`, one is added to the zip (nothing is
+hidden folders or caches. The download is offered under the project's own name (`filename*`). When the module has no `command.txt`, one is added to the zip (nothing is
 written into the module): `python3 flask_app.py` for modules whose page the platform wrote, two commands
 for a module with its own `flask_app.py`, `bokeh serve --show` for a Bokeh-only module.
 
