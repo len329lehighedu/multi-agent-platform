@@ -354,6 +354,10 @@ class PlanningWorkflow:
             chosen = agreed if step.artifact == "task_spec" and isinstance(reply["artifact"], dict) else None
             if chosen:
                 setup.link_features(chosen, reply["artifact"])
+            if step.artifact == "design_spec":
+                same = checks.match_part_names(reply["artifact"], known.get("ui_spec"), existing)
+                if same:
+                    self._emit(run_id, "artifact.tidied", {"agent_id": agent.id, "name": step.artifact, "changes": same})
             errors = self._validate(step, reply["artifact"], known, existing)
             if chosen and attempts == 1:
                 errors += setup.feature_gaps(chosen, reply["artifact"])

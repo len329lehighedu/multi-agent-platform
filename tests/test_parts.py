@@ -105,6 +105,16 @@ class PartsTests(unittest.TestCase):
         again = artifacts.register_parts(made, ui([], [("cv", "Cross-validation")]), self.module)
         self.assertEqual(again, [])
 
+    def test_one_part_under_two_names_becomes_one_file(self):
+        design = {"files": [{"path": "tabs/correlation_tab.py", "role": "tab"}, {"path": "templates/fragment/correlation.html", "role": "page"}, {"path": "engine/a.py", "role": "engine"}],
+                  "criteria_map": [{"criterion_id": "AC1", "implementation": "tabs/correlation_tab.py: correlation_tab_layout draws it"}]}
+        existing = {"tabs/fit_tab.py", "templates/fragment/storyline.html"}
+        self.assertEqual(artifacts.match_part_names(design, ui([("corr", "Correlation")], [("correlation", "Correlation"), ("storyline", "About")]), existing), ["tabs/correlation_tab.py is tabs/corr_tab.py"])
+        self.assertEqual([f["path"] for f in design["files"]], ["tabs/corr_tab.py", "templates/fragment/correlation.html", "engine/a.py"])
+        self.assertEqual(design["criteria_map"][0]["implementation"], "tabs/corr_tab.py: corr_tab_layout draws it")
+        two = {"files": [{"path": "tabs/alpha_tab.py"}, {"path": "tabs/beta_tab.py"}]}
+        self.assertEqual(artifacts.match_part_names(two, ui([("gamma", "G"), ("delta", "D")]), set()), [])  # nothing says which is which
+
     def test_the_kit_is_nobodys_to_change(self):
         self.first_version()
         made = files(items={"module_tabs.py": "changed", "tabs/cv_tab.py": tab("cv"), "module_theme.py": "changed"})

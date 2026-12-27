@@ -418,6 +418,33 @@ def tidy_names(name: str, artifact) -> list[str]:
 MISSING_FILE = re.compile(r"has no file: add (\{.*?\}) to files")
 
 
+def match_part_names(design, ui: dict | None, existing: set[str] | None = None) -> list[str]:
+    """The Designer calls a tab `corr`, the Builder plans `tabs/correlation_tab.py` for it: the same part under two names. Give
+    the file the tab's name, here and wherever the design mentions it. Adding "the missing file" instead made a second tab
+    that showed the same thing (live, 2026-12-27). Returns what was renamed."""
+    if not isinstance(design, dict) or not ui or not isinstance(design.get("files"), list):
+        return []
+    paths = {f["path"] for f in design["files"] if isinstance(f, dict) and isinstance(f.get("path"), str)}
+    known, renamed = paths | (existing or set()), []
+    for folder, ending, names in (("tabs/", "_tab.py", [t["id"] for t in ui.get("tabs", [])]), ("templates/fragment/", ".html", [s["name"] for s in ui.get("sections", [])])):
+        missing = [n for n in names if f"{folder}{n}{ending}" not in known and f"{folder}{n}.py" not in known]
+        spare = [p[len(folder):-len(ending)] for p in sorted(paths - (existing or set())) if p.startswith(folder) and p.endswith(ending) and p[len(folder):-len(ending)] not in names]
+        for name in missing:
+            alike = [s for s in spare if s.startswith(name) or name.startswith(s) or name in s.split("_") or s in name.split("_")]
+            other = alike[0] if len(alike) == 1 else spare[0] if len(missing) == len(spare) == 1 else None
+            if other is None:
+                continue
+            spare.remove(other)
+            pairs = [(f"{folder}{other}{ending}", f"{folder}{name}{ending}"), *([(f"{other}_tab", f"{name}_tab")] if folder == "tabs/" else [])]
+            text = json.dumps(design, ensure_ascii=False)
+            for old, new in pairs:
+                text = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(old)}", new, text)
+            design.clear()
+            design.update(json.loads(text))
+            renamed.append(f"{pairs[0][0]} is {pairs[0][1]}")
+    return renamed
+
+
 def add_missing_files(design, errors: list[str]) -> list[str]:
     """A design rejected only because files its tabs and sections need are not listed: each error already prints the exact
     entry, so add it by code instead of asking for the whole design again. Returns the paths added."""
