@@ -83,7 +83,7 @@
       <div id="github-field" class="field wide" hidden>
         <label for="github-url">Link to the repo</label>
         <input id="github-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/your-team/gas-laws" aria-describedby="github-note">
-        <span id="github-note" class="field-note">Copy it from the green Code button on the repo page. The platform makes its own copy in the modules folder, next to the platform, and links it to this project.</span>
+        <span id="github-note" class="field-note">The address a teammate sent you, or the one under the green Code button on the repo page. The platform makes its own copy in the modules folder, next to the platform, and links it to this project.</span>
       </div>
       <div id="folder-field" class="field wide" hidden>
         <span class="field-label" id="folder-label">Module folders found</span>
@@ -163,7 +163,7 @@
       <button id="team-mates-toggle" class="ghost small" type="button" aria-expanded="false" aria-controls="team-mates" hidden>Teammates' work <span id="team-mates-count" class="count"></span></button>
       <button id="team-check" class="ghost small icon-only" type="button" aria-label="Check for updates" title="Check GitHub for updates"><svg class="icon"><use href="#i-refresh"/></svg></button>
       <div id="team-mates" class="team-mates" hidden>
-        <p class="team-mates-note">Pull requests your teammates opened and nobody has merged yet. Try one to run its checks and see it here, without touching your own folder.</p>
+        <p class="team-mates-note">Work your teammates sent to GitHub that nobody has merged yet. Try one to run its checks and see it here, without touching your own folder.</p>
         <ul id="team-mates-list" class="team-mates-list"></ul>
       </div>
     </section>
@@ -416,7 +416,7 @@
   <dialog id="publish-dialog" class="confirm-dialog share-dialog" aria-labelledby="publish-title">
     <form id="publish-form" class="confirm-body" method="dialog" novalidate>
       <h2 id="publish-title">Share with my team</h2>
-      <p class="share-lead">The module moves to its own GitHub repo, so teammates can open it and work on it too. It takes two steps.</p>
+      <p class="share-lead">The module gets its own GitHub repo, so teammates can open it and work on it too. It takes two steps.</p>
       <ol class="publish-steps">
         <li><span class="step-title">Create an empty repo on GitHub</span>
           <span class="step-text">On GitHub, press New repository, give it a name and leave every box unticked: no README, no .gitignore, no licence. <a href="https://github.com/new" target="_blank" rel="noopener">Open GitHub<svg class="icon"><use href="#i-external"/></svg></a></span></li>

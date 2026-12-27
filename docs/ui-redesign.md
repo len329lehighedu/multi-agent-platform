@@ -205,8 +205,11 @@ under Details.
   its preview, in the Module tab, under a violet bar that says whose version it is, that Files and Checks
   still show one's own folder, and "Close their version" (`DELETE`). "Open on GitHub" opens the compare page.
 - A module that lives in the platform gets "Share with my team", a two-step publish dialog.
-- Saving a file that changed underneath (409) keeps what was typed. "Load the new version", then "Put my
-  text back" or "Copy my text".
+- Saving is protected. Reading a file returns `X-File-Hash`, and the save sends it back as `base_hash`
+  (the save answers with the new `hash`). A project without a run (just linked or uploaded) saves through
+  `PUT /projects/{id}/files/...`. A file that changed underneath answers 409, and the editor keeps what was
+  typed: "Load the new version", then "Put my text back" or "Copy my text".
+- "Not shared yet" counts only files that can go out. Blocked ones (a secret, a large file) never do.
 - Every message says what happened, whether the work is safe, and the next step. A refusal (409) adds
   that nothing was changed; other errors do not claim it.
 
@@ -217,6 +220,23 @@ the run) shows its message and files at the approve button; approving stays allo
 was closed during (`run.interrupted`) shows its message above the composer, next to the usual recovery
 card. When `/config` returns a `notice` (the wanted provider is not in use, for example no API key so runs
 replay a recorded demo), an amber line under the top bar says so on every page.
+
+From the walkthrough on the real endpoints (two students new to git, December 2026):
+
+- Until the plan is approved, the stage bar stays on Plan. The planning workflow moves the run through
+  design, building and qa while every agent only plans its part, and the bar read as "Build done, Test
+  done" when nothing was built.
+- The team strip appears as soon as a first build finishes, without a reload.
+- The Brief tab follows the run: once the plan is approved it says the Builder is working, after the
+  build that the module was built from this brief.
+- Words for newcomers: the Files panel counts "files changed since the last version" instead of
+  "uncommitted changes"; a merged pull request says "Get latest to carry on from the team's version",
+  not "go back to main"; a linked module's empty chat says edits reach the team through a pull request,
+  not a .zip; the teammates list says "work your teammates sent to GitHub", since a pushed branch
+  shows there before anyone opens the pull request.
+- The share dialog's last step shows the backend's message plus one next step, not two sentences that
+  say the same thing. The publish dialog's example link uses the module's name.
+- An empty "why" line no longer takes a row in the team strip, so at 1280px it stays one line.
 
 ## Accessibility
 

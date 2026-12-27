@@ -615,7 +615,7 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 .team-strip[data-tone=amber] .team-icon { color: var(--amber); }
 .team-strip[data-tone=red] { background: var(--red-soft); border-bottom-color: var(--red-line); }
 .team-strip[data-tone=red] .team-icon { color: var(--red); }
-.team-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
+.team-main { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
 .team-text { margin: 0; font-weight: 650; }
 .team-when { color: var(--muted); font-weight: 400; }
 .team-more { min-width: 0; color: var(--muted); }
@@ -623,6 +623,7 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 .team-more summary:hover { color: var(--ink); }
 .team-incoming { margin: 4px 0 2px; padding-left: 18px; color: var(--ink); }
 .team-why { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 13px; }
+.team-why:empty { display: none; }
 .team-strip[data-tone=red] .team-why { color: var(--red-ink); }
 .team-strip[data-tone=amber] .team-why { color: var(--amber-ink); }
 .team-actions { display: flex; flex-wrap: wrap; gap: 8px; }
