@@ -9,6 +9,7 @@ build one module together through GitHub, the way software teams do.
 - [Work on one module together](#3-work-on-one-module-together)
 - [When something goes wrong](#4-when-something-goes-wrong)
 - [Try it out with four people](#5-try-it-out-with-four-people)
+- Only two of you? Use [the two-person test](two-person-test.md), with a form for feedback
 
 ## 1. Set up your computer
 
