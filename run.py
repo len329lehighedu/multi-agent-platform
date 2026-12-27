@@ -179,7 +179,7 @@ def check(port):
     values, todo = settings(), []
 
     def line(good, name, text, blocks=True):
-        say("%-9s %-9s %s" % ("ready" if good else "MISSING" if blocks else "note", name, text))
+        say("%-6s %-9s %s" % ("ready" if good else "to do" if blocks else "note", name, text))
         if blocks and not good:
             todo.append(name)
 
@@ -193,7 +193,7 @@ def check(port):
         line(True, "packages", "installed, as listed in requirements.lock.txt")
         browser = ask([venv_python(), "-B", "-c", "from module_platform import visual; print(visual.available())"]) == "True"
         line(browser, "browser", "found, for the check after each build" if browser else
-             "no Chrome, Edge or Chromium: modules are built but not looked at. Install one, or run: "
+             "no Chrome, Edge or Chromium, so modules are built but not looked at. Install one, or run: "
              + os.path.relpath(venv_python(), ROOT) + " -m playwright install chromium", blocks=False)
     else:
         line(False, "packages", "the next start installs them (a few minutes, needs the internet)", blocks=False)
