@@ -238,6 +238,17 @@ From the walkthrough on the real endpoints (two students new to git, December 20
   say the same thing. The publish dialog's example link uses the module's name.
 - An empty "why" line no longer takes a row in the team strip, so at 1280px it stays one line.
 
+Both changed the same lines (`mergeable: false`, `actions.resolve.ok`): the strip says so ("A teammate
+changed the same lines as your pull request in tabs/train_tab.py") in amber, not red, and its main button
+is "Let the agents combine them", with one line: "They work on a copy. Your folder changes only if both
+parts work together." While `POST .../team/resolve` runs (up to a few minutes) the strip is `aria-busy`,
+its icon breathes (still under reduced motion) and the line says the folder stays as it is. The answer
+opens a panel under the strip that stays until "Got it": `done.message`, then `done.choices` as "Where one
+version had to win. Look at these:", and "Try the module", which opens the Module tab. A 409
+`cannot_resolve` opens the same panel in red with the backend's message, which already says nothing
+changed and how to do it by hand, plus the check output when there is one. A message that already says
+nothing was changed no longer gets the console's own "nothing was changed" sentence added.
+
 ## Accessibility
 
 - Keyboard: tabs follow the ARIA tab pattern (arrow keys, Home, End); activity groups are native

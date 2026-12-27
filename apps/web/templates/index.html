@@ -162,6 +162,20 @@
       <details id="team-details" class="team-details"><summary>Details</summary><p id="team-git" class="team-git"></p></details>
       <button id="team-mates-toggle" class="ghost small" type="button" aria-expanded="false" aria-controls="team-mates" hidden>Teammates' work <span id="team-mates-count" class="count"></span></button>
       <button id="team-check" class="ghost small icon-only" type="button" aria-label="Check for updates" title="Check GitHub for updates"><svg class="icon"><use href="#i-refresh"/></svg></button>
+      <div id="team-result" class="team-result" role="region" aria-labelledby="team-result-title" hidden>
+        <div class="team-result-body">
+          <h3 id="team-result-title" class="team-result-title" tabindex="-1"></h3>
+          <p id="team-result-text" class="team-result-text"></p>
+          <p id="team-result-choices-label" class="team-result-label">Where one version had to win. Look at these:</p>
+          <ul id="team-result-choices" class="team-result-choices"></ul>
+          <details id="team-result-more" class="team-result-more" hidden><summary>Check output</summary><pre id="team-result-output"></pre></details>
+          <p id="team-result-next" class="team-result-next"></p>
+        </div>
+        <div class="team-result-actions">
+          <button id="team-result-try" class="primary small" type="button">Try the module</button>
+          <button id="team-result-close" class="ghost small" type="button">Got it</button>
+        </div>
+      </div>
       <div id="team-mates" class="team-mates" hidden>
         <p class="team-mates-note">Work your teammates sent to GitHub that nobody has merged yet. Try one to run its checks and see it here, without touching your own folder.</p>
         <ul id="team-mates-list" class="team-mates-list"></ul>

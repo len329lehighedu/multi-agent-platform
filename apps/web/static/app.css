@@ -690,6 +690,23 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 .team-link .icon { width: 13px; height: 13px; vertical-align: 0; }
 #team-mates-toggle .count { margin-left: 2px; color: var(--muted); font-weight: 650; }
 .team-mates { flex: 1 1 100%; order: 10; padding: 6px 0 4px; }
+.team-strip[aria-busy=true] .team-icon { animation: breathe-icon 1.6s ease-in-out infinite; }
+.team-result { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; order: 9; margin: 2px 0 4px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.team-result[data-tone=red] { border-color: var(--red-line); background: var(--red-soft); }
+.team-result-body { flex: 1 1 420px; min-width: 0; }
+.team-result-title { margin: 0 0 2px; font-size: 14px; font-weight: 650; }
+.team-result-title:focus { outline: none; }
+.team-result-title:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
+.team-result[data-tone=green] .team-result-title { color: var(--green); }
+.team-result[data-tone=red] .team-result-title { color: var(--red-ink); }
+.team-result-text, .team-result-next { margin: 0; color: var(--ink); font-size: 13.5px; overflow-wrap: anywhere; }
+.team-result-label { margin: 8px 0 2px; font-weight: 600; font-size: 13px; }
+.team-result-choices { margin: 0 0 6px; padding-left: 18px; font-size: 13.5px; }
+.team-result-choices li + li { margin-top: 2px; }
+.team-result-next { margin-top: 6px; color: var(--muted); }
+.team-result-more summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.team-result-more pre { max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: var(--panel-2); font-size: 12px; white-space: pre-wrap; }
+.team-result-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .team-mates-note { margin: 0 0 6px; color: var(--muted); font-size: 13px; }
 .team-mates-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .mate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
