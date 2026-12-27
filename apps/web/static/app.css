@@ -600,6 +600,78 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 .starter { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: #fff; color: var(--ink); font-size: 13.5px; text-align: left; transition: border-color .15s var(--ease), background .15s var(--ease); }
 .starter:hover { border-color: var(--blue); background: var(--blue-soft); }
 
+/* Team: one quiet strip under the run bar. Plain words first; git terms only under Details. */
+.team-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 7px 20px; border-bottom: 1px solid var(--line); background: var(--panel-2); font-size: 13.5px; }
+.team-icon { color: var(--muted); }
+.team-strip[data-tone=blue] .team-icon { color: var(--blue); }
+.team-strip[data-tone=amber] { background: var(--amber-soft); border-bottom-color: var(--amber-line); }
+.team-strip[data-tone=amber] .team-icon { color: var(--amber); }
+.team-strip[data-tone=red] { background: var(--red-soft); border-bottom-color: var(--red-line); }
+.team-strip[data-tone=red] .team-icon { color: var(--red); }
+.team-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
+.team-text { margin: 0; font-weight: 650; }
+.team-when { color: var(--muted); font-weight: 400; }
+.team-more { min-width: 0; color: var(--muted); }
+.team-more summary { cursor: pointer; overflow-wrap: anywhere; }
+.team-more summary:hover { color: var(--ink); }
+.team-incoming { margin: 4px 0 2px; padding-left: 18px; color: var(--ink); }
+.team-why { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 13px; }
+.team-strip[data-tone=red] .team-why { color: var(--red-ink); }
+.team-strip[data-tone=amber] .team-why { color: var(--amber-ink); }
+.team-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.team-actions:empty { display: none; }
+.team-details { color: var(--muted); font-size: 12.5px; }
+.team-details summary { cursor: pointer; }
+.team-details[open] { flex: 1 1 100%; order: 9; }
+.team-git { margin: 4px 0 0; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+
+/* New module: folders found next to the platform. */
+.folder-list { display: grid; gap: 6px; max-height: 232px; overflow-y: auto; }
+.folder-item { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; }
+.folder-item:hover { border-color: var(--line-2); }
+.folder-item:has(input:checked) { border-color: var(--blue); background: var(--blue-soft); }
+.folder-item input { margin: 4px 0 0; accent-color: var(--blue); }
+.folder-text { display: grid; gap: 1px; min-width: 0; }
+.folder-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 650; font-size: 14px; }
+.folder-path { color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.project-form .folder-path-label { margin-top: 6px; }
+
+/* Share and publish dialogs. */
+.share-dialog { width: min(560px, calc(100vw - 32px)); }
+.share-dialog .share-lead { margin-bottom: 14px; }
+.share-files { margin: 0; padding: 0; border: 0; min-width: 0; }
+.share-legend { display: flex; width: 100%; justify-content: space-between; align-items: baseline; padding: 0; margin-bottom: 6px; font-weight: 650; font-size: 13px; }
+.link-btn { padding: 0; border: 0; background: none; color: var(--blue-ink); font-size: 13px; font-weight: 600; }
+.link-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.share-list { max-height: 260px; margin: 0; padding: 0; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; list-style: none; }
+.share-list li { padding: 8px 12px; }
+.share-list li + li { border-top: 1px solid var(--line); }
+.share-row { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.share-row input { margin: 0; accent-color: var(--blue); }
+.share-path { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.is-blocked .share-row { cursor: not-allowed; }
+.is-blocked .share-path { color: var(--muted); }
+.share-status { color: var(--muted); font-size: 12px; font-weight: 600; }
+.share-status.added, .share-status.untracked { color: var(--green); }
+.share-status.deleted { color: var(--red-ink); }
+.share-blocked { display: block; margin: 2px 0 0 24px; color: var(--red-ink); font-size: 12.5px; }
+.share-dialog .share-label, .share-dialog .step-title { display: block; margin: 14px 0 6px; color: var(--ink); font-weight: 650; font-size: 14px; }
+.share-dialog input[type=url], #share-message { width: 100%; padding: 9px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: #fff; font: 15px var(--sans); }
+.share-dialog input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-ring); }
+.share-dialog .field-note { display: block; margin-top: 4px; }
+.publish-steps { margin: 0 0 12px; padding-left: 20px; }
+.publish-steps li + li { margin-top: 6px; }
+.publish-steps li::marker { font-weight: 650; }
+.publish-steps .step-title { margin: 0 0 2px; }
+.step-text { display: block; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.step-text a { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.step-text .icon { width: 13px; height: 13px; vertical-align: 0; }
+
+/* A file that changed underneath while it was being edited. */
+.editor-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-bottom: 1px solid var(--amber-line); background: var(--amber-soft); }
+.editor-conflict p { flex: 1 1 260px; margin: 0; color: #4d3200; font-size: 13.5px; }
+.editor-conflict-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
 @media (max-width: 1200px) {
   .home-grid { grid-template-columns: 300px minmax(0, 1fr); }
   .stages li { font-size: 0; gap: 0; }
@@ -629,6 +701,7 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
   .panel { min-height: 420px; }
   .files-panel { grid-template-columns: 1fr; }
   .brief-body { overflow: visible; }
+  .team-strip { padding: 8px 12px; }
   .brief-actions { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 -6px 16px rgba(15, 23, 34, .06); }
   .tabs { flex-wrap: wrap; }
   .home { padding: 20px 14px 32px; }
@@ -647,6 +720,7 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
   .controls .ghost, .controls .primary { padding: 6px 10px; }
   .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .crumbs { display: none; }
+  .team-icon { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

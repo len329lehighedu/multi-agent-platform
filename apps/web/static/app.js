@@ -53,8 +53,12 @@ function svg(tag, attrs = {}, parent) {
 
 async function api(path, options = {}) {
   const response = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error?.message || 'Request failed');
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(body.error?.message || 'Request failed');
+    error.status = response.status;
+    throw error;
+  }
   return body;
 }
 
@@ -693,6 +697,7 @@ async function openFile(path, button) {
     if (!response.ok) throw new Error('Could not read this file.');
     const text = await response.text();
     Object.assign(editor, { path, original: text, edit: null });
+    hideConflict();
     $('#file-editor').value = text;
     $('#editor-path').textContent = path;
     $('#editor-revert').hidden = true;
@@ -721,8 +726,10 @@ async function saveFile() {
     addTimeline(`You edited ${editor.path}`, ok ? 'green' : 'amber', ok ? 'Checks passed.' : 'Checks failed; the file was kept.');
     ensurePreview(true);
     refreshChanges();
+    if (team.state?.linked) loadTeam(false);
   } catch (error) {
-    setStatus(error.message, 'warn');
+    if (error.status === 409) showConflict(error.message, content);
+    else setStatus(error.message, 'warn');
   }
   syncEditor();
 }
@@ -1155,6 +1162,11 @@ function handle(event) {
       if (event.sequence > state.replayUntil || brief.round === state.briefRound) showTab('brief');
       break;
     }
+    case 'run.interrupted':
+    case 'plan.stale':
+      setRunNotice(data.message);
+      addTimeline(data.message || (event.type === 'plan.stale' ? 'The module changed since the plan was made' : 'The platform was closed during this run'), 'amber');
+      break;
     case 'brief.confirmed':
       if (state.brief) state.brief.status = 'confirmed';
       if (data.features || data.answers) state.briefConfirmed = { ...state.briefConfirmed, ...data };
@@ -1250,6 +1262,7 @@ function handle(event) {
       state.built = true;
       setPhase('built');
       [...SPECIALISTS.map((a) => a.id), hub].forEach((id) => setNode(id, 'done'));
+      loadTeam(false);
       addTimeline(data.kind === 'feature' ? 'Feature verified' : 'Build verified', 'green', `${data.version} · ${data.files.length} files in the module`);
       scheduleRefresh(true);
       break;
@@ -1280,6 +1293,7 @@ function handle(event) {
       scheduleRefresh();
       scheduleRefresh(true);
       addTimeline(`Change ${data.number} applied`, 'green', '', { files: data.files });
+      loadTeam(false);
       break;
     case 'revision.failed':
       setFailure({ title: `Change ${data.number} was rolled back`,
@@ -1756,6 +1770,314 @@ function openBrief() {
   $('#panel-brief').scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 
+/* ---------- team: a module shared through its own GitHub repo ---------- */
+// GET /projects/{id}/team says where the module stands against the team's repo and which buttons may run
+// (actions: {ok, why}). It is checked when a project opens and on the button, never in a loop.
+const team = { state: null, busy: null, folders: [] };
+const CHANGE_WORD = { modified: 'Changed', added: 'New', untracked: 'New', deleted: 'Deleted', renamed: 'Renamed' };
+
+function teamButton(action, label, iconName, primary) {
+  const button = el('button', `${primary ? 'primary' : 'ghost'} small`);
+  button.type = 'button';
+  button.append(icon(iconName), label);
+  button.disabled = !!team.busy;
+  button.addEventListener('click', () => runTeamAction(action));
+  $('#team-actions').append(button);
+}
+
+function renderTeam() {
+  const t = team.state;
+  const strip = $('#team-strip');
+  strip.hidden = !t;
+  if (!t) return;
+  const actions = t.actions || {};
+  const blocked = (name) => (actions[name] && !actions[name].ok ? actions[name].why || '' : '');
+  const text = $('#team-text');
+  const whys = [];
+  $('#team-actions').replaceChildren();
+  $('#team-more').hidden = true;
+  strip.dataset.tone = '';
+  $('#team-check').disabled = !!team.busy;
+
+  if (!t.linked) {
+    text.textContent = 'This module is only on this computer.';
+    if (actions.publish?.ok) teamButton('publish', 'Share with my team', 'users', false);
+    else if (blocked('publish')) whys.push(blocked('publish'));
+    $('#team-check').hidden = true;
+    $('#team-details').hidden = true;
+  } else {
+    $('#team-check').hidden = false;
+    $('#team-details').hidden = false;
+    $('#team-git').textContent = [t.branch && `Branch ${t.branch}`, t.remote_url, t.repo ? `${t.ahead || 0} ahead, ${t.behind || 0} behind${t.diverged ? ', diverged' : ''}` : '',
+      t.path].filter(Boolean).join(' \u00b7 ');
+    if (t.git_installed === false) {
+      text.textContent = 'Git is not installed on this computer, so the team buttons are off.';
+      strip.dataset.tone = 'amber';
+    } else if (t.repo === false) {
+      text.textContent = 'This folder is not shared through Git, so there is nothing to get or share.';
+    } else {
+      const unshared = (t.changes?.length || 0) + (t.ahead || 0);
+      const parts = [];
+      if (t.behind) parts.push(`${t.behind} new from the team`);
+      if (unshared) parts.push(`${plural(unshared, 'change')} not shared yet`);
+      text.textContent = parts.join(' \u00b7 ') || 'Up to date with the team';
+      if (t.fetched_at && !t.fetch_error) text.append(el('span', 'team-when', ` \u00b7 checked ${ago(t.fetched_at)}`));
+      if (t.behind) strip.dataset.tone = 'blue';
+      if (t.incoming?.length) {
+        const [first, ...rest] = t.incoming;
+        $('#team-more-summary').textContent = `${first.author}: ${first.subject}${rest.length ? `, and ${rest.length} more` : ''}`;
+        $('#team-incoming').replaceChildren(...t.incoming.map((c) => {
+          const item = el('li');
+          item.append(el('b', '', c.author), ` ${c.subject}`, el('span', 'team-when', c.when ? ` \u00b7 ${ago(c.when)}` : ''));
+          return item;
+        }));
+        $('#team-more').hidden = false;
+      }
+      if (t.fetch_error) {
+        whys.push(`Could not check GitHub: ${t.fetch_error}`);
+        strip.dataset.tone = 'amber';
+      }
+      if (t.conflicts?.length) strip.dataset.tone = 'red';
+      if (actions.pull?.ok) teamButton('pull', 'Get latest', 'download', true);
+      if (actions.combine?.ok) teamButton('combine', 'Combine', 'merge', true);
+      if (actions.combine?.ok) whys.push('You and the team both changed the module. Combine puts the two together and runs the checks.');
+      if (actions.share?.ok) teamButton('share', 'Share my changes', 'up', !actions.pull?.ok && !actions.combine?.ok);
+      // Say why a button that would matter here is off, in the server's words.
+      if (t.behind && !t.diverged && blocked('pull')) whys.push(blocked('pull'));
+      if (t.diverged && blocked('combine')) whys.push(blocked('combine'));
+      if (unshared && !t.behind && blocked('share')) whys.push(blocked('share'));
+    }
+  }
+  if (team.busy) whys.splice(0, whys.length, team.busy);
+  $('#team-why').textContent = [...new Set(whys)].join(' ');
+}
+
+// quiet: a background refresh hides the strip if the team endpoint is not there; a button press says why.
+async function loadTeam(fetchRemote = false, quiet = true) {
+  const project = state.project;
+  if (!project || (!project.external && !project.files)) {
+    team.state = null;
+    renderTeam();
+    return;
+  }
+  if (fetchRemote && team.state) {
+    team.busy = 'Checking GitHub\u2026';
+    renderTeam();
+  }
+  try {
+    const result = await api(`/api/v1/projects/${project.id}/team${fetchRemote ? '?fetch=1' : ''}`);
+    if (state.project?.id === project.id) team.state = result;
+  } catch (error) {
+    if (quiet) {
+      console.error(error);
+      team.state = null;
+    } else notice(error.message, 'alert');
+  } finally {
+    team.busy = null;
+  }
+  renderTeam();
+}
+
+const TEAM_BUSY = { pull: 'Getting the team\u2019s changes\u2026', combine: 'Combining your work with the team\u2019s and running the checks\u2026' };
+const TEAM_DONE = { pull: 'You have the latest from the team', combine: 'Combined with the team\u2019s work. The checks passed.' };
+
+async function runTeamAction(action) {
+  if (action === 'share') return openShare();
+  if (action === 'publish') return openPublish();
+  team.busy = TEAM_BUSY[action];
+  renderTeam();
+  try {
+    const result = await api(`/api/v1/projects/${state.projectId}/team/${action}`, { method: 'POST' });
+    team.busy = null;
+    notice(TEAM_DONE[action]);
+    afterTeamChange(result);
+  } catch (error) {
+    team.busy = null;
+    renderTeam();
+    $('#team-why').textContent = error.message;
+    $('#team-strip').dataset.tone = 'red';
+  }
+}
+
+// The module folder changed: show the new team state, reload the live module and the file list.
+function afterTeamChange(result) {
+  if (result?.actions) {
+    team.state = result;
+    renderTeam();
+  } else loadTeam(false);
+  scheduleRefresh(true);
+  if (state.tab === 'files') loadFiles();
+}
+
+function syncShareCount() {
+  const boxes = [...document.querySelectorAll('#share-list input:not(:disabled)')];
+  const picked = boxes.filter((box) => box.checked).length;
+  $('#share-count').textContent = `${picked} of ${plural(boxes.length, 'file')} selected`;
+  $('#share-all').textContent = picked === boxes.length ? 'Select none' : 'Select all';
+  $('#share-all').hidden = !boxes.length;
+  $('#share-submit').textContent = picked ? `Share ${plural(picked, 'file')}` : 'Share';
+  $('#share-submit').disabled = !picked;
+}
+
+function openShare() {
+  const changes = team.state?.changes || [];
+  $('#share-list').replaceChildren(...changes.map((change) => {
+    const item = el('li', change.blocked ? 'is-blocked' : '');
+    const row = el('label', 'share-row');
+    const box = el('input');
+    Object.assign(box, { type: 'checkbox', value: change.path, checked: !change.blocked, disabled: !!change.blocked });
+    const path = el('span', 'share-path', change.path);
+    row.append(box, path, el('span', `share-status ${change.status}`, CHANGE_WORD[change.status] || change.status));
+    item.append(row);
+    if (change.blocked) item.append(el('span', 'share-blocked', `Not shared: ${change.blocked}`));
+    return item;
+  }));
+  if (!changes.length && team.state?.ahead) $('#share-list').append(el('li', 'muted', `${plural(team.state.ahead, 'saved change')} ready to send.`));
+  $('#share-error').textContent = '';
+  syncShareCount();
+  if (!changes.length && team.state?.ahead) $('#share-submit').disabled = false;
+  $('#share-dialog').showModal();
+  $('#share-message').focus();
+}
+
+async function submitShare(event) {
+  event.preventDefault();
+  const message = $('#share-message').value.trim();
+  const paths = [...document.querySelectorAll('#share-list input:checked')].map((box) => box.value);
+  if (!message) {
+    $('#share-error').textContent = 'Write one line about what you changed.';
+    $('#share-message').focus();
+    return;
+  }
+  $('#share-submit').disabled = true;
+  $('#share-submit').textContent = 'Checking and sharing\u2026';
+  $('#share-error').textContent = '';
+  try {
+    const result = await api(`/api/v1/projects/${state.projectId}/team/share`, { method: 'POST', body: JSON.stringify({ message, paths }) });
+    $('#share-dialog').close();
+    $('#share-message').value = '';
+    notice(paths.length ? `Shared ${plural(paths.length, 'file')} with the team` : 'Shared with the team');
+    afterTeamChange(result);
+  } catch (error) {
+    $('#share-error').textContent = error.message;
+    syncShareCount();
+  }
+}
+
+function openPublish() {
+  $('#publish-error').textContent = '';
+  $('#publish-dialog').showModal();
+  $('#publish-url').focus();
+}
+
+async function submitPublish(event) {
+  event.preventDefault();
+  const url = $('#publish-url').value.trim();
+  if (!url) {
+    $('#publish-error').textContent = 'Paste the link of the empty repo first.';
+    return;
+  }
+  $('#publish-submit').disabled = true;
+  $('#publish-submit').textContent = 'Sharing\u2026';
+  $('#publish-error').textContent = '';
+  try {
+    const result = await api(`/api/v1/projects/${state.projectId}/team/publish`, { method: 'POST', body: JSON.stringify({ remote_url: url }) });
+    $('#publish-dialog').close();
+    $('#publish-url').value = '';
+    state.project = await api(`/api/v1/projects/${state.projectId}`);
+    notice('Shared. Teammates can now open it with Open from GitHub.');
+    afterTeamChange(result);
+  } catch (error) {
+    $('#publish-error').textContent = error.message;
+  } finally {
+    $('#publish-submit').disabled = false;
+    $('#publish-submit').textContent = 'Share';
+  }
+}
+
+/* New module: open a folder from the modules folder next to the platform. */
+async function loadFolders() {
+  const list = $('#folder-list');
+  list.replaceChildren(el('p', 'field-note', 'Looking for module folders\u2026'));
+  try {
+    const { root, items } = await api('/api/v1/module-folders');
+    team.folders = items;
+    $('#folder-root').textContent = `In ${root}.`;
+    list.replaceChildren(...items.map((item, index) => {
+      const row = el('label', 'folder-item');
+      const radio = el('input');
+      Object.assign(radio, { type: 'radio', name: 'folder-pick', value: String(index) });
+      const text = el('span', 'folder-text');
+      const name = el('span', 'folder-name', item.name);
+      if (item.linked_project_id) name.append(el('span', 'brief-tag green', 'Already open here'));
+      else if (item.remote_url) name.append(el('span', 'brief-tag blue', 'Shared on GitHub'));
+      if (!item.entry) name.append(el('span', 'brief-tag amber', 'No flask_app.py'));
+      text.append(name);
+      if (item.path.replace(/\/+$/, '') !== `${root.replace(/\/+$/, '')}/${item.name}`) text.append(el('span', 'folder-path', item.path));
+      row.append(radio, text);
+      return row;
+    }));
+    if (!items.length) list.replaceChildren(el('p', 'field-note', 'No module folders there yet. Type a path below, or use Open from GitHub.'));
+  } catch (error) {
+    list.replaceChildren(el('p', 'field-note warn', `Could not list the module folders: ${error.message}`));
+  }
+}
+
+function pickedFolder() {
+  const radio = document.querySelector('input[name="folder-pick"]:checked');
+  const item = radio ? team.folders[Number(radio.value)] : null;
+  return item && item.path === $('#folder-path').value.trim() ? item : null;
+}
+
+/* Saving a file that changed underneath (a teammate's update, an agent): keep what was typed. */
+function showConflict(message, mine) {
+  editor.mine = mine;
+  $('#editor-conflict-text').textContent = `${message || 'This file changed since you opened it.'} What you typed is kept.`;
+  $('#conflict-reload').hidden = false;
+  $('#conflict-restore').hidden = true;
+  $('#conflict-copy').hidden = true;
+  $('#editor-conflict').hidden = false;
+  setStatus('Not saved', 'warn');
+}
+
+function hideConflict() {
+  $('#editor-conflict').hidden = true;
+  editor.mine = null;
+}
+
+async function loadNewVersion() {
+  try {
+    const response = await fetch(`/api/v1/projects/${state.projectId}/files/${editor.path}`);
+    if (!response.ok) throw new Error('Could not read the new version.');
+    const text = await response.text();
+    editor.original = text;
+    $('#file-editor').value = text;
+    $('#editor-conflict-text').textContent = 'Showing the new version. Put your text back to save over it, or copy the part you need.';
+    $('#conflict-reload').hidden = true;
+    $('#conflict-restore').hidden = false;
+    $('#conflict-copy').hidden = !navigator.clipboard;
+    setStatus('');
+    syncEditor();
+    $('#conflict-restore').focus();
+  } catch (error) {
+    $('#editor-conflict-text').textContent = error.message;
+  }
+}
+
+function restoreMine() {
+  $('#file-editor').value = editor.mine ?? $('#file-editor').value;
+  hideConflict();
+  syncEditor();
+  setStatus('Your text is back. Saving replaces the new version.', 'warn');
+  $('#file-editor').focus();
+}
+
+/* The platform was closed during a run, or the module changed since the plan: the server's words. */
+function setRunNotice(message) {
+  $('#run-notice').hidden = !message;
+  $('#run-notice-text').textContent = message || '';
+}
+
 /* ---------- actions ---------- */
 function emptyState() {
   const node = $('#empty-template').content.cloneNode(true);
@@ -1790,6 +2112,7 @@ function resetConsole() {
   Object.assign(state, { runId: null, cursor: 0, shown: new Set(), queue: Promise.resolve(), pendingMessages: new Map(), replayUntil: 0,
     brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null });
   renderBrief();
+  setRunNotice('');
   $('#messages').replaceChildren(emptyState());
   $('#prompt').value = '';
   buildGraph();
@@ -2118,6 +2441,8 @@ async function showHome() {
   $('#download-module').hidden = true;
   $('#delete-project').hidden = true;
   $('#new-project').hidden = false;
+  team.state = null;
+  renderTeam();
   setCrumb('');
   document.title = 'Module library · STEM VISUALIZATION';
   history.replaceState(null, '', location.pathname);
@@ -2140,6 +2465,8 @@ function enterConsole(project) {
   $('#new-project').hidden = true;
   $('#new-run').textContent = project?.versions || project?.has_module ? 'New feature' : 'New run';
   resetConsole();
+  team.state = null;
+  loadTeam(!!project?.external);
 }
 
 const SKIP_UPLOAD = new Set(['__pycache__', 'venv', 'env', 'node_modules', 'dist', 'build']);
@@ -2149,12 +2476,21 @@ function projectMode() {
   return document.querySelector('input[name="project-mode"]:checked').value;
 }
 
+const PROJECT_MODES = {
+  create: { submit: 'Create', note: 'Also the folder name in the download.' },
+  upload: { submit: 'Upload', note: 'Optional: the folder or .zip name is used when empty.' },
+  github: { submit: 'Open', note: 'Optional: the repo name is used when empty.' },
+  folder: { submit: 'Open', note: 'Optional: the folder name is used when empty.' },
+};
+
 function syncProjectForm() {
-  const uploading = projectMode() === 'upload';
-  $('#upload-field').hidden = !uploading;
-  $('#project-name').required = !uploading;
-  $('#project-name-note').textContent = uploading ? 'Optional: the folder or .zip name is used when empty.' : 'Also the folder name in the download.';
-  $('#project-submit').textContent = uploading ? 'Upload' : 'Create';
+  const mode = projectMode();
+  $('#upload-field').hidden = mode !== 'upload';
+  $('#github-field').hidden = mode !== 'github';
+  $('#folder-field').hidden = mode !== 'folder';
+  $('#project-name').required = mode === 'create';
+  $('#project-name-note').textContent = PROJECT_MODES[mode].note;
+  $('#project-submit').textContent = PROJECT_MODES[mode].submit;
 }
 
 function keepForUpload(file) {
@@ -2182,7 +2518,23 @@ async function submitProject(event) {
   const name = $('#project-name').value.trim();
   try {
     let project;
-    if (projectMode() === 'upload') {
+    const mode = projectMode();
+    if (mode === 'github') {
+      const url = $('#github-url').value.trim();
+      if (!url) throw new Error('Paste the link to the repo first.');
+      $('#project-submit').disabled = true;
+      $('#project-submit').textContent = 'Getting a copy…';
+      project = await api('/api/v1/projects/clone', { method: 'POST', body: JSON.stringify(name ? { url, name } : { url }) });
+      $('#github-url').value = '';
+    } else if (mode === 'folder') {
+      const path = $('#folder-path').value.trim();
+      if (!path) throw new Error('Choose a folder, or type its path.');
+      const known = pickedFolder();
+      $('#project-submit').disabled = true;
+      project = known?.linked_project_id ? { id: known.linked_project_id }
+        : await api('/api/v1/projects', { method: 'POST', body: JSON.stringify({ name: name || path.split('/').filter(Boolean).pop(), module_path: path }) });
+      $('#folder-path').value = '';
+    } else if (mode === 'upload') {
       if (!upload.zip && !upload.files.length) throw new Error('Choose a module folder or a .zip first.');
       const form = new FormData();
       form.append('name', name);
@@ -2306,6 +2658,7 @@ async function restore(runId) {
     state.pendingMessages = new Map(run.messages.map((m) => [m.id, m]));
     state.replayUntil = run.events.at(-1)?.sequence ?? 0;
     state.briefRound = run.brief?.status === 'proposed' ? run.brief.round : null;
+    setRunNotice(run.notice?.message || '');
     flushPending(0);
     openStream(0);
   } catch (error) {
@@ -2361,7 +2714,13 @@ async function init() {
     if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); document.execCommand('insertText', false, '    '); }
   });
   $('#home-link').addEventListener('click', showHome);
-  $('#new-project').addEventListener('click', () => { $('#project-form').hidden = false; $('#project-error').textContent = ''; syncProjectForm(); $('#project-name').focus(); });
+  $('#new-project').addEventListener('click', () => {
+    $('#project-form').hidden = false;
+    $('#project-error').textContent = '';
+    syncProjectForm();
+    if (projectMode() === 'folder') loadFolders();
+    $('#project-name').focus();
+  });
   $('#editor-diff').addEventListener('click', toggleDiff);
   $('#changed-only').addEventListener('click', (e) => {
     e.currentTarget.setAttribute('aria-pressed', String(e.currentTarget.getAttribute('aria-pressed') !== 'true'));
@@ -2369,7 +2728,38 @@ async function init() {
   });
   $('#project-cancel').addEventListener('click', () => { $('#project-form').hidden = true; });
   $('#project-form').addEventListener('submit', submitProject);
-  document.querySelectorAll('input[name="project-mode"]').forEach((radio) => radio.addEventListener('change', syncProjectForm));
+  document.querySelectorAll('input[name="project-mode"]').forEach((radio) => radio.addEventListener('change', () => {
+    syncProjectForm();
+    if (projectMode() === 'folder') loadFolders();
+  }));
+  $('#folder-list').addEventListener('change', (e) => {
+    const item = team.folders[Number(e.target.value)];
+    if (!item) return;
+    $('#folder-path').value = item.path;
+    $('#project-submit').textContent = item.linked_project_id ? 'Open project' : 'Open';
+  });
+  $('#folder-path').addEventListener('input', () => {
+    if (!pickedFolder()) document.querySelectorAll('input[name="folder-pick"]').forEach((radio) => { radio.checked = false; });
+    $('#project-submit').textContent = 'Open';
+  });
+  $('#team-check').addEventListener('click', () => loadTeam(true, false));
+  $('#share-form').addEventListener('submit', submitShare);
+  $('#share-list').addEventListener('change', syncShareCount);
+  $('#share-all').addEventListener('click', () => {
+    const boxes = [...document.querySelectorAll('#share-list input:not(:disabled)')];
+    const all = boxes.every((box) => box.checked);
+    boxes.forEach((box) => { box.checked = !all; });
+    syncShareCount();
+  });
+  $('#share-cancel').addEventListener('click', () => $('#share-dialog').close());
+  $('#publish-form').addEventListener('submit', submitPublish);
+  $('#publish-cancel').addEventListener('click', () => $('#publish-dialog').close());
+  ['#share-dialog', '#publish-dialog'].forEach((id) => $(id).addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }));
+  $('#conflict-reload').addEventListener('click', loadNewVersion);
+  $('#conflict-restore').addEventListener('click', restoreMine);
+  $('#conflict-copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(editor.mine || ''); notice('Your text is on the clipboard'); } catch { notice('Could not copy; select the text instead', 'alert'); }
+  });
   $('#pick-folder').addEventListener('click', () => $('#upload-folder').click());
   $('#pick-zip').addEventListener('click', () => $('#upload-zip').click());
   $('#upload-folder').addEventListener('change', (e) => { chooseUpload([...e.target.files].filter(keepForUpload), null); e.target.value = ''; });

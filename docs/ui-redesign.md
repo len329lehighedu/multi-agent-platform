@@ -170,6 +170,33 @@ Most people type a thin prompt and are not sure yet what they want. A new run no
   takes the new recommendation. Confirming clears it.
 - After confirm the tab reads as a short record: the features kept and dropped, each answer, the notes.
 
+## Team work on a shared module repo (December 2026)
+
+A module can live in its own GitHub repo, cloned next to the platform (contract:
+docs/team-and-setup-design.md). The console speaks plainly: "Get latest", "Share my changes",
+"2 new from the team". Git terms only appear under Details.
+
+- New module has two more ways to start. "Open from GitHub" takes a pasted repo link (an https or SSH
+  link) and posts `/projects/clone`. "Open a folder" lists what `GET /module-folders` finds, tagged
+  "Already open here", "Shared on GitHub" or "No flask_app.py", and also takes a typed path. A folder that
+  is already a project just opens it.
+- A quiet strip under the run bar shows where the module stands, from `GET /projects/{id}/team`. It reads
+  "Up to date with the team", "2 new from the team" (the first author and subject, the rest folded),
+  "3 changes not shared yet", or both. It turns amber when GitHub could not be reached and red for
+  changes that touch the same lines. It is checked with `fetch=1` when a linked project opens and on
+  "Check for updates", without fetch after a build, a change or a saved file, and never in a loop.
+- Buttons follow the actions map. Get latest, Combine and Share my changes appear when their action is
+  `ok`. When a button that would matter here is off, its `why` is shown instead, in the server's words.
+- Share my changes opens a dialog that lists the changed files with checkboxes. A blocked file (a secret,
+  a large file) cannot be ticked and shows its reason. There is a one-line message field, and the module's
+  checks run before anything is shared.
+- A module that lives in the platform gets "Share with my team", a two-step dialog: create an empty
+  GitHub repo with every box unticked, then paste its link. That posts `/team/publish`.
+- Saving a file that changed underneath (409) keeps what was typed. "Load the new version" shows the
+  file as it is now, then "Put my text back" or "Copy my text".
+- When the run reports that the platform was closed during it, or that the module changed since the
+  plan, the server's message shows in an amber notice above the composer.
+
 ## Accessibility
 
 - Keyboard: tabs follow the ARIA tab pattern (arrow keys, Home, End); activity groups are native
