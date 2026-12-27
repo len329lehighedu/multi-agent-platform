@@ -294,6 +294,10 @@ member's own git identity and sign-in; it never asks for a password or token, ne
   branch a teammate added to. When the work branch is merged (also squashed): back to the default branch, then fast-forward.
 - `POST .../team/combine`: merges the newest default branch into work that is not merged yet, only when that is clean,
   then runs the module's checks. The merge stays when they fail (nothing is sent), so the Builder can fix it.
+- `POST .../team/resolve`: both changed the same lines (`actions.resolve.ok`). In a copy of the repository an agent on the strong model
+  combines the versions of each conflicted file; code checks that nothing either side added is missing, and the module's checks run
+  there. Only when they pass does the member's folder take the merge over; `done.choices` says where one version had to win.
+  Otherwise 409 `cannot_resolve` and nothing changed.
 - `POST .../team/share` `{"message", "paths", "mode"?, "title"?, "description"?}`: runs the module's checks (failing:
   409 `checks_failed`, nothing shared), commits exactly these paths, pushes. `mode` `pull_request` (default) starts a
   branch `<name>/<slug>` when the default branch, or a branch that is already merged, is checked out; otherwise it
@@ -321,7 +325,7 @@ member's own git identity and sign-in; it never asks for a password or token, ne
  "pull_request": {"branch": "bob/noise-slider", "url": "https://github.com/team/gas-laws/compare/main...bob/noise-slider?expand=1&title=…",
                   "created": false, "merged": false, "pushed": true, "message": null},
  "review": null,
- "actions": {"pull": {"ok": false, "why": "…"}, "combine": {"ok": true, "why": null}, "share": {"ok": true, "why": null}, "publish": {"ok": false, "why": "…"}}}
+ "actions": {"pull": {"ok": false, "why": "…"}, "combine": {"ok": true, "why": null}, "resolve": {"ok": false, "why": "…"}, "share": {"ok": true, "why": null}, "publish": {"ok": false, "why": "…"}}}
 ```
 
 `ahead` and `behind` count against the default branch as last fetched (`behind` also what a teammate pushed to the same

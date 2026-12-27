@@ -45,6 +45,10 @@ def team_routes(team: TeamService, project_summary) -> Blueprint:
     def combine(project_id: str):
         return jsonify(team.combine(project_id))
 
+    @routes.post("/projects/<project_id>/team/resolve")
+    def resolve(project_id: str):
+        return jsonify(team.resolve(project_id))
+
     @routes.post("/projects/<project_id>/team/share")
     def share(project_id: str):
         payload = body()

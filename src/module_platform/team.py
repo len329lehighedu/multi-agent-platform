@@ -26,7 +26,7 @@ from pathlib import Path
 from threading import RLock
 from urllib.parse import quote
 
-from . import gitinfo, history, module_repo, unshareable
+from . import combine_versions, gitinfo, history, module_repo, unshareable
 from .domain import Refused
 from .layout import entry_stem, find_entry
 from .workspaces import module_files, resolve_module_path
@@ -104,12 +104,13 @@ class TeamService:
         }
 
     def _actions(self, project_id: str, repo: module_repo.Repo, changes: list[dict], linked: bool, installed: bool) -> dict:
-        names = ("pull", "combine", "share", "publish")
+        names = ("pull", "combine", "share", "publish", "resolve")
         why = dict.fromkeys(names)
         blocker = None if installed else NO_GIT
         if not linked:
             for name in names[:3]:
                 why[name] = "This module lives only on this computer. Publish it to a GitHub repository first."
+            why["resolve"] = why["combine"]
             why["publish"] = (blocker or self._busy(project_id) or (None if module_files(repo.path) else "There is no module to publish yet. Build it first.")
                               or (None if self._identity(repo.path) else NO_NAME))
         else:
@@ -118,6 +119,7 @@ class TeamService:
             blocker = blocker or self._obstacle(project_id, repo)
             for name in names[:3]:
                 why[name] = blocker or getattr(self, f"_why_not_{name}")(repo, changes)
+            why["resolve"] = blocker or self._why_not_resolve(repo, changes)
         return {name: {"ok": why[name] is None, "why": why[name]} for name in names}
 
     def _obstacle(self, project_id: str, repo: module_repo.Repo) -> str | None:
@@ -158,7 +160,8 @@ class TeamService:
             return ("The platform needs Git 2.38 or newer to combine safely. Update Git, or merge in GitHub Desktop." if not module_repo.can_try_merges() else
                     "These two histories have no common start, so they cannot be combined here.")
         if not repo.mergeable:
-            return f"You and a teammate changed the same lines in {_names(repo.clashes)}. Nothing was changed. {RESOLVE}"
+            return (f"You and a teammate changed the same lines in {_names(repo.clashes)}. Nothing was changed. The agents can combine both "
+                    f"versions for you, or do it yourself: {RESOLVE[0].lower()}{RESOLVE[1:]}")
         if not TeamService._identity(repo.path):
             return NO_NAME
         incoming = {p for ref in repo.missing for p in gitinfo.changed_between(repo.path, f"HEAD...{ref}")}
@@ -168,6 +171,14 @@ class TeamService:
             return f"The team added {_names(in_the_way)}, and you have a file of that name that git ignores. Move yours away first."
         mine = {c["path"] for c in changes} & incoming
         return f"The team also changed {_names(sorted(mine))}, where you have a change that is not shared yet. Share it first." if mine else None
+
+    @staticmethod
+    def _why_not_resolve(repo: module_repo.Repo, changes: list[dict]) -> str | None:
+        if not repo.behind or not repo.ahead or repo.merged or repo.mergeable is not False:
+            return "There is no conflict to resolve."
+        if changes:
+            return "You have changes that are not shared yet. Share them first, then the agents can combine both versions."
+        return None if TeamService._identity(repo.path) else NO_NAME
 
     @staticmethod
     def _why_not_share(repo: module_repo.Repo, changes: list[dict]) -> str | None:
@@ -337,6 +348,80 @@ class TeamService:
                 + ("Share to send them." if repo.on_default else "Share to update your pull request.") if not checks or checks["passed"] else
                 "The two merged without a conflict, but together they fail the module's checks. Ask the Builder to fix it before you share.")
         return self._answer(project_id, "combine", told, files=files, checks=checks)
+
+    def resolve(self, project_id: str) -> dict:
+        """Both changed the same lines: an agent combines the two versions in a copy of the repository. The member's folder takes
+        the result over only when the module's checks pass there; otherwise nothing changed."""
+        with self._held(project_id):
+            repo = self._fresh(project_id, "resolve")
+            before, provider = gitinfo.head(repo.path), self.builder.w.providers[self.builder.w.default_provider]
+            top = Path(gitinfo.read(repo.path, "rev-parse", "--show-toplevel") or repo.path)
+            home = self.orchestrator.workspaces.project_dir(project_id) / "combine"
+            folder = home / top.name  # named like the member's folder: the module's entry file is found by it
+            self._drop_copy(repo.path, home, folder)
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            self._must(repo.path, "worktree", "add", "--force", "--detach", str(folder), "HEAD")
+            try:
+                choices, checks = self._combine_in(folder, repo, provider, project_id)
+                done = gitinfo.head(folder)
+                self._must(repo.path, "merge", "--ff-only", "--no-autostash", done)
+            finally:
+                self._drop_copy(repo.path, home, folder)
+            files = gitinfo.changed_between(repo.path, before, "HEAD")
+            self._after_change(project_id, files)
+            self._log(project_id, "resolve", {"from": before, "to": done, "files": repo.clashes, "choices": choices})
+        told = (f"The agents combined your version and the team's in {_names(repo.clashes)}" + (", and the module's checks pass" if checks else "") + ". "
+                "Try the module and look at the changes, then share to " + ("send them." if repo.on_default else "update your pull request."))
+        return self._answer(project_id, "resolve", told, files=files, checks=checks, choices=choices)
+
+    def _combine_in(self, folder: Path, repo: module_repo.Repo, provider, project_id: str) -> tuple[list[str], dict | None]:
+        module, chosen, asked, checks = folder / repo.prefix, [], [], None
+        for ref in repo.missing:
+            self._run(folder, "merge", "--no-commit", "--no-ff", "--no-autostash", ref)
+            clashes = [p for p in (gitinfo.read(folder, "diff", "--name-only", "--diff-filter=U", "-z") or "").split("\0") if p]
+            files = []
+            for path in clashes:
+                start, mine, theirs = (gitinfo.git(folder, "show", f":{stage}:{path}") for stage in (1, 2, 3))
+                if mine.returncode or theirs.returncode or "\0" in mine.stdout + theirs.stdout:
+                    raise Refused(f"{path} was deleted by one of you, or is not a text file, so the agents cannot combine it. Nothing was changed. {RESOLVE}", "cannot_resolve", files=[path])
+                files.append({"path": path, "start": start.stdout if start.returncode == 0 else "", "mine": mine.stdout, "theirs": theirs.stdout})
+            if sum(len(f["start"] + f["mine"] + f["theirs"]) for f in files) > combine_versions.MAX_CHARS:
+                raise Refused(f"{_names(clashes)} are too large for the agents to combine at once. Nothing was changed. {RESOLVE}", "cannot_resolve", files=clashes)
+            if files:
+                subjects = lambda *range_: "; ".join(c["subject"] for c in gitinfo.commits(folder, *range_, limit=8)) or "(no message)"
+                told = f"MINE: {subjects('HEAD', '--not', ref)}\nTHEIRS: {subjects(ref, '--not', 'HEAD')}"
+                chosen += self._write_combined(folder, provider, project_id, files, told)
+                asked.append((files, told))
+            self._must(folder, "commit", "--no-edit", "--allow-empty", "--no-verify", "-q", *(["-m", f"Combine with {ref.removeprefix('refs/remotes/')}"] if not files else []))
+        checks = self._checks(module)
+        if checks and not checks["passed"] and asked:  # each half worked alone: one more try, told how they fail together
+            files, told = asked[-1]
+            chosen = self._write_combined(folder, provider, project_id, files, told, checks["output"][:6_000])
+            self._must(folder, "commit", "-q", "--allow-empty", "--no-verify", "-m", "Make both parts work together")
+            checks = self._checks(module)
+        if checks and not checks["passed"]:
+            raise Refused("The agents combined the two versions, but together they fail the module's checks. Nothing was changed. Ask a teammate to look at it with you, or "
+                          f"{RESOLVE[0].lower()}{RESOLVE[1:]}", "cannot_resolve", files=repo.clashes, checks=checks)
+        return chosen, checks
+
+    def _write_combined(self, folder: Path, provider, project_id: str, files: list[dict], told: str, failure: str = "") -> list[str]:
+        try:
+            combined, choices, errors = combine_versions.ask(provider, project_id, files, told, failure)
+        except Exception as error:  # no key, no credit, no connection: the member can still do it by hand
+            raise Refused(f"The agents could not be asked: {str(error)[:200]}. Nothing was changed. {RESOLVE}", "cannot_resolve", files=[f["path"] for f in files]) from error
+        if errors:
+            raise Refused(f"The agents could not combine both versions without losing something ({errors[0]}). Nothing was changed. {RESOLVE}", "cannot_resolve", files=[f["path"] for f in files])
+        for path, content in combined.items():
+            (folder / path).write_text(content, encoding="utf-8", newline="\n")
+        self._must(folder, "add", "--", *combined)
+        return choices
+
+    def _drop_copy(self, path: Path, home: Path, folder: Path) -> None:
+        """Remove the copy a combination was made in: only the platform's own folder, never another worktree of the member."""
+        if folder.exists():
+            self._run(path, "worktree", "remove", "--force", str(folder))
+        _remove_tree(home)
+        self._run(path, "worktree", "prune")
 
     # -- share ---------------------------------------------------------------
 
