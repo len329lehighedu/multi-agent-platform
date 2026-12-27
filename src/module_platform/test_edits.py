@@ -344,6 +344,39 @@ def changed_tests(before: str, after: str | None, names: set[str] | None, elsewh
     return changed
 
 
+def put_back(before: str, after: str, names: set[str]) -> str | None:
+    """`after` with the named tests as they were in `before`, so one refused edit does not cost the right corrections next to
+    it. None when that is not possible, or when a refused test still checks something else (its limit sits in a helper the
+    edit changed): then the whole file goes back.
+
+    Live, 2026-12-27: a file with two wrong expectations lost the approved correction of one with the refused edit of the
+    other, round after round, until the build gave up."""
+    try:
+        old, new = ast.parse(before), ast.parse(after)
+    except SyntaxError:
+        return None
+
+    def functions(tree) -> dict[str, list]:
+        found: dict[str, list] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                found.setdefault(node.name, []).append(node)
+        return found
+
+    def span(node) -> tuple[int, int]:
+        return min([node.lineno, *(d.lineno for d in node.decorator_list)]) - 1, node.end_lineno
+
+    was, now = functions(old), functions(new)
+    if any(len(was.get(name, [])) != 1 or len(now.get(name, [])) != 1 or was[name][0].col_offset != now[name][0].col_offset for name in names):
+        return None
+    source, lines = before.splitlines(), after.splitlines()
+    for name in sorted(names, key=lambda n: -now[n][0].lineno):
+        (start, end), (first, last) = span(was[name][0]), span(now[name][0])
+        lines[first:last] = source[start:end]
+    merged = "\n".join(lines) + "\n"
+    return None if parse(merged) is None or changed_tests(before, merged, names) else merged
+
+
 def support_changed(before: str, after: str) -> bool:
     """A file the tests import (tests/helpers.py) says something else than before."""
     dumps = [ast.dump(_Plain(file.constants, file.finders).visit(copy.deepcopy(file.tree))) if file else None for file in (parse(before), parse(after))]

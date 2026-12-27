@@ -71,6 +71,8 @@ Not fair: a test removed, skipped, expected to fail, left before its assertions,
 makes the check easier while the module itself still behaves as before; a test "at the defaults" that no longer uses the module's defaults.
 After a time-out, fewer iterations or a coarser grid is fair only when no criterion states that size and the limit stays as strict.
 A measured value just outside the old limit is no reason by itself. When unsure, it is not fair.
+An expected value that is plainly wrong (an index, a count, an arithmetic slip in the test) is corrected fairly when you get the new
+value yourself from the definition, even if the module returned it too.
 Where a number comes from matters. One an acceptance criterion states belongs to the user and stays. A limit only the test plan or the
 test itself has is an estimate made before anything ran, and it can be impossible: two things that differ by definition (ridge with a
 small penalty and least squares) do not agree to 1e-6. Then work out what a correct implementation gives here; when it misses the old
@@ -1442,7 +1444,15 @@ class ModuleBuilder:
                 # Only the test files that do so are refused: the rest of the repair (a crash fixed in a tab) is kept.
                 kept = [f for f in fix["files"] if (f["path"] not in ruling["paths"] if ruling else
                                                     not self._weakened(module, known, result, {"files": [f]}, redesign))]
-                kept = kept if any(not f["path"].startswith("tests/") for f in kept) else []
+                rescued = False
+                for item in fix["files"] if ruling and ruling["fair"] else []:  # the corrections the Tester approved in the same file stay
+                    if item["path"] in ruling["paths"] and (module / item["path"]).is_file():
+                        before = (module / item["path"]).read_text(encoding="utf-8", errors="replace")
+                        merged = test_edits.put_back(before, item["content"], set(ruling["unfair"]) & test_edits.test_names(before))
+                        if merged and merged != before:
+                            kept.append({**item, "content": merged})
+                            rescued = True
+                kept = kept if rescued or any(not f["path"].startswith("tests/") for f in kept) else []
                 fix["delete"] = [p for p in fix.get("delete") or [] if not p.startswith("tests/")]
                 self._emit(run_id, "build.repair_refused", {"label": label, "round": round_number + 1, "tests": weakened,
                                                             "reason": ruling["reason"] if ruling else "changed the numbers of a failing criterion test",

@@ -563,6 +563,18 @@ class SelfHealingTests(Helpers):
         self.assertNotIn("You refused", first)
         self.assertIn("You refused 1 earlier change(s)", second)
 
+    def test_an_approved_correction_survives_a_refused_one_in_the_same_file(self):
+        """Live (two developers' features, 2026-12-27): the whole file went back, so the right half was lost every round."""
+        from module_platform import test_edits
+        before = ("import unittest\nTOL = 1e-3\n\n\nclass T(unittest.TestCase):\n    def test_index(self):\n        self.assertEqual(pick([3, 1, 2]), 2)\n\n"
+                  "    @staticmethod\n    def helper():\n        return 1\n\n    def test_limit(self):\n        self.assertLess(gap(), 0.001)\n")
+        after = before.replace("[3, 1, 2]), 2)", "[3, 1, 2]), 1)").replace("0.001)", "0.5)")
+        merged = test_edits.put_back(before, after, {"test_limit"})
+        self.assertEqual(merged, before.replace("[3, 1, 2]), 2)", "[3, 1, 2]), 1)"))
+        self.assertIsNone(test_edits.put_back(before, after.replace("def test_limit", "def test_gone"), {"test_limit"}))
+        by_constant = before.replace("0.001)", "TOL)")
+        self.assertIsNone(test_edits.put_back(by_constant, by_constant.replace("1e-3", "0.5"), {"test_limit"}))  # the constant would stay loose
+
     def test_a_fair_change_to_a_wrong_test_is_applied(self):
         _, applied, _, judged = self.judged({"verdicts": [{"test": "test_slope", "fair": True, "reason": "Theory gives 0.4."}]})
         self.assertEqual((applied[0], judged[0]["unfair"]), (["engine/a.py", "tests/test_a.py"], []))
