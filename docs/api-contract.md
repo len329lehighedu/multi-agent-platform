@@ -140,7 +140,9 @@ A rejected artifact is kept in the run's records at
 
 Names are compared loosely across artifacts (case, spacing and a trailing "(note)" do not matter), and
 the Researcher's hyperparameter names must be snake_case identifiers. A design rejection says exactly
-what to add (the control or the tab file) and lists what the design has now.
+what to add (the control or the tab file) and lists what the design has now. What code can settle is not sent back
+(`artifact.tidied` lists it): a design that only forgot files its tabs and sections need gets them added, a test case of layer
+`unit` becomes `engine`, and one of layer `manual` moves to `not_runnable`. A `manual` criterion named in `not_runnable` counts as covered.
 
 `PUT /runs/{run_id}/files/{path}` with `{"content": "...", "by": "name"}` saves a developer's edit to a
 module file. It applies the Builder's rules (relative path inside the module, an allowed suffix,

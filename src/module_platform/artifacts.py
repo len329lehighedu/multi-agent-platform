@@ -194,14 +194,16 @@ def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] 
     tab_files = sorted(p for p in known if p.startswith("tabs/"))
     for tab in tabs:
         if f"tabs/{tab['id']}_tab.py" not in known and f"tabs/{tab['id']}.py" not in known:
-            errors.append(f"tab '{tab['id']}' has no file: add {{\"path\": \"tabs/{tab['id']}_tab.py\", \"role\": \"tab\"}} to files "
+            errors.append(f"tab '{tab['id']}' has no file: add {{\"path\": \"tabs/{tab['id']}_tab.py\", \"role\": \"tab\", "
+                          f"\"responsibility\": \"the {tab['id']} tab of the ui_spec\"}} to files "
                           f"(files under tabs/ now: {', '.join(tab_files) or 'none'})")
         if ui is None and len(tab["plots"]) > MAX_PLOTS_PER_TAB:
             errors.append(f"tab '{tab['id']}' has {len(tab['plots'])} plots; maximum is {MAX_PLOTS_PER_TAB}")
     for section in (ui or {}).get("sections", []):
         page = f"templates/fragment/{section['name']}.html"
         if page not in known:
-            errors.append(f"section '{section['name']}' has no file: add {{\"path\": \"{page}\", \"role\": \"page\"}} to files")
+            errors.append(f"section '{section['name']}' has no file: add {{\"path\": \"{page}\", \"role\": \"page\", "
+                          f"\"responsibility\": \"the {section['name']} section of the ui_spec\"}} to files")
     for path in sorted((paths & PLATFORM_FILES) - (existing or set())):  # a module's own flask_app.py may be changed
         errors.append(f"files: {path} is written by the platform; leave it out of the design")
     if existing is None:
@@ -222,6 +224,9 @@ def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] 
 def check_test_plan(task_spec: dict, brief: dict, plan: dict) -> list[str]:
     errors: list[str] = []
     covered = {cid for case in plan["cases"] for cid in case["criterion_ids"]}
+    # A criterion a person checks belongs in not_runnable, where the skill puts it: live plans that did so were rejected.
+    by_hand = " ".join(plan["not_runnable"])
+    covered |= {c["id"] for c in task_spec.get("acceptance_criteria", []) if c.get("verification") == "manual" and re.search(rf"\b{re.escape(c['id'])}\b", by_hand)}
     for cid in criterion_ids(task_spec):
         if cid not in covered:
             errors.append(f"no test case covers {cid}")
@@ -333,7 +338,37 @@ def tidy_names(name: str, artifact) -> list[str]:
         if folders:
             changes.append("dropped folder entries " + ", ".join(str(f["path"]) for f in folders))
             artifact["files"] = [f for f in artifact["files"] if f not in folders]
+    elif name == "test_plan" and isinstance(artifact.get("cases"), list):
+        # Live plans (2026-12) lost a round to `"layer": "unit"` (the engine layer) and to `"manual"`, which is no layer:
+        # such a case is one for not_runnable.
+        by_hand = []
+        for case in [c for c in artifact["cases"] if isinstance(c, dict)]:
+            layer = str(case.get("layer", "")).strip().lower()
+            if layer in ("unit", "unit_test"):
+                case["layer"] = "engine"
+                changes.append(f"case {case.get('id')}: layer '{layer}' -> 'engine'")
+            elif layer == "manual":
+                by_hand.append(case)
+        if by_hand and isinstance(artifact.get("not_runnable", []), list):
+            artifact["cases"] = [c for c in artifact["cases"] if not any(c is moved for moved in by_hand)]
+            artifact["not_runnable"] = artifact.get("not_runnable", []) + [
+                f"{c.get('id')} ({', '.join(map(str, c.get('criterion_ids') or []))}), checked by a person: {c.get('description', '')}" for c in by_hand]
+            changes.append("moved to not_runnable (checked by a person): " + ", ".join(str(c.get("id")) for c in by_hand))
     return changes
+
+
+MISSING_FILE = re.compile(r"has no file: add (\{.*?\}) to files")
+
+
+def add_missing_files(design, errors: list[str]) -> list[str]:
+    """A design rejected only because files its tabs and sections need are not listed: each error already prints the exact
+    entry, so add it by code instead of asking for the whole design again. Returns the paths added."""
+    entries = [MISSING_FILE.search(error) for error in errors]
+    if not errors or not all(entries) or not isinstance(design, dict) or not isinstance(design.get("files"), list):
+        return []
+    added = [json.loads(match.group(1)) for match in entries]
+    design["files"] += added
+    return [entry["path"] for entry in added]
 
 
 def hidden_placeholder(path: str) -> bool:

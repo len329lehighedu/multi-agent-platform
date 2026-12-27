@@ -320,6 +320,11 @@ class PlanningWorkflow:
             if tidied:
                 self._emit(run_id, "artifact.tidied", {"agent_id": agent.id, "name": step.artifact, "changes": tidied[:12]})
             errors = self._validate(step, reply["artifact"], known, existing)
+            if step.artifact == "design_spec" and errors:
+                added = checks.add_missing_files(reply["artifact"], errors)
+                if added:
+                    self._emit(run_id, "artifact.tidied", {"agent_id": agent.id, "name": step.artifact, "changes": [f"added the file {path}" for path in added[:12]]})
+                    errors = self._validate(step, reply["artifact"], known, existing)
             if not errors:
                 break
             self._emit(run_id, "artifact.rejected", {"agent_id": agent.id, "name": step.artifact, "attempt": attempts, "errors": errors[:8],

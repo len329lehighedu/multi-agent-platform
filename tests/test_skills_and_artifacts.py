@@ -154,6 +154,41 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn("edge case", errors)
         self.assertIn("oracle", errors)
 
+    def test_a_criterion_checked_by_a_person_is_covered_by_naming_it_in_not_runnable(self):
+        """Live (2026-12): plans that listed a manual criterion where the skill says to were rejected with "no test case covers AC6"."""
+        task, plan = copy.deepcopy(TASK), copy.deepcopy(PLAN)
+        task["acceptance_criteria"].append({"id": "AC6", "statement": "The text reads well.", "verification": "manual"})
+        self.assertEqual(checks.check_test_plan(task, BRIEF, plan), ["no test case covers AC6"])
+        plan["not_runnable"].append("AC60: something else")
+        self.assertEqual(checks.check_test_plan(task, BRIEF, plan), ["no test case covers AC6"])
+        plan["not_runnable"].append("AC6: a teacher reads the page and checks each section")
+        self.assertEqual(checks.check_test_plan(task, BRIEF, plan), [])
+        task["acceptance_criteria"][-1]["verification"] = "unit_test"  # what a test can check still needs one
+        self.assertEqual(checks.check_test_plan(task, BRIEF, plan), ["no test case covers AC6"])
+
+    def test_layers_the_tester_invents_are_settled_by_code(self):
+        task, plan = copy.deepcopy(TASK), copy.deepcopy(PLAN)
+        task["acceptance_criteria"].append({"id": "AC6", "statement": "The text reads well.", "verification": "manual"})
+        plan["cases"][1]["layer"] = "unit"
+        plan["cases"].append({"id": "T9", "layer": "manual", "criterion_ids": ["AC6"], "description": "A teacher reads the page", "edge_case": False})
+        self.assertTrue(self.schemas.validate("test_plan", plan))
+        self.assertEqual(len(checks.tidy_names("test_plan", plan)), 2)
+        self.assertEqual(self.schemas.validate("test_plan", plan) + checks.check_test_plan(task, BRIEF, plan), [])
+        self.assertEqual((plan["cases"][1]["layer"], len(plan["cases"])), ("engine", len(PLAN["cases"])))
+        self.assertIn("T9 (AC6), checked by a person: A teacher reads the page", plan["not_runnable"][-1])
+
+    def test_files_a_design_only_forgot_to_list_are_added_by_code(self):
+        design = copy.deepcopy(DESIGN)
+        design["files"] = [f for f in design["files"] if f["path"] not in ("tabs/predict_tab.py", "templates/fragment/questions.html")]
+        errors = checks.check_design(TASK, BRIEF, design, None, UI)
+        self.assertEqual(checks.add_missing_files(design, errors), ["tabs/predict_tab.py", "templates/fragment/questions.html"])
+        self.assertEqual(self.schemas.validate("design_spec", design) + checks.check_design(TASK, BRIEF, design, None, UI), [])
+        # with any other fault the design goes back to the Builder as it is
+        design["files"] = [f for f in design["files"] if f["path"] != "tabs/predict_tab.py" and not f["path"].startswith("tests/")]
+        before = copy.deepcopy(design)
+        self.assertEqual(checks.add_missing_files(design, checks.check_design(TASK, BRIEF, design, None, UI)), [])
+        self.assertEqual(design, before)
+
     def test_describe_is_compact_and_marks_optional_fields(self):
         text = self.schemas.describe("design_spec")
         self.assertIn("hyperparameter?: string", text)
