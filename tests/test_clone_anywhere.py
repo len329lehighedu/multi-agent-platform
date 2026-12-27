@@ -3,6 +3,7 @@
 Windows and Linux branches are simulated here by patching; `.github/workflows/tests.yml` runs the suite on the real systems."""
 
 import io
+import os
 import tempfile
 import unittest
 import zipfile
@@ -102,6 +103,54 @@ class ChildProcessTests(unittest.TestCase):
             start = "flask_app.py" if page else "-m bokeh serve --show Mod.py"
             self.assertRegex(text, rf"macOS, Linux: +python3 {start}")
             self.assertRegex(text, rf"Windows: +python {start}")
+
+
+class BrowserTests(unittest.TestCase):
+    """The browser check was off on Windows and Linux even with a browser installed: only macOS paths were known."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(Path, "home", return_value=self.root).start()
+
+    def on(self, system, **environment):
+        mock.patch("sys.platform", system).start()
+        mock.patch.dict("os.environ", {**environment, "MODULE_FOUNDRY_VISUAL": "on"}, clear=True).start()
+
+    def put(self, path):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+        target.chmod(0o755)
+        return str(target)
+
+    def test_windows_finds_chrome_then_edge(self):
+        self.on("win32", **{"PROGRAMFILES": str(self.root / "PF"), "PROGRAMFILES(X86)": str(self.root / "PF86"), "LOCALAPPDATA": str(self.root / "Local")})
+        self.assertEqual((visual.installed_browsers(), visual.available()), ([], False))
+        edge = self.put("PF86/Microsoft/Edge/Application/msedge.exe")
+        chrome = self.put("Local/Google/Chrome/Application/chrome.exe")
+        self.assertEqual((visual.installed_browsers(), visual.available()), ([chrome, edge], True))
+
+    @unittest.skipIf(os.name == "nt", "looks up programs without .exe")
+    def test_linux_finds_chromium_on_the_path(self):
+        self.on("linux", PATH=str(self.root / "bin"))
+        with mock.patch.object(visual, "Path", side_effect=lambda p: self.root / "none" if str(p) == "/opt/google/chrome/chrome" else Path(p)):
+            self.assertEqual(visual.installed_browsers(), [])
+            chromium = self.put("bin/chromium-browser")
+            self.assertEqual(visual.installed_browsers(), [chromium])
+
+    def test_playwrights_own_browser_is_found_where_each_system_keeps_it(self):
+        with mock.patch.object(visual, "installed_browsers", return_value=[]):
+            for system, folder, environment in (("linux", ".cache", {}), ("linux", "xdg", {"XDG_CACHE_HOME": str(self.root / "xdg")}),
+                                                ("win32", "Local", {"LOCALAPPDATA": str(self.root / "Local")}), ("darwin", "Library/Caches", {})):
+                self.on(system, **environment)
+                self.assertFalse(visual.available(), (system, folder))
+                self.put(f"{folder}/ms-playwright/chromium_headless_shell-1187/shell")
+                self.assertTrue(visual.available(), (system, folder))
+            self.on("linux", PLAYWRIGHT_BROWSERS_PATH=str(self.root / "own"))
+            self.assertFalse(visual.available())
+            self.put("own/chromium-1187/chrome")
+            self.assertTrue(visual.available())
 
 
 if __name__ == "__main__":

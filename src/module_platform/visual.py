@@ -4,7 +4,7 @@ A headless browser opens the module's preview page, captures the page and each t
 app, and records what code can tell without a model: browser console errors, and whether the
 Bokeh app rendered at all (the first live PINN build embedded it in <head>, so it never appeared).
 The capture runs in a subprocess, like the module itself, and never in the platform process.
-It uses Playwright with the installed Google Chrome, or Playwright's own Chromium.
+It uses Playwright with an installed Chrome, Edge or Chromium, or Playwright's own Chromium.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +22,6 @@ from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT
 
 TIMEOUT = 420
 MAX_TABS = 6
-CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 CAPTURE = r"""
 import json, re, sys, time
@@ -30,14 +30,18 @@ FIRST_REPLY, QUIET, MAX_BUTTONS = 45, 1.5, 4
 SKIP = re.compile(r"reset|clear|delete|remove|download|export|upload", re.I)
 from playwright.sync_api import sync_playwright
 
-url, out, titles = sys.argv[1], Path(sys.argv[2]), json.loads(sys.argv[3])
+url, out, titles, browsers = sys.argv[1], Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4])
 out.mkdir(parents=True, exist_ok=True)
 result = {"shots": [], "console_errors": [], "app_rendered": False, "missing_tabs": []}
 with sync_playwright() as p:
-    try:
-        browser = p.chromium.launch(channel="chrome", headless=True)
-    except Exception:
-        browser = p.chromium.launch(headless=True)
+    browser = None
+    for path in browsers:
+        try:
+            browser = p.chromium.launch(executable_path=path, headless=True)
+            break
+        except Exception:
+            continue
+    browser = browser or p.chromium.launch(headless=True)  # Playwright's own
     # English pages; a native file input's own text still follows the machine's language (on macOS), which no module can change.
     page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-US")
     page.on("console", lambda m: result["console_errors"].append(m.text[:300])
@@ -125,16 +129,45 @@ print(json.dumps(result))
 """
 
 
+def installed_browsers() -> list[str]:
+    """Chrome, Edge and Chromium on this computer, in the order to try them: the paths their installers use, then PATH."""
+    if sys.platform == "darwin":
+        names = ("Google Chrome", "Microsoft Edge", "Chromium")
+        found = [root / f"{name}.app" / "Contents" / "MacOS" / name for name in names for root in (Path("/Applications"), Path.home() / "Applications")]
+    elif sys.platform == "win32":
+        roots = [Path(os.environ[name]) for name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if os.environ.get(name)]
+        found = [root / path for path in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe", "Chromium/Application/chrome.exe")
+                 for root in roots]
+    else:
+        names = ("google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable", "chromium", "chromium-browser")
+        found = [Path("/opt/google/chrome/chrome")] + [Path(path) for path in map(shutil.which, names) if path]
+    return list(dict.fromkeys(str(path) for path in found if path.is_file()))
+
+
+def _playwright_cache() -> Path:
+    """Where `playwright install chromium` puts its browser on this system."""
+    chosen = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if chosen and chosen != "0":
+        return Path(chosen)
+    if chosen == "0":  # inside the package
+        from importlib.util import find_spec
+        return Path(find_spec("playwright").origin).parent / "driver" / "package" / ".local-browsers"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "ms-playwright"
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "ms-playwright"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright"
+
+
 def available() -> bool:
-    """Playwright importable and a browser to drive (Google Chrome, or Playwright's Chromium)."""
+    """Playwright importable and a browser to drive (an installed one, or Playwright's Chromium)."""
     if os.environ.get("MODULE_FOUNDRY_VISUAL", "on").lower() in ("off", "0", "false"):
         return False
     try:
         import playwright  # noqa: F401
     except ImportError:
         return False
-    cache = Path.home() / "Library" / "Caches" / "ms-playwright"
-    return CHROME.exists() or any(cache.glob("chromium-*"))
+    return bool(installed_browsers()) or any(_playwright_cache().glob("chromium*-*"))
 
 
 def server_errors(log_text: str, limit: int = 4) -> list[str]:
@@ -173,7 +206,7 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
     per tab: app_width, root_width (the Tabs), plots, widest_plot, past_right_edge, left_gap, right_gap (pixels and counts)."""
     titles = list(tab_titles[:MAX_TABS]) or [""]
     try:
-        done = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles)],
+        done = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles), json.dumps(installed_browsers())],
                               capture_output=True, timeout=TIMEOUT, env={**os.environ, **UTF8_ENV}, **UTF8_TEXT)
     except subprocess.TimeoutExpired:
         return {"error": f"the screenshots took longer than {TIMEOUT}s"}
