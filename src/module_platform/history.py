@@ -21,8 +21,8 @@ READ_NOTES, READ_LIMIT = 5, 5_000
 
 
 def slug(text: str, limit: int = 40) -> str:
-    """A name for files and branches that is the same on every system ("Thêm nhiễu Gauß" -> them-nhieu-gauss)."""
-    plain = unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D").replace("ß", "ss")).encode("ascii", "ignore").decode()
+    """A name for files and branches that is the same on every system ("Bruit de Gauß ajouté" -> bruit-de-gauss-ajoute)."""
+    plain = unicodedata.normalize("NFKD", text.replace("\u0111", "d").replace("\u0110", "D").replace("ß", "ss")).encode("ascii", "ignore").decode()
     out = ""
     for word in re.findall(r"[a-z0-9]+", plain.lower()):
         if out and len(out) + 1 + len(word) > limit:
@@ -34,6 +34,21 @@ def slug(text: str, limit: int = 40) -> str:
 def _line(text, limit: int = 220) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _foreign(text: str) -> bool:
+    """Whether the words use letters English does not have (Greek ones are formulas)."""
+    return any(c.isalpha() and not c.isascii() and not unicodedata.name(c, "").startswith(("GREEK", "MATHEMATICAL", "MICRO")) for c in text)
+
+
+def _asked(run: RunRecord, event) -> str:
+    """A change as the developer asked for it, or, when that was not in English, as the Builder reported it: these notes and pull
+    requests are the module's, and the module is in English."""
+    request = str(event.data.get("request") or "")
+    if not _foreign(request):
+        return request
+    return next((e.data["summary"] for e in run.events if e.sequence > event.sequence and e.type == "handoff.returned"
+                 and e.data.get("from") == "builder" and e.data.get("summary")), "A change to the module")
 
 
 def summary(run: RunRecord) -> dict:
@@ -59,8 +74,8 @@ def summary(run: RunRecord) -> dict:
                        + (f"; tabs missing: {', '.join(map(str, seen['missing_tabs']))}" if seen.get("missing_tabs") else ""))
     done = {e.data.get("number") for e in run.events if e.type == "revision.completed"}
     return {
-        "title": _line(task.get("title") or short_goal(run.goal, 90), 90),
-        "goal": run.goal.strip(),
+        "title": _line(task.get("title") or (short_goal(run.goal, 90) if not _foreign(run.goal) else "Update the module"), 90),
+        "goal": run.goal.strip() if not _foreign(run.goal) else "; ".join(map(str, task.get("learning_objectives") or [])) or task.get("title") or "A change to the module",
         "planned": bool(task),
         "what": [_line(item) for item in (plan.get("what_it_does") or [])[:6]],
         "features": [_line(f.get("title")) for f in confirmed.get("features") or [] if isinstance(f, dict) and f.get("selected")],
@@ -71,7 +86,7 @@ def summary(run: RunRecord) -> dict:
                                            for name, why in (e.data.get("fair") or {}).items())),
         "amended": [_line(f"{e.data.get('criterion_id')}: {e.data.get('current')} -> {e.data.get('proposed')} (measured {e.data.get('measured')})", 300)
                     for e in run.events if e.type == "criterion.amended"],
-        "changes": [_line(e.data.get("request"), 300) for e in run.events if e.type == "revision.requested" and e.data.get("number") in done],
+        "changes": [_line(_asked(run, e), 300) for e in run.events if e.type == "revision.requested" and e.data.get("number") in done],
         "files": sorted({p for e in run.events if e.type == "build.files_written" for p in e.data.get("files") or []}),
     }
 

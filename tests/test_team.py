@@ -251,7 +251,7 @@ class Sharing(TeamCase):
 
     def test_only_the_chosen_files_are_committed_and_keys_are_refused(self):
         bob = self.bob
-        bob.write({"engine/a.py": "A = 1\n", "engine/b.py": "KEY = 'sk-ant-api03-abc'\n", "config.env": "X=1\n", "tabs/khảo sát.py": "S = 'dữ liệu'\n", "README.md": "# New\n"})
+        bob.write({"engine/a.py": "A = 1\n", "engine/b.py": "KEY = 'sk-ant-api03-abc'\n", "config.env": "X=1\n", "tabs/données côté.py": "S = 'données'\n", "README.md": "# New\n"})
         git(bob.folder, "add", "README.md")  # staged by hand, and not chosen
         blocked = {c["path"]: c["blocked"] for c in bob.state()["changes"]}
         self.assertEqual({p for p, why in blocked.items() if why}, {"engine/b.py", "config.env"})
@@ -259,10 +259,10 @@ class Sharing(TeamCase):
         self.assertIn("engine/b.py looks like a secret", bob.refused(bob.share(["engine/a.py", "engine/b.py"], "x", 409)))
         self.assertIn("nope.py", bob.refused(bob.share(["nope.py"], "x", 409)))
         self.assertEqual((git(bob.folder, "rev-parse", "HEAD"), bob.branch()), (head, "main"))
-        done = bob.share(["engine/a.py", "tabs/khảo sát.py"], "Thêm khảo sát dữ liệu")
-        self.assertEqual(done["work_branch"], "bob/them-khao-sat-du-lieu")
+        done = bob.share(["engine/a.py", "tabs/données côté.py"], "Ajouter les données")
+        self.assertEqual(done["work_branch"], "bob/ajouter-les-donnees")
         self.assertEqual(set(git(bob.folder, "-c", "core.quotepath=false", "show", "--name-only", "--format=%s", "HEAD").split("\n")) - {""},
-                         {"Thêm khảo sát dữ liệu", "engine/a.py", "tabs/khảo sát.py"})
+                         {"Ajouter les données", "engine/a.py", "tabs/données côté.py"})
         self.assertIn("3 changes you did not choose stay", done["done"]["message"])
         self.assertEqual({c["path"] for c in done["changes"]}, {"engine/b.py", "config.env", "README.md"})
 
@@ -509,17 +509,17 @@ class Pieces(unittest.TestCase):
 
     def test_the_pull_request_page_stays_under_githubs_limit(self):
         repo = module_repo.Repo(Path("."), branch="bob/x", default="main")
-        url = TeamService._compare_url(ADDRESS, repo, {"title": "Dữ liệu", "description": "Đo lường & kiểm tra\n" * 900})
+        url = TeamService._compare_url(ADDRESS, repo, {"title": "Données", "description": "Mesurer & vérifier\n" * 900})
         self.assertLessEqual(len(url), URL_LIMIT)
         body = parse_qs(urlsplit(url).query)["body"][0]
-        self.assertTrue(body.startswith("Đo lường & kiểm tra\n") and body.endswith("…"))
+        self.assertTrue(body.startswith("Mesurer & vérifier\n") and body.endswith("…"))
 
     def test_addresses_and_names(self):
         for url in ("https://github.com/team/gas-laws", "https://github.com/team/gas-laws.git", "git@github.com:team/gas-laws.git"):
             self.assertEqual(module_repo.github_page(url), "https://github.com/team/gas-laws")
         self.assertIsNone(module_repo.github_page("https://gitlab.com/team/gas-laws"))
         self.assertEqual(module_repo.public_url("https://me:secret@github.com/a/b"), "https://github.com/a/b")
-        self.assertEqual(history.slug("Thêm nhiễu: Gauß & Đường cong!"), "them-nhieu-gauss-duong-cong")
+        self.assertEqual(history.slug("Bruit ajouté: Gauß & Łuk!"), "bruit-ajoute-gauss-uk")
 
     def test_git_answers_in_a_fixed_language_and_never_waits(self):
         with mock.patch.dict(os.environ, {"GIT_DIR": "/elsewhere", "SSH_ASKPASS": "x", "LC_ALL": "vi_VN.UTF-8"}):

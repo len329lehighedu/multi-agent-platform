@@ -25,6 +25,16 @@ class ModelResponse:
     provider_metadata: dict = field(default_factory=dict)
 
 
+# The people of a team may write to the agents in any language; what the agents write is read by all of them, and by the next agents.
+ENGLISH = ("\n\nLanguage: write everything in English, whatever language the user or an earlier message uses: messages, questions and their "
+           "options, titles, artifacts, code, comments, file names and every text a learner sees.")
+
+
+def system_text(request: ModelRequest) -> str:
+    """The system prompt a provider sends: every agent and every step works in English."""
+    return request.system_prompt + ENGLISH
+
+
 class ModelProvider(Protocol):
     def generate(self, request: ModelRequest) -> ModelResponse: ...
 

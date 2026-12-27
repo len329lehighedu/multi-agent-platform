@@ -29,13 +29,13 @@ LEGACY_ENTRY = "main.py"  # earlier platform modules: a Bokeh directory app
 
 
 # Letters that do not decompose into a base letter and an accent.
-_LATIN = str.maketrans({"đ": "d", "Đ": "D", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ı": "i"})
+_LATIN = str.maketrans({"\u0111": "d", "\u0110": "D", "ø": "o", "Ø": "O", "ł": "l", "Ł": "L", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ı": "i"})
 _WINDOWS_DEVICE = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)", re.I)  # Windows refuses files and folders with these names
 
 
 def entry_stem(folder_name: str) -> str:
     """The folder and Bokeh entry file name for a new module: the project's name as a plain ASCII Python identifier
-    ("Gas Laws" -> Gas_Laws, "Nhiệt động học" -> Nhiet_dong_hoc, "熱力学" -> module).
+    ("Gas Laws" -> Gas_Laws, "Équations d'état" -> Equations_d_etat, "熱力学" -> module).
 
     ASCII only, because Bokeh serves an app under its file name and answers 404 for any other letters."""
     plain = "".join(c for c in unicodedata.normalize("NFKD", folder_name.translate(_LATIN)) if not unicodedata.combining(c))

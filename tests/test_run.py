@@ -162,8 +162,8 @@ class RunTests(unittest.TestCase):
         raw = io.BytesIO()
         terminal = io.TextIOWrapper(raw, encoding="cp1252")
         with contextlib.redirect_stdout(terminal):
-            self.run.say("commits carry the name Nguyễn")
-        self.assertIn(b"Nguy?n", raw.getvalue())
+            self.run.say("commits carry the name Łukasz")
+        self.assertIn(b"?ukasz", raw.getvalue())
 
     def test_help_runs(self):
         done = subprocess.run([sys.executable, str(ROOT / "run.py"), "--help"], capture_output=True, encoding="utf-8")

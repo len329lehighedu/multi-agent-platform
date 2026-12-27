@@ -24,7 +24,7 @@ from pathlib import Path
 from threading import Lock
 
 from ..files import locked, replace_file
-from .base import ModelRequest, ModelResponse, ProviderError, account_problem, loads_lenient
+from .base import ModelRequest, ModelResponse, ProviderError, account_problem, loads_lenient, system_text
 
 # USD per 1M tokens: (input, output, cache read). Cache writes (5 min) cost 1.25x input.
 # Haiku has a higher price above 100K prompt tokens.
@@ -172,7 +172,7 @@ class AnthropicProvider:
         params = dict(
             model=model,
             max_tokens=32000 if big else 16000,
-            system=[{"type": "text", "text": request.system_prompt, "cache_control": {"type": "ephemeral"}}],
+            system=[{"type": "text", "text": system_text(request), "cache_control": {"type": "ephemeral"}}],
             messages=[{"role": m["role"], "content": m["content"]} for m in request.messages],
             output_config={"effort": effort},
             cache_control={"type": "ephemeral"},

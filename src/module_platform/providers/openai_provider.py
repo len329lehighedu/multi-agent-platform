@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from .base import ModelRequest, ModelResponse, ProviderError, account_problem
+from .base import ModelRequest, ModelResponse, ProviderError, account_problem, system_text
 
 
 class OpenAIProvider:
@@ -36,7 +36,7 @@ class OpenAIProvider:
         try:
             response = self._get_client().responses.create(
                 model=self._model_for(request.metadata.get("tier")),
-                instructions=request.system_prompt,
+                instructions=system_text(request),
                 input=list(request.messages),
                 **options,
             )

@@ -127,7 +127,7 @@ many files whose names are relative paths (a browser folder pick, `SINDy/engine/
 hidden folders (`.git`), environments, caches, `logs/` and `__MACOSX` are skipped; at most 50 MB and
 3,000 files. The files are copied in: agents change the platform's copy, never the original.
 
-Folder and file names are plain ASCII (`Nhiệt động học` -> `Nhiet_dong_hoc/`; `module/` when no Latin letter is
+Folder and file names are plain ASCII (`Équations d'état` -> `Equations_d_etat/`; `module/` when no Latin letter is
 left), because Bokeh cannot serve an app under any other name; the project keeps its own name.
 
 `GET /projects/{id}/download` returns the module as `<Name>.zip` with one top folder `<Name>/`, without

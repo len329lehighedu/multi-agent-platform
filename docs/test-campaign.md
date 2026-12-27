@@ -538,6 +538,8 @@ cross-validation, Carol residual diagnostics in an existing tab, Dan a tab on co
   just that, names them, and says what to do.
 - **Thin prompts.** The setup proposes features, asks up to three rounds of questions, and every feature chosen is tied to a criterion and
   listed in the summary with whether it was built.
+- **Prompts in another language.** Nothing told the agents which language to write in. Every model call now says English, and the notes and
+  pull requests of a module do not quote a prompt in another language (checked live with one).
 - **Nobody could send a useful bug report.** Each run has a problem report without keys that can be downloaded and sent on.
 - **Starting it.** `./run.sh` finds Python, installs what is missing and starts the platform.
 
