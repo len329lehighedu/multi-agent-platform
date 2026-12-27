@@ -105,6 +105,14 @@ class PartsTests(unittest.TestCase):
         again = artifacts.register_parts(made, ui([], [("cv", "Cross-validation")]), self.module)
         self.assertEqual(again, [])
 
+    def test_a_long_row_of_tab_titles_wraps(self):
+        """Live PCA module (2026-12-27): ten titles in one row made the page wider than the screen; two visual fixes changed the plots."""
+        self.first_version()
+        code = ("from bokeh.document import Document\nimport module_tabs, module_theme\ndoc = Document()\ndoc.theme = module_theme.THEME\ntabs = module_tabs.build_tabs(None, {})\n"
+                "doc.add_root(tabs)\nprint(tabs.stylesheets)")
+        done = subprocess.run([sys.executable, "-c", code], cwd=self.module, env={**os.environ, "PYTHONPATH": str(self.module)}, capture_output=True, text=True)
+        self.assertIn("flex-wrap: wrap", done.stdout, done.stderr[-800:])
+
     def test_a_rewritten_part_keeps_its_place(self):
         self.first_version()
         again = files(items={"templates/fragment/storyline.html": "<p>better</p>\n", "tabs/train_tab.py": tab("train") + '\nTAB = {"title": "Train", "order": 5}\n'})

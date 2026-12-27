@@ -30,7 +30,7 @@ LOG_TAIL = 3000
 
 
 class PreviewManager:
-    def __init__(self, python: str | None = None, startup_timeout: float = 25.0, max_running: int = 3):
+    def __init__(self, python: str | None = None, startup_timeout: float = 60.0, max_running: int = 3):
         self.python = python or sys.executable
         self.startup_timeout = startup_timeout
         self.max_running = max_running

@@ -198,7 +198,9 @@ THEME = Theme(json={
         "Legend": {"label_text_font_size": "12px", "background_fill_alpha": 0.85, "border_line_color": "#e2e6ea",
                    "location": "top_right", "click_policy": "hide"},
         # Tabs is the app's root: without this every stretch_width plot inside it is squeezed to a sliver.
-        "Tabs": {"sizing_mode": "stretch_width"},
+        # A long row of tab titles wraps: ten tabs in one line once made the whole page wider than the screen.
+        "Tabs": {"sizing_mode": "stretch_width",
+                 "stylesheets": [":host { min-width: 0; } .bk-header { flex-wrap: wrap; overflow: visible; max-width: 100%; }"]},
     }
 })
 
