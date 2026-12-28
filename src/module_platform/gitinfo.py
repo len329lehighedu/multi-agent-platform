@@ -14,6 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+HERE = Path(__file__).parent  # for questions about git itself, which any folder answers
 TIMEOUT = 15
 MAX_DIFF = 60_000
 UNMERGED = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
@@ -60,7 +61,7 @@ def installed() -> bool:
             if base and os.path.isfile(os.path.join(base, "Git", "cmd", "git.exe")):
                 os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + os.path.join(base, "Git", "cmd")
                 break
-    return read(Path.home(), "--version") is not None
+    return read(HERE, "--version") is not None
 
 
 def is_repo(module: Path) -> bool:
