@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class FolderTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # Windows keeps the lock file of a platform that still runs
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()
         self.home, self.modules = self.base / "home", self.base / "modules"

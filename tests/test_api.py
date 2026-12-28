@@ -12,7 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 class ApiTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # Windows keeps the lock file of a platform that still runs
         replay = ReplayProvider(PROJECT_ROOT / "config" / "replay" / "demo.json")
         app = create_app(PROJECT_ROOT, Path(self.temporary.name), providers={"replay": replay}, stream_poll=0.01)
         app.testing = True

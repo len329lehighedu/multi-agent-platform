@@ -24,7 +24,7 @@ class RunScriptTests(unittest.TestCase):
             return subprocess.run([str(ROOT / "run.sh"), "--check", "two words"], cwd="/", capture_output=True, text=True, env={"PATH": f"{folder}:/usr/bin:/bin"})
 
     def test_the_first_python_that_is_new_enough_starts_the_platform(self):
-        done = self.run_with(python3=False, python3_12=True)
+        done = self.run_with(python3_14=False, python3_13=False, python3=False, python3_12=True)  # a computer may have newer ones
         self.assertEqual((done.returncode, done.stdout.strip()), (0, f"python3.12 run.py --check two words in {ROOT}"))
 
     def test_without_one_it_says_what_to_install(self):

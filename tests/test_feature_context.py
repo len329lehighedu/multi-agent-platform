@@ -66,7 +66,7 @@ class ImportGraphTests(unittest.TestCase):
         self.assertIn("tabs/bootstrap_helpers.py", found)  # two levels: test -> tab -> helper
 
     def test_repair_context_for_an_assertion_failure_shows_the_tab_code(self):
-        existing = {str(p.relative_to(self.module)) for p in self.module.rglob("*") if p.is_file()}
+        existing = {p.relative_to(self.module).as_posix() for p in self.module.rglob("*") if p.is_file()}
         block = ModuleBuilder._repair_files(self.module, existing, ASSERTION_ONLY, {"tabs/train_tab.py"})
         self.assertIn("--- tests/test_bootstrap_validation.py", block)
         self.assertIn("--- tabs/train_tab.py", block)

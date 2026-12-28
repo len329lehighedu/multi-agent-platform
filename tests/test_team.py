@@ -33,7 +33,8 @@ class Member:
         self.modules = self.home / "modules"
         self.home.mkdir(parents=True)
         self.config = self.home / "gitconfig"
-        self.config.write_text(f'[user]\n\tname = {name}\n\temail = {name.lower()}@example.com\n[url "{home / "github.git"}"]\n\tinsteadOf = {ADDRESS}\n')
+        # Forward slashes: git reads a backslash as an escape, and then asked the real GitHub on Windows.
+        self.config.write_text(f'[user]\n\tname = {name}\n\temail = {name.lower()}@example.com\n[url "{(home / "github.git").as_posix()}"]\n\tinsteadOf = {ADDRESS}\n')
         self.app = create_app(PROJECT_ROOT, self.home / "var", providers=providers or {"replay": Tweaked()}, stream_poll=0.01, modules_root=self.modules)
         self.app.testing = True
         self.client, self.project = self.app.test_client(), None

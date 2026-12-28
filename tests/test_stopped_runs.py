@@ -248,7 +248,7 @@ class ClosedPlatformTests(StoppedHelpers):
 
     def test_runs_of_a_closed_platform_go_on_and_those_of_a_live_one_are_left_alone(self):
         for at, kept in (("research_brief", None), ("file_set:build", None), ("file_set:repair", BROKEN)):
-            with self.subTest(at), tempfile.TemporaryDirectory() as data:
+            with self.subTest(at), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as data:  # Windows keeps the lock files
                 process, run_id = self.start_server(data, at)
                 client = self.open(data)
                 run = client.get(f"/api/v1/runs/{run_id}").get_json()

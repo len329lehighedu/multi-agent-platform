@@ -609,3 +609,8 @@ repositories; then every module was deleted again.
   right module has started; going back to the same module still keeps its fitted runs.
 - Leaving a module while it was starting and opening another joined the first one's start. Each project now has its own.
 - Deleting the last module left "Needs you 0" in the left column. An empty library shows New module only.
+
+GitHub's own test run had failed on Windows and Linux since it was added, and nothing showed why without signing in. It now names the
+failed tests on the run's page. The causes were in the tests, not in the platform: a Windows path with backslashes in a git configuration
+(every team test then asked the real GitHub), lock files that Windows keeps while a platform runs, and a Linux computer with a newer
+Python than a test expected. The team tests also pass with the line-ending setting git has on Windows.
