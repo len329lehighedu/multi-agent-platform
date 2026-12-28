@@ -119,6 +119,7 @@ CONTINUE_LIMIT = 4  # times a developer can let the Builder continue from a fail
 SECOND_OPINIONS = 2  # strong-model readings of a criterion per run; after that the developer is asked
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
 GAP_LIMIT = 15  # planned test cases the Builder is asked to cover after QA, at most
+JUDGED_CHARS = 10_000  # of one changed test shown to the Tester
 VISUAL_ROUNDS = 2  # fixes of what the browser shows before the build reports what is still wrong
 AUTO_CONTINUES_MAX = 6  # ... more while each round changes what fails
 AUTO_CONTINUES = 2  # times the Builder diagnoses a failing attempt and repairs again on its own before a run fails
@@ -183,6 +184,7 @@ class ModuleBuilder:
         self.screenshots = None
         self._shown: dict[str, dict] = {}  # run -> the files as the Builder saw them, until its answer is written
         self._ends: dict[str, list] = {}  # run -> the module's loose ends before this work (see loose_ends)
+        self._controls: dict[str, dict] = {}  # run -> the controls the module had before this work (see drawn.controls)
         self._left: dict[str, list[str]] = {}  # run -> what the Builder's last answer says is still missing
 
     # -- public entry points ----------------------------------------------
@@ -443,7 +445,7 @@ class ModuleBuilder:
         snapshot.begin({"why": f"continue {label}"})
         attempt = self._attempt_dir(run) if rolled_back else None
         if rolled_back:
-            self._watch_ends(run_id, loose_ends.find(module))
+            self._watch_ends(run_id, module)
         moved_on: list[str] = []
         if attempt is not None:  # put the failed attempt back, keeping the working version in the snapshot
             paths = [p.relative_to(attempt).as_posix() for p in attempt.rglob("*") if p.is_file()]
@@ -487,7 +489,7 @@ class ModuleBuilder:
             files = sorted({p["path"] for p in written["files"] + more})
             snapshot.clear()
             run.append_message(Message.create("agent", f"Revision {number} now passes its checks after continuing from the failed attempt."
-                                              + self._still_open(left) + (self._untested(files) if not left else ""), agent_id=MANAGER))
+                                              + self._still_open(left) + (self._untested(files) if not left else "") + self._gone_controls(run_id, module), agent_id=MANAGER))
             run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": True, "continued": True,
                                                     **({"unfinished": left} if left else {})})
         else:
@@ -826,7 +828,7 @@ class ModuleBuilder:
 
     def _build_files(self, run_id: str, run: RunRecord, feature: bool, label: str, module: Path) -> None:
         known = self.w.artifacts(run)
-        self._watch_ends(run_id, loose_ends.find(module) if feature else [])
+        self._watch_ends(run_id, module if feature else None)
         self._stage(run_id, RunStage.BUILDING, "plan approved")
         self._handoff(run_id, "builder", "Write the files from the approved design, then the orchestrator will run the tests." if not feature
                       else "Add the approved feature to the existing module, then the orchestrator will run all tests.")
@@ -840,7 +842,7 @@ class ModuleBuilder:
             must = planned | importers(module, planned & existing) | ({entry} if entry else set())
             context += "\n\nExisting module files (extend them; every existing test must keep passing):\n" + self._read_for(
                 run_id, module, existing, known, "Add this feature: " + run.goal, must=must)
-            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. " + FLOW_TEST + " Reply with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. The design and the ui_spec describe only what is added or changed: every control, action key, title and plot a file has now stays, with its name and what it does, unless the user asked to remove it. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. " + FLOW_TEST + " Reply with the JSON object described in your instructions."
         else:
             context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply with the JSON object described in your instructions."
         # A feature's design lists existing files it builds on: they need not be rewritten.
@@ -899,6 +901,7 @@ class ModuleBuilder:
         if amended:
             text += "\n\nCriteria you changed during this build:\n" + "\n".join(f"- {a['criterion_id']}: {a['current']} -> {a['proposed']} (measured {a['measured']})" for a in amended)
         text += self._changed_expectations(run, module)
+        text += self._gone_controls(run_id, module)
         moved = self._moved_starts(run, module) if feature else []
         if moved:
             text += "\n\nParts that were there before and now start differently (say so if you do not want this):\n" + "\n".join(f"- {line}" for line in moved)
@@ -992,13 +995,20 @@ class ModuleBuilder:
         return [r["case_id"] for r in qa.get("results", []) if r.get("status") == "not_run" and r["case_id"] in cases
                 and cases[r["case_id"]]["layer"] != "browser" and r["case_id"] not in skipped][:GAP_LIMIT]
 
-    def _watch_ends(self, run_id: str, before: list[dict]) -> None:
-        """Remember the loose ends the module already had: the developer's own are not this work's to report. Those the last
-        change left, and the developer was told about, stay open."""
+    def _watch_ends(self, run_id: str, module: Path | None) -> None:
+        """Remember the controls and the loose ends the module already had (None: a new module): the developer's own are not
+        this work's to report. Those the last change left, and the developer was told about, stay open."""
+        before = loose_ends.find(module) if module else []
+        self._controls[run_id] = drawn.controls(module) if module else {}
         done = next((e for e in reversed(self.store.get(run_id).events) if e.type in ("revision.completed", "build.completed")), None)
         told = " ".join(done.data.get("unfinished") or []) if done else ""
         self._ends[run_id] = [end for end in before if f'"{end["name"]}"' not in told]
         self._left.pop(run_id, None)
+
+    def _gone_controls(self, run_id: str, module: Path) -> str:
+        """For the summary of a change: controls the module had before it and has no longer."""
+        gone = drawn.gone(self._controls.pop(run_id, {}), module)
+        return "\n\nControls that were there before and are gone now (say so if you want them back):\n" + "\n".join(f"- {line}" for line in gone[:12]) if gone else ""
 
     def _tie_ends(self, run_id: str, module: Path, known: dict, result: dict, label: str, request: str) -> tuple[dict, list[str], list[dict]]:
         """What passing tests do not show: a part this work left unconnected, found by code (`loose_ends`) or named by the
@@ -1010,7 +1020,10 @@ class ModuleBuilder:
             found = loose_ends.added(self._ends[run_id], module) if run_id in self._ends else []
             return [loose_ends.line(end) for end in found]
 
-        found, said = still_open(), self._left.pop(run_id, [])
+        # A feature adds: a control it dropped goes back. What a change request removes may be just what the user asked for.
+        dropped = lambda: [f"the module had the control {line} before this change, and it is gone" for line in
+                           (drawn.gone(self._controls.get(run_id, {}), module) if self.store.get(run_id).kind == "feature" else [])]
+        found, said = still_open() + dropped(), self._left.pop(run_id, [])
         if not found and not said:
             self._ends.pop(run_id, None)
             return result, [], []
@@ -1030,7 +1043,8 @@ class ModuleBuilder:
                        + f"\n\nThe user asked for:\n{request}\n\nYour change is written and the tests pass, but these parts are not connected yet, so "
                          f"what the user asked for does not fully work:\n{missing}\n\nYour task: connect each one with the smallest edit, in the file that has "
                          "the data or uses the setting. Do not remove the control or the feature, and do not hide the gap behind a default or an "
-                         "error message. " + FLOW_TEST + " Reply with the JSON object described in your instructions.")
+                         "error message. A control that is gone comes back beside the new ones, with its title and what it did, unless what the user "
+                         "asked for says to remove or replace it. " + FLOW_TEST + " Reply with the JSON object described in your instructions.")
             step = self._builder(run_id, f"{label}: finish", context, known, initial=False, existing=existing, kind="finish")
             self._apply(run_id, module, step, f"{label}: finish")
             after, step = self._check_and_repair(run_id, module, known, step, f"{label}: finish", hint=(
@@ -1046,7 +1060,7 @@ class ModuleBuilder:
             result, files = after, step["files"]
         else:
             self._restore(self.store.get(run_id), "the unfinished parts could not be connected", step=True)
-            left, files = found + said, []
+            left, files = [line for line in found if line not in dropped()] + said, []  # the summary names those itself
         self._ends.pop(run_id, None)
         self._left.pop(run_id, None)
         self._emit(run_id, "change.finished", {"label": label, "passed": after["passed"], "files": [f["path"] for f in files], "left": left})
@@ -1131,7 +1145,7 @@ class ModuleBuilder:
         known = self.w.artifacts(run)
         module = self.module_dir(run)
         self._change_snapshot(run).begin({"why": f"revision {number}"})
-        self._watch_ends(run_id, loose_ends.find(module))
+        self._watch_ends(run_id, module)
         if run.stage == RunStage.REPAIR:  # runs saved before failed builds were parked in review
             self._stage(run_id, RunStage.QA, "settling before the change")
         if self.store.get(run_id).stage == RunStage.QA:
@@ -1166,7 +1180,7 @@ class ModuleBuilder:
             files = list(dict.fromkeys(f["path"] for f in file_set["files"]))
             run.append_message(Message.create("agent", f"Revision {number} applied to {len(files)} file(s): {', '.join(files)}. Automated checks: PASSED."
                                               + self._still_open(left) + (self._untested(files) if not left else "") + " Anything else to change?"
-                                              + self._changed_expectations(run, module), agent_id=MANAGER))
+                                              + self._gone_controls(run_id, module) + self._changed_expectations(run, module), agent_id=MANAGER))
             run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": True, **({"unfinished": left} if left else {})})
             self._change_snapshot(run).clear()
         if run.stage == RunStage.REPAIR:
@@ -1210,27 +1224,29 @@ class ModuleBuilder:
             context += "\n\n" + shared_files.note(module, stale)
         raise ModuleChanged(shared_files.stopped(stale))
 
-    def _weakened(self, module: Path, known: dict, result: dict, fix: dict, redesign: bool = False) -> list[str]:
-        """Failing criterion tests whose numbers this repair changes (see artifacts.weakened_tests)."""
+    def _weakened(self, module: Path, known: dict, result: dict, fix: dict, redesign: bool = False) -> dict[str, str]:
+        """{test: what was lost} for the failing criterion tests whose numbers this repair changes (see artifacts.weakened_tests)."""
         ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}), known.get("test_plan"), result.get("tests"), partial=True)
         if not ids:
-            return []
+            return {}
         stated = set().union(*(checks.statement_numbers(c.get("statement", "")) for c in known["task_spec"].get("acceptance_criteria", [])
                                if c.get("id") in ids))
         failing = set(reports.failing_tests(result.get("output", ""))[0]) | {t["name"] for t in result.get("tests") or [] if t.get("status") == "FAIL"}
-        found: list[str] = []
+        found: dict[str, str] = {}
         for item in fix.get("files", []):
             path = module / item["path"]
             if item["path"].startswith("tests/") and path.is_file():
                 before = path.read_text(encoding="utf-8", errors="replace")
                 if redesign:  # the plan was wrong: the test may measure something else, with the criterion's own numbers
-                    found += [item["path"]] if checks.redesign_drops(before, item["content"], stated) else []
+                    lost = checks.redesign_drops(before, item["content"], stated)
+                    found |= {item["path"]: f"it no longer uses {', '.join(f'{n:g}' for n in lost)}, which the criterion states"} if lost else {}
                 else:
-                    found += checks.weakened_tests(before, item["content"], failing, stated)
+                    found |= checks.weakened_tests(before, item["content"], failing, stated)
         written = set().union(*(test_edits.test_names(item["content"]) for item in fix.get("files", []) if item["path"].startswith("tests/")))
         for path in fix.get("delete") or []:  # deleting the file removes the criterion's test just as well (audit, 2026-12-27)
             if path.startswith("tests/") and path.endswith(".py") and (module / path).is_file():
-                found += sorted((test_edits.test_names((module / path).read_text(encoding="utf-8", errors="replace")) & failing) - written)
+                gone = (test_edits.test_names((module / path).read_text(encoding="utf-8", errors="replace")) & failing) - written
+                found |= {name: "its file is deleted" for name in sorted(gone)}
         return found
 
     def _test_changes(self, module: Path, result: dict, fix: dict) -> list[dict]:
@@ -1247,10 +1263,10 @@ class ModuleBuilder:
             found = test_edits.changed_tests(before, after, None if whole else failing, tuple(f["content"] for f in tests if f["path"] != path),
                                              loaded=not whole)
             changes += [{**change, "path": path} for change in found]
-            if after is None or test_edits.test_names(before):
+            if after is None:
                 continue
             users = [p.relative_to(module).as_posix() for p in (module / "tests").rglob("*.py")
-                     if re.search(rf"\b(?:import|from)\b.*\b{re.escape(Path(path).stem)}\b", p.read_text(encoding="utf-8", errors="replace"))
+                     if p != module / path and _imports(p.read_text(encoding="utf-8", errors="replace"), path)
                      and test_edits.test_names(p.read_text(encoding="utf-8", errors="replace")) & failing]
             if users and test_edits.support_changed(before, after):  # a tolerance kept in tests/helpers.py
                 changes.append({"test": path, "path": path, "before": f"(support code used by {', '.join(users)})\n{before}", "after": after})
@@ -1271,6 +1287,8 @@ class ModuleBuilder:
                       "reason": f"{', '.join(paths)} would no longer parse", "advice": "Return the whole file as valid Python."}
             self._emit(run_id, "tests.judged", {"tests": ruling["unfair"], **ruling})
             return ruling
+        shown = {c["test"]: _shown_change(c) for c in changes}
+        too_long = [name for name, text in shown.items() if len(text) > JUDGED_CHARS]  # never ruled on unseen
         # With one failing test there is no digest line, only its block: the referee once ruled "the measured gap is not given".
         digest = [line for line in output.splitlines() if line.startswith("- ") and any(c["test"] in line for c in changes)]
         for change in changes:
@@ -1288,7 +1306,9 @@ class ModuleBuilder:
                 room -= len(text)
         others = []
         for item in fix.get("files", []):
-            if not item["path"].startswith("tests/") and (module / item["path"]).is_file():
+            if item["path"].startswith("tests/") and not (module / item["path"]).is_file():  # a limit may come from a new helper file
+                others.append(f"new file {item['path']}\n{item['content'][:3000]}")
+            elif not item["path"].startswith("tests/") and (module / item["path"]).is_file():
                 before = (module / item["path"]).read_text(encoding="utf-8", errors="replace")
                 others.append("\n".join(difflib.unified_diff(before.splitlines(), item["content"].splitlines(), item["path"], item["path"], lineterm="", n=1))[:3000])
         advised = self._criterion_advice(run_id)[0]
@@ -1299,7 +1319,7 @@ class ModuleBuilder:
         refused = sum(bool({c["test"] for c in changes} & set(e.data.get("unfair") or [])) for e in run.events if e.type == "tests.judged")
         context = "\n\n".join(part for part in [
             f"Acceptance criteria:\n{criteria}", "Real failures before the change, with the measured values:\n" + "\n".join(digest[:12]),
-            *(f"Test {c['test']} BEFORE:\n{c['before'][:3000]}\n\nAFTER:\n{c['after'][:3000]}" for c in changes),
+            *(shown[c["test"]][:JUDGED_CHARS] for c in changes),
             f"The Builder's explanation: {str(fix.get('notes', ''))[:900]}", f"Diagnosis it was given: {hint[:900]}" if hint else "",
             f"An earlier check of the criterion advised: {advised}" if advised else "",
             "What the test plan asks of these tests:\n" + "\n".join(planned) if planned else "",
@@ -1325,6 +1345,7 @@ class ModuleBuilder:
             self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": {}, "latency_ms": int((time.monotonic() - started) * 1000),
                                                    "attempts": 1, "outcome": "unavailable", "error": str(error)[:200]})
             artifact, verdicts = {}, {}
+        verdicts |= {name: {"reason": "the change is too long to rule on; change only the lines that are wrong"} for name in too_long}
         unfair = [name for name in names if verdicts.get(name, {}).get("fair") is not True]
         reason = "; ".join(f"{name}: {str(verdicts.get(name, {}).get('reason') or 'no ruling, so the original stands')[:300]}" for name in (unfair or names))
         ruling = {"unfair": unfair, "paths": sorted({c["path"] for c in changes if c["test"] in unfair}), "reason": reason,
@@ -1568,42 +1589,31 @@ class ModuleBuilder:
                 # A repair answer that never passed its checks loses this round only; the next round starts fresh.
                 self._emit(run_id, "build.repair_skipped", {"label": label, "round": round_number + 1, "error": str(error)[:400]})
                 continue
-            weakened, ruling = self._weakened(module, known, result, fix, redesign), None
-            if not weakened:
-                ruling = self._judge_tests(run_id, module, known, result, fix, hint)
-                weakened = ruling["unfair"] if ruling else []
-            if weakened:
-                # Moving a criterion test's seed or threshold until it passes is not a fix (a live SEIR run swapped seed 42
-                # for 0): refuse it, and let the developer decide on the threshold when the Builder thinks it is the problem.
-                # Only the test files that do so are refused: the rest of the repair (a crash fixed in a tab) is kept.
-                kept = [f for f in fix["files"] if (f["path"] not in ruling["paths"] if ruling else
-                                                    not self._weakened(module, known, result, {"files": [f]}, redesign))]
-                rescued = False
-                for item in fix["files"] if ruling and ruling["fair"] else []:  # the corrections the Tester approved in the same file stay
-                    if item["path"] in ruling["paths"] and (module / item["path"]).is_file():
-                        before = (module / item["path"]).read_text(encoding="utf-8", errors="replace")
-                        merged = test_edits.put_back(before, item["content"], set(ruling["unfair"]) & test_edits.test_names(before))
-                        if merged and merged != before:
-                            kept.append({**item, "content": merged})
-                            rescued = True
-                kept = kept if rescued or any(not f["path"].startswith("tests/") for f in kept) else []
-                fix["delete"] = [p for p in fix.get("delete") or [] if not p.startswith("tests/")]
-                self._emit(run_id, "build.repair_refused", {"label": label, "round": round_number + 1, "tests": weakened,
-                                                            "reason": ruling["reason"] if ruling else "changed the numbers of a failing criterion test",
+            # Moving a criterion test's seed or threshold until it passes is not a fix (a live SEIR run swapped seed 42
+            # for 0): refuse it, and let the developer decide on the threshold when the Builder thinks it is the problem.
+            # Only the tests that do so are refused; the rest of the repair is kept, and its test edits go to the Tester.
+            moved = self._weakened(module, known, result, fix, redesign)
+            if moved:
+                fix = self._without(module, result, fix, set(moved), set(moved))
+            ruling = self._judge_tests(run_id, module, known, result, fix, hint) if fix["files"] or fix.get("delete") else None
+            unfair = ruling["unfair"] if ruling else []
+            if moved or unfair:
+                if unfair:
+                    fix = self._without(module, result, fix, {*moved, *unfair}, set(ruling["paths"]), fair=set(ruling["fair"]))
+                kept, names = fix["files"], [*moved, *unfair]
+                reason = "; ".join([*(f"{name}: {why}" for name, why in moved.items()), *([ruling["reason"]] if unfair else [])])
+                self._emit(run_id, "build.repair_refused", {"label": label, "round": round_number + 1, "tests": names, "reason": reason,
                                                             **({"kept": [f["path"] for f in kept]} if kept else {})})
                 if not kept and allow_question and not asked and not self._asked_before(run_id):
                     asked = True
                     proposal = self._criterion_proposal(run_id, module, known, result)
                     if proposal:
                         return {**result, "question": proposal}, file_set
-                hint = (hint + "\n\n" if hint else "") + (
-                    f"Your earlier repair changed or removed what {', '.join(weakened)} checks (its seed, threshold, inputs or assertions) and was "
-                    "refused. Make the code pass the test as written."
-                    + (f" The Tester's ruling: {ruling['reason']} {ruling['advice']}".rstrip() if ruling else ""))
+                hint = "\n\n".join(part for part in (hint, _refusal(moved, ruling if unfair else None, redesign)) if part)
                 if not kept:
                     continue
-                fix = {**fix, "files": kept}
-            excused |= set(ruling["fair"]) if ruling else set()
+            if ruling:  # only what is really written: an approved edit in a file that was left out changed nothing
+                excused |= set(ruling["fair"]) & {c["test"] for c in self._test_changes(module, result, fix)}
             self._record_test_changes(run_id, module, fix, f"{label} repair {round_number + 1}")
             try:
                 self._apply(run_id, module, fix, f"{label} repair {round_number + 1}")
@@ -1616,6 +1626,44 @@ class ModuleBuilder:
             result = self._checked(module, known, result, excused)
             file_set = {"files": file_set["files"] + fix["files"], "notes": fix["notes"]}
         return result, file_set
+
+    def _without(self, module: Path, result: dict, fix: dict, refused: set[str], paths: set[str], fair: set[str] | None = None) -> dict:
+        """A repair without the `refused` tests, and without what no one ruled on that came with them. `paths`: files refused
+        as a whole when none of their tests is named. `fair`: the changes the Tester agreed to; None before it has ruled, when
+        the edits to failing tests stay for it to see.
+
+        In a test file every other changed test goes back to what it was, so a right correction next to a refused one stays
+        and a passing test loosened beside it does not come along (review, 2026-12-28)."""
+        failing, unloaded = failing_names(result)
+        text = lambda path: (module / path).read_text(encoding="utf-8", errors="replace")
+        kept, left_out = [], set()
+        for item in fix["files"]:
+            path, content = item["path"], item["content"]
+            if not path.startswith("tests/"):
+                kept.append(item)
+                continue
+            exists, script = (module / path).is_file(), path.endswith(".py")
+            before = text(path) if exists else ""
+            known, now = test_edits.test_names(before) if script else set(), test_edits.test_names(content) if script else set()
+            if exists and script and now and known and not (now - known) & refused and not (path in paths and not refused & known):
+                changed = {c["test"] for c in test_edits.changed_tests(before, content, None)}
+                approved = fair if fair is not None else known if Path(path).stem in unloaded else failing
+                content = test_edits.put_back(before, content, (changed - approved) | (refused & known), whole=fair is not None)
+            elif (exists and not script) or path in paths or now & refused:  # expected values in a data file, a copy of the refused test
+                content = None
+            if content is None or (exists and test_edits.same(before, content)):
+                left_out |= {path} if content is None else set()
+                continue
+            kept.append({**item, "content": content})
+        agreed = {(c["test"], c["after"]) for c in self._test_changes(module, result, fix) if c["test"] in fair} if fair else set()
+        while fair is not None:  # what is left must still be what was approved: a test may have moved to a file that is out
+            broken = {c["path"] for c in self._test_changes(module, result, {"files": kept}) if (c["test"], c["after"]) not in agreed}
+            broken |= {f["path"] for f in kept if f["path"].startswith("tests/") and any(_imports(f["content"], path) for path in left_out)}
+            if not broken:
+                break
+            left_out |= broken
+            kept = [f for f in kept if f["path"] not in broken]
+        return {**fix, "files": kept, "delete": [p for p in fix.get("delete") or [] if not p.startswith("tests/")]}
 
     # -- what repairs did to the tests ---------------------------------------
 
@@ -2317,7 +2365,9 @@ class ModuleBuilder:
         failing = set(re.findall(r"(?:FAIL|ERROR): (test\w+)", output))
         before = set(re.findall(r"(?:FAIL|ERROR): (test\w+)", str(checks_events[-2].data.get("output", ""))))
         last_files = writes[-1].data.get("files") or []
-        repeated = sorted(failing & before)
+        # An edit that was refused was never written: it says nothing about the code.
+        refused = {name for e in run.events if e.type == "build.repair_refused" and e.sequence > checks_events[-2].sequence for name in e.data.get("tests") or []}
+        repeated = sorted((failing & before) - refused)
         if repeated and last_files and all(str(p).startswith("tests/") for p in last_files):
             return (f"\n\nNote: your last repair changed only tests, and {', '.join(repeated[:3])} still fails. The code under test "
                     "(the tab or engine file shown above) is now the likelier cause: read what the test does step by step "
@@ -2419,6 +2469,36 @@ def failing_names(result: dict) -> tuple[set[str], set[str]]:
     loader = set(re.findall(r"^ERROR: (\w+) \(unittest\.loader\._FailedTest", output, re.M))
     fixtures = {part for where in re.findall(r"^ERROR: (?:setUp|tearDown)(?:Class|Module) \(([\w.]+)\)", output, re.M) for part in where.split(".")}
     return names - loader, loader | fixtures
+
+
+def _imports(source: str, path: str) -> bool:
+    return bool(re.search(rf"\b(?:import|from)\b.*\b{re.escape(Path(path).stem)}\b", source))
+
+
+def _refusal(moved: dict[str, str], ruling: dict | None, redesign: bool) -> str:
+    """What the Builder is told after a refused test edit. It names the line: "changed the numbers" alone was answered with
+    the same edit ten times (live, 2026-12-28)."""
+    parts = []
+    if moved:
+        lost = "\n".join(f"- {name}: {why}" for name, why in moved.items())
+        parts.append(f"Your earlier repair was refused for these tests, and they are as they were before it:\n{lost}\n" + (
+            "You may measure something else, but every number the criterion states stays in the test." if redesign else
+            "A limit, seed or input the criterion states stays in the line that uses it. Make the code pass the test as written. Only if a "
+            "test contradicts the criterion it checks, correct its expected value and leave everything else in it."))
+    if ruling:
+        parts.append(f"Your earlier repair changed or removed what {', '.join(ruling['unfair'])} checks (its seed, threshold, inputs or assertions) "
+                     f"and was refused. Make the code pass the test as written. The Tester's ruling: {ruling['reason']} {ruling['advice']}".rstrip())
+    return "\n\n".join(parts)
+
+
+def _shown_change(change: dict) -> str:
+    """A changed test for the Tester. A long one is shown as a diff: cut at the start, a limit changed near its end looked
+    the same before and after."""
+    before, after = change["before"], change["after"]
+    if max(len(before), len(after)) <= 3000:
+        return f"Test {change['test']} BEFORE:\n{before}\n\nAFTER:\n{after}"
+    diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), "before", "after", lineterm="", n=6))
+    return f"Test {change['test']}, the changed lines (- before, + after):\n{diff}"
 
 
 def case_test_name(case_id: str) -> str:

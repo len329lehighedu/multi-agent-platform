@@ -92,5 +92,31 @@ class RuleTests(unittest.TestCase):
         self.assertIn("1e-16", REVIEW_FORMAT)
 
 
+class GoneControls(unittest.TestCase):
+    """Live (projectile motion, 2026-12-28): a feature about planets lost the button "Set second angle to 90° minus first"."""
+
+    def module(self, code):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / "tabs").mkdir()
+        (Path(folder.name) / "tests").mkdir()
+        (Path(folder.name) / "tabs" / "compare_tab.py").write_text(code, encoding="utf-8")
+        (Path(folder.name) / "tests" / "test_a.py").write_text('Button(label="Only in a test")\nHELD = "Set second angle to 90° minus first"\n', encoding="utf-8")
+        return Path(folder.name)
+
+    HAD = ('LABEL = "Set second angle to 90° minus first"\na = Slider(start=0, end=9, title="First angle (°)")\n'
+           'b = Button(label=LABEL)\nc = Select(title="")\nd = TextInput(title=make())\nfig = figure(title="Paths")\n')
+
+    def test_a_dropped_control_is_named_and_a_longer_name_is_not_one(self):
+        before = drawn.controls(self.module(self.HAD))
+        self.assertEqual(before, {"First angle (°)": ("Slider", "tabs/compare_tab.py"), "Set second angle to 90° minus first": ("Button", "tabs/compare_tab.py")})
+        self.assertEqual(drawn.gone(before, self.module(self.HAD.replace("First angle (°)", "First angle, throw A (°)"))), [])
+        self.assertEqual(drawn.gone(before, self.module('a = make_slider("First angle (°)")\nb = Button(label="Same angle")\n')),
+                         ['Button "Set second angle to 90° minus first" (tabs/compare_tab.py)'])
+        self.assertEqual(drawn.gone(before, self.module(self.HAD.replace("First angle", "Angle A"))), ['Slider "First angle (°)" (tabs/compare_tab.py)'])
+        self.assertEqual(drawn.gone({}, self.module("")), [])
+        self.assertEqual(drawn.controls(self.module("def broken(:")), {})
+
+
 if __name__ == "__main__":
     unittest.main()

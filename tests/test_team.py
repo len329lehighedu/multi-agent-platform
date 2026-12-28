@@ -277,6 +277,29 @@ class Sharing(TeamCase):
         bob.config.write_text(bob.config.read_text().split("[url", 1)[1].join(["[url", ""]))  # no name, no address
         self.assertIn("This computer", bob.state()["actions"]["share"]["why"])
 
+    def test_a_send_github_refused_is_saved_and_goes_out_later_with_its_own_text(self):
+        """Live (2026-12-28): the commit was made, the push was not; the open dialog still listed the files and said they had
+        "no change to share any more", and opened again it called the work "Update the module"."""
+        bob, hook = self.bob, self.github / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho 'error: GH013: Repository rule violations found.' >&2\nexit 1\n", newline="\n")
+        hook.chmod(0o755)
+        bob.write({"engine/a.py": "A = 1\n"})
+        first = bob.share(["engine/a.py"], "Planets", 409, title="Planets in Compare", description="Three planets.")["error"]
+        self.assertEqual((first["code"], first["saved"]), ("push_refused", True))
+        self.assertIn("saved as a commit on this computer, but not sent yet: GitHub did not accept them. It says: \u201cGH013: Repository rule violations found\u201d.", first["message"])
+        state = bob.state()
+        self.assertEqual((state["changes"], state["unpushed"], state["pull_request"]["pushed"]), ([], 1, False))
+        again = bob.share(["engine/a.py"], "x", 409)["error"]  # from the list that was still open
+        self.assertIn("already saved as a commit", again["message"])
+        self.assertTrue(again["saved"])
+        draft = bob.team("/share-draft", method="GET")
+        self.assertEqual((draft["title"], draft["description"], draft["paths"]), ("Planets in Compare", "Three planets.", []))
+        hook.unlink()
+        done = bob.share([], draft["title"], title=draft["title"], description=draft["description"])
+        self.assertEqual((done["unpushed"], done["pull_request"]["pushed"]), (0, True))
+        self.assertIn("Planets%20in%20Compare", done["pull_request"]["url"])
+
     def test_direct_mode_and_a_teammate_who_was_first(self):
         alice, bob = self.alice, self.bob
         alice.write({"engine/a.py": "A = 1\n"})

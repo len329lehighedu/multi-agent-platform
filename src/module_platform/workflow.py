@@ -471,7 +471,8 @@ class PlanningWorkflow:
         earlier_goals = "\n".join(f"- {goal[:160]}" for goal in reversed(earlier)) or "- (none: an existing module opened in the platform)"
         return ("This run adds a NEW FEATURE to an existing, working module. Scope, research and design only the addition: reuse "
                 "the existing code and its conventions, do not redesign or rebuild what exists, and list in the design only files "
-                f"you add or change.\nExisting module files:\n{listing}\nWhat was built before:\n{earlier_goals}\n{self._team_notes(run)}\n")
+                "you add or change. What a tab has now (controls, buttons, plots) stays with its name unless the request says "
+                f"otherwise: name what stays next to what you add.\nExisting module files:\n{listing}\nWhat was built before:\n{earlier_goals}\n{self._team_notes(run)}\n")
 
     def _team_notes(self, run: RunRecord) -> str:
         """What teammates' builds left in a linked module about why it is as it is (their run records are on their computers)."""

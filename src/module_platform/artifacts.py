@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 MAX_PLOTS_PER_TAB = 5
@@ -672,32 +673,62 @@ def _number(node, constants: dict):
 LAYOUT_LISTS = {"children", "tabs", "renderers", "select_tools", "tools"}
 
 
+def _always_true(node) -> bool:
+    """`... or True`, `x == x`: written as a check, but it cannot fail."""
+    if isinstance(node, ast.Constant):
+        return bool(node.value)
+    if isinstance(node, ast.BoolOp):
+        return (any if isinstance(node.op, ast.Or) else all)(_always_true(value) for value in node.values)
+    return isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq) \
+        and ast.dump(node.left) == ast.dump(node.comparators[0])
+
+
+def _checks_nothing(statement) -> bool:
+    if isinstance(statement, ast.Assert):
+        return _always_true(statement.test)
+    call = statement.value if isinstance(statement, ast.Expr) else None
+    return isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "assertTrue" and bool(call.args) and _always_true(call.args[0])
+
+
 def _test_facts(source: str, names: set[str]) -> dict[str, dict]:
-    """For each named test function: the seeds it uses and every number it uses, directly or through module-level
-    constants. Unparsable source gives {}."""
+    """For each named test function: the seeds it uses, and its statements as (code, text, numbers), with the numbers it
+    takes from constants and from the file's own helpers. A line that cannot fail is left out. Unparsable source gives {}."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return {}
-    constants = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            value = _number(node.value, {})
-            for target in node.targets:
-                if isinstance(target, ast.Name) and value is not None:
-                    constants[target.id] = value
+    constants, functions = {}, {}
+    for owner in (tree, *(node for node in tree.body if isinstance(node, ast.ClassDef))):
+        for node in owner.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions[node.name] = node
+            value = _number(node.value, constants) if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None else None
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target]) if value is not None else []:
+                if isinstance(target, ast.Name):
+                    constants[target.id if owner is tree else f"self.{target.id}"] = value
+
+    def numbers(nodes, reached: frozenset = frozenset()) -> list[float]:
+        found = []
+        for node in nodes:
+            # A position (`children[0]`, `row[2]`) says where a value is, never what is measured; a slice of data does.
+            places = {id(n) for sub in ast.walk(node) if isinstance(sub, ast.Subscript) and not isinstance(sub.slice, ast.Slice)
+                      for n in ast.walk(sub.slice)}
+            for inner in ast.walk(node):
+                value = _number(inner, constants)
+                if value is not None and not isinstance(inner, ast.UnaryOp) and id(inner) not in places:
+                    found.append(round(float(value), 10))
+                name = (inner.func.attr if isinstance(inner.func, ast.Attribute) and getattr(inner.func.value, "id", "") in ("self", "cls")
+                        else getattr(inner.func, "id", "")) if isinstance(inner, ast.Call) else ""
+                if name in functions and name not in reached:
+                    found += numbers(functions[name].body, reached | {name})
+        return found
+
     found = {}
     for node in ast.walk(tree):
         if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names):
             continue
-        numbers, seeds = [], []
-        # A position in the layout (`children[0]`) says where a widget is, never what is measured; a slice of data does.
-        places = {id(n) for sub in ast.walk(node) if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Attribute)
-                  and sub.value.attr in LAYOUT_LISTS and not isinstance(sub.slice, ast.Slice) for n in ast.walk(sub.slice)}
+        seeds, lines = [], []
         for inner in ast.walk(node):
-            value = _number(inner, constants)
-            if value is not None and not isinstance(inner, ast.UnaryOp) and id(inner) not in places:
-                numbers.append(value)
             if isinstance(inner, ast.Name) and inner.id in constants and SEED_NAMES.search(inner.id):
                 seeds.append(constants[inner.id])
             if isinstance(inner, ast.keyword) and inner.arg and SEED_NAMES.search(inner.arg):
@@ -706,7 +737,10 @@ def _test_facts(source: str, names: set[str]) -> dict[str, dict]:
                 func = inner.func.attr if isinstance(inner.func, ast.Attribute) else getattr(inner.func, "id", "")
                 if (SEED_NAMES.search(func) or func in ("default_rng", "RandomState", "Random")) and inner.args:
                     seeds.append(_number(inner.args[0], constants))
-        found[node.name] = {"numbers": numbers, "seeds": sorted((x for x in seeds if x is not None), key=float)}
+            if isinstance(inner, ast.stmt) and inner is not node and not _checks_nothing(inner):
+                own = [part for part in ast.iter_child_nodes(inner) if not isinstance(part, (ast.stmt, ast.excepthandler))]  # of a loop, its first line
+                lines.append(("".join(map(ast.dump, own)), ast.unparse(inner).splitlines()[0][:160], tuple(sorted(numbers(own)))))
+        found[node.name] = {"lines": lines, "seeds": sorted((x for x in seeds if x is not None), key=float)}
     return found
 
 
@@ -730,27 +764,38 @@ def _all_numbers(source: str) -> set[float]:
             if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool)}
 
 
-def redesign_drops(before: str, after: str, stated: set[float]) -> bool:
+def redesign_drops(before: str, after: str, stated: set[float]) -> list[float]:
     """A test file rewritten to measure the right quantity (a design fault) may replace its tests, but must keep every
-    number the criterion states that it used."""
-    kept = _all_numbers(before) & stated
-    return not kept <= _all_numbers(after)
+    number the criterion states that it used: those it lost."""
+    return sorted((_all_numbers(before) & stated) - _all_numbers(after))
 
 
-def weakened_tests(before: str, after: str, failing: set[str], stated: set[float] = frozenset()) -> list[str]:
-    """Failing criterion tests a repair changed in what they measure: removed, given another seed, or with a number the
-    criterion itself states (its threshold) changed. That is the developer's decision, not a repair; a test whose
-    other numbers change (a more accurate reference, a fixed call) is an ordinary repair."""
+def weakened_tests(before: str, after: str, failing: set[str], stated: set[float] = frozenset()) -> dict[str, str]:
+    """{test: what was lost} for the failing criterion tests a repair changed in what they measure: removed, given another
+    seed, or with a line that no longer holds a number the criterion itself states (its threshold). That is the
+    developer's decision, not a repair; a test whose other numbers change (a more accurate reference, a fixed call) is an
+    ordinary repair, which the Tester rules on.
+
+    Compared line by line. Counted over the whole test, the same right correction was refused ten times because it also
+    dropped a leftover `... < 1e-9 or True`, one of five uses of the tolerance (projectile motion, live, 2026-12-28); and
+    a tolerance could be swapped for a looser number the test already used."""
     old, new = _test_facts(before, failing), _test_facts(after, failing)
-    weakened = []
+    weakened = {}
     for name, facts in old.items():
         if name not in new:
-            weakened.append(name)
+            weakened[name] = "the test is gone"
             continue
-        tied = lambda numbers: sorted(round(float(n), 10) for n in numbers if round(float(n), 10) in stated)
-        if facts["seeds"] != new[name]["seeds"] or tied(facts["numbers"]) != tied(new[name]["numbers"]):
-            weakened.append(name)
-    return sorted(weakened)
+        if facts["seeds"] != new[name]["seeds"]:
+            weakened[name] = "its random seed is another one"
+            continue
+        kept = lambda lines, others: [line for line in lines if (line[0], line[2]) not in {(o[0], o[2]) for o in others}]
+        was, now = kept(facts["lines"], new[name]["lines"]), kept(new[name]["lines"], facts["lines"])
+        tied = lambda lines: Counter(n for _, _, numbers in lines for n in numbers if n in stated)
+        lost = tied(was) - tied(now)
+        if lost:
+            text = next(text for _, text, numbers in was if set(numbers) & set(lost))
+            weakened[name] = f"`{text}` is gone or no longer uses {', '.join(f'{n:g}' for n in sorted(lost))}"
+    return weakened
 
 
 def check_criterion_proposal(proposal: dict, failing_ids: list[str], output: str) -> list[str]:

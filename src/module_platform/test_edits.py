@@ -203,7 +203,8 @@ class _File:
         methods, attributes = {}, {}
         for owner in reversed(family):
             methods.update(self.methods(owner))
-            attributes.update({t.id: n.value for n in owner.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)})
+            attributes.update({t.id: n.value for n in owner.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None
+                               for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)})
         constants = {**self.constants, **{f"self.{k}": v for k, n in attributes.items() if (v := _value(n, self.constants)) is not None}}
         finders = self.finders | {name for name, node in methods.items() if _is_finder(node)}
         fixed, uses, shown, values, reached, todo = {}, {}, {}, {}, set(), []
@@ -344,10 +345,22 @@ def changed_tests(before: str, after: str | None, names: set[str] | None, elsewh
     return changed
 
 
-def put_back(before: str, after: str, names: set[str]) -> str | None:
+def _name_of_test(node) -> bool:
+    """A test, or a class of tests: judged by itself."""
+    return isinstance(node, Functions) and node.name.startswith("test") or (
+        isinstance(node, ast.ClassDef) and any(isinstance(n, Functions) and n.name.startswith("test") for n in node.body))
+
+
+def same(before: str, after: str) -> bool:
+    """Only comments or formatting differ."""
+    old, new = parse(before), parse(after)
+    return ast.dump(old.tree) == ast.dump(new.tree) if old and new else before.strip() == after.strip()
+
+
+def put_back(before: str, after: str, names: set[str], whole: bool = True) -> str | None:
     """`after` with the named tests as they were in `before`, so one refused edit does not cost the right corrections next to
     it. None when that is not possible, or when a refused test still checks something else (its limit sits in a helper the
-    edit changed): then the whole file goes back.
+    edit changed): then the whole file goes back. With `whole` off that last case is left to the caller to rule on.
 
     Live, 2026-12-27: a file with two wrong expectations lost the approved correction of one with the refused edit of the
     other, round after round, until the build gave up."""
@@ -374,10 +387,23 @@ def put_back(before: str, after: str, names: set[str]) -> str | None:
         (start, end), (first, last) = span(was[name][0]), span(now[name][0])
         lines[first:last] = source[start:end]
     merged = "\n".join(lines) + "\n"
-    return None if parse(merged) is None or changed_tests(before, merged, names) else merged
+    return None if parse(merged) is None or (whole and changed_tests(before, merged, names)) else merged
 
 
 def support_changed(before: str, after: str) -> bool:
-    """A file the tests import (tests/helpers.py) says something else than before."""
-    dumps = [ast.dump(_Plain(file.constants, file.finders).visit(copy.deepcopy(file.tree))) if file else None for file in (parse(before), parse(after))]
-    return dumps[0] != dumps[1] or dumps[0] is None
+    """What other test files import from this one (a tolerance in tests/helpers.py, or beside its own tests) says something
+    else than before. Something new in it changes nothing for them: a file that only gained `import math` was refused with
+    two approved corrections in it (live, 2026-12-28)."""
+    def says(source: str) -> dict[str, str] | None:
+        file = parse(source)
+        if file is None:
+            return None
+        dump = lambda node: ast.dump(_Plain(file.constants, file.finders).visit(copy.deepcopy(node)))
+        found = {name: dump(node) for name, node in {**file.functions, **file.classes, **file.assigned}.items() if not _name_of_test(node)}
+        return {**found, **file.imports, "<other>": "".join(map(dump, file.others))}
+
+    old, new = says(before), says(after)
+    if old is None or new is None:
+        return True
+    unused = parse(before).imports.keys() - new.keys()  # an import taken out: who needed it fails to load, in plain sight
+    return any(new.get(name) != text for name, text in old.items() if name not in unused)

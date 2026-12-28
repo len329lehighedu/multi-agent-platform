@@ -146,6 +146,46 @@ class Finishing(test_build.BuildTests):
         run = self.wait_settled(client, run_id)
         self.assertEqual(self.data(run, "change.finished")["left"], [])
 
+    KEEP = "tabs/keep_tab.py"
+    BUTTON = 'from bokeh.models import Button\n\n\ndef layout():\n    return Button(label="%s")\n'
+
+    def feature(self, finish):
+        """A feature that rewrites a tab and drops its button; `finish` answers the step that asks for it back."""
+        from unittest import mock
+        client, run_id, _ = self.change(provider := self.scripted(lambda _t: reply({self.KEEP: self.BUTTON % "Swap the throws", "tests/test_extra.py": TEST}), finish))
+        project = client.post("/api/v1/projects", json={"name": "Throws"}).get_json()
+        builder = client.application.extensions["module_foundry"]["builder"]
+        module = builder.module_dir(builder.store.get(run_id))
+        run = builder.store.get(run_id)
+        builder._watch_ends(run_id, module)
+        (module / self.KEEP).write_text(self.BUTTON % "Choose a planet", encoding="utf-8")
+        run.kind = "feature"
+        builder.store.save(run)
+        with mock.patch.object(builder, "_stage"), mock.patch.object(builder, "_handoff"):
+            result, left, _ = builder._tie_ends(run_id, module, builder.w.artifacts(run), {"passed": True, "output": ""}, "feature", "let them choose a planet")
+        self.assertTrue(result["passed"] and project)
+        asked = [r.messages[0]["content"] for r in provider.requests if r.metadata.get("key") == "file_set:finish"]
+        return asked, left, builder._gone_controls(run_id, module)
+
+    def test_a_button_a_feature_dropped_comes_back_or_is_named(self):
+        both = (self.BUTTON % "Swap the throws") + (self.BUTTON % "Choose a planet").replace("def layout", "def planets")
+        asked, left, told = self.feature(lambda _t: reply({self.KEEP: both}))
+        self.assertIn('the module had the control Button "Swap the throws" (tabs/keep_tab.py) before this change, and it is gone', asked[0])
+        self.assertIn("comes back beside the new ones", asked[0])
+        self.assertEqual((left, told), ([], ""))
+        broken = 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_no(self):\n        self.fail("no")\n'
+        _, left, told = self.feature(lambda _t: reply({"tests/test_extra.py": broken}))
+        self.assertEqual(left, [])  # named once, in its own list
+        self.assertIn('gone now (say so if you want them back):\n- Button "Swap the throws"', told)
+
+    def test_a_change_request_that_drops_one_only_says_so(self):
+        client, run_id, _ = self.change(provider := self.scripted(lambda _t: reply({self.KEEP: self.BUTTON % "Swap the throws", "tests/test_extra.py": TEST}), None))
+        provider.handlers["revision"] = lambda _t: reply({self.KEEP: self.BUTTON % "Choose a planet"})
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "a planet button in place of the swap button"})
+        run = self.wait_settled(client, run_id)
+        self.assertNotIn("finish", provider.builder_calls)
+        self.assertIn('- Button "Swap the throws" (tabs/keep_tab.py)', run["messages"][-1]["content"])
+
     def test_a_change_without_a_test_says_so(self):
         _, _, run = self.change(self.scripted(lambda _t: reply({NEW: "def show():\n    return 1\n"}), None))
         self.assertIn("No test was written for this change", run["messages"][-1]["content"])

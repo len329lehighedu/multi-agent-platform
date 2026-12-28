@@ -1865,7 +1865,7 @@ const team = { state: null, busy: null, here: null, picked: null, browsing: null
 const CHANGE_WORD = { modified: 'Changed', added: 'New', untracked: 'New', deleted: 'Deleted', renamed: 'Renamed' };
 
 // A refusal (409) means the platform did nothing, so it is safe to say so; any other error, it is not.
-const refused = (error, text) => (error.status === 409 && !/nothing (in your folder )?was changed/i.test(error.message) ? text : '');
+const refused = (error, text) => (error.status === 409 && !error.data?.saved && !/nothing (in your folder )?was changed/i.test(error.message) ? text : '');
 
 function githubWeb(remote) {
   if (!remote) return null;
@@ -1900,11 +1900,13 @@ function teamLink(url, label) {
 // Changes that can go out: blocked files (a secret, a large file) are never shared, so they do not count.
 const shareable = (t) => (t.changes || []).filter((c) => !c.blocked).length + (t.unpushed ?? t.ahead ?? 0);
 
+const inPullRequest = (t) => !!(t?.work_branch && t.pull_request && t.pull_request.pushed !== false);
+
 // Which step of the loop the folder is at, for the small steps on a linked project.
 function loopStep(t) {
   const pr = t.pull_request;
   if (pr?.merged || (!t.work_branch && t.behind)) return 'latest';
-  if (t.work_branch && pr) return 'review';
+  if (inPullRequest(t)) return 'review';
   if (shareable(t)) return 'pr';
   return 'prompt';
 }
@@ -1999,7 +2001,7 @@ function renderTeam() {
         whys.push(t.work_branch ? 'Teammates changed the shared version (main) since you started. Bring it in so your pull request stays up to date; the checks run again.'
           : 'You and the team both changed the module. Combine puts the two together and runs the checks.');
       }
-      if (actions.share?.ok) teamButton('share', t.work_branch && pr ? 'Update the pull request' : 'Open a pull request', 'up', !actions.pull?.ok && !actions.combine?.ok && !(clash && actions.resolve?.ok));
+      if (actions.share?.ok) teamButton('share', inPullRequest(t) ? 'Update the pull request' : 'Open a pull request', 'up', !actions.pull?.ok && !actions.combine?.ok && !(clash && actions.resolve?.ok));
       if (t.behind && !t.diverged && !t.work_branch && blocked('pull')) whys.push(blocked('pull'));
       if (t.diverged && !clash && blocked('combine')) whys.push(blocked('combine'));
       if (unshared && !t.behind && blocked('share')) whys.push(blocked('share'));
@@ -2179,7 +2181,7 @@ function afterTeamChange(result) {
 function syncShareCount() {
   const boxes = [...document.querySelectorAll('#share-list input:not(:disabled)')];
   const picked = boxes.filter((box) => box.checked).length;
-  const updating = !!(team.state?.work_branch && team.state?.pull_request);
+  const updating = inPullRequest(team.state);
   const direct = $('#share-direct').checked;
   $('#share-count').textContent = boxes.length ? `${picked} of ${plural(boxes.length, 'file')} selected` : '';
   $('#share-all').textContent = picked === boxes.length ? 'Select none' : 'Select all';
@@ -2188,9 +2190,26 @@ function syncShareCount() {
   $('#share-submit').disabled = !picked && !team.state?.ahead;
 }
 
+function listShared(t, suggested) {
+  const changes = t.changes || [];
+  $('#share-list').replaceChildren(...changes.map((change) => {
+    const item = el('li', change.blocked ? 'is-blocked' : '');
+    const row = el('label', 'share-row');
+    const box = el('input');
+    Object.assign(box, { type: 'checkbox', value: change.path, disabled: !!change.blocked,
+      checked: !change.blocked && (!suggested || suggested.has(change.path)) });
+    row.append(box, el('span', 'share-path', change.path), el('span', `share-status ${change.status}`, CHANGE_WORD[change.status] || change.status));
+    item.append(row);
+    if (change.blocked) item.append(el('span', 'share-blocked', `Left out: ${change.blocked}`));
+    return item;
+  }));
+  if (!changes.length && t.ahead) $('#share-list').append(el('li', 'muted', `${plural(t.ahead, 'saved change')} ready to send.`));
+}
+
 async function openShare() {
+  await loadTeam(false); // the strip may be older than the folder: a send that stopped halfway left a commit
   const t = team.state || {};
-  const updating = !!(t.work_branch && t.pull_request);
+  const updating = inPullRequest(t);
   $('#share-compose').hidden = false;
   $('#share-done').hidden = true;
   $('#share-title').textContent = updating ? 'Update the pull request' : 'Open a pull request';
@@ -2205,20 +2224,7 @@ async function openShare() {
   team.draft = draft;
   $('#share-pr-title').value = draft.title || draft.message || '';
   $('#share-description').value = draft.description || '';
-  const suggested = draft.paths ? new Set(draft.paths) : null;
-  const changes = t.changes || [];
-  $('#share-list').replaceChildren(...changes.map((change) => {
-    const item = el('li', change.blocked ? 'is-blocked' : '');
-    const row = el('label', 'share-row');
-    const box = el('input');
-    Object.assign(box, { type: 'checkbox', value: change.path, disabled: !!change.blocked,
-      checked: !change.blocked && (!suggested || suggested.has(change.path)) });
-    row.append(box, el('span', 'share-path', change.path), el('span', `share-status ${change.status}`, CHANGE_WORD[change.status] || change.status));
-    item.append(row);
-    if (change.blocked) item.append(el('span', 'share-blocked', `Left out: ${change.blocked}`));
-    return item;
-  }));
-  if (!changes.length && t.ahead) $('#share-list').append(el('li', 'muted', `${plural(t.ahead, 'saved change')} ready to send.`));
+  listShared(t, draft.paths ? new Set(draft.paths) : null);
   syncShareCount();
   $('#share-dialog').showModal();
   $('#share-pr-title').focus();
@@ -2265,6 +2271,10 @@ async function submitShare(event) {
     afterTeamChange(result.actions ? result : null);
   } catch (error) {
     $('#share-error').textContent = `${error.message}${refused(error, ' Nothing was sent; your files are as they were.')}`;
+    if (error.data?.saved || error.code === 'nothing_to_share') { // the list on screen is older than the folder
+      await loadTeam(false);
+      listShared(team.state || {}, null);
+    }
     syncShareCount();
   }
 }

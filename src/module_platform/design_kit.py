@@ -199,8 +199,11 @@ THEME = Theme(json={
                    "location": "top_right", "click_policy": "hide"},
         # Tabs is the app's root: without this every stretch_width plot inside it is squeezed to a sliver.
         # A long row of tab titles wraps: ten tabs in one line once made the whole page wider than the screen.
+        # Its tabs share one grid column: one tab that cannot shrink (three 320 px readouts in a row) made every tab run past
+        # the right edge of a narrower window.
+        "Row": {"stylesheets": [":host { min-width: 0; } .bk-Div { flex-shrink: 1; min-width: 0; }"]},
         "Tabs": {"sizing_mode": "stretch_width",
-                 "stylesheets": [":host { min-width: 0; } .bk-header { flex-wrap: wrap; overflow: visible; max-width: 100%; }"]},
+                 "stylesheets": [":host { min-width: 0; grid-template-columns: minmax(0, 1fr); } .bk-header { flex-wrap: wrap; overflow: visible; max-width: 100%; }"]},
     }
 })
 

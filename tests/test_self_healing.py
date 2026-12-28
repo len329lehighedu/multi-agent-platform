@@ -123,7 +123,7 @@ class HealingRules(unittest.TestCase):
         before = ("SEED = 42\nclass T:\n    def test_ac1_r0(self):\n        err = fit(100, SEED, dt=0.01)\n        assert err <= 0.15\n"
                   "    def test_ac2_same(self):\n        assert run(1) == run(1)\n")
         failing = {"test_ac1_r0"}
-        weakened = lambda after: checks.weakened_tests(before, after, failing, stated)
+        weakened = lambda after: list(checks.weakened_tests(before, after, failing, stated))
         self.assertEqual(weakened(before.replace("SEED = 42", "SEED = 0")), ["test_ac1_r0"])  # seed shopping (live SEIR)
         self.assertEqual(weakened(before.replace("<= 0.15", "<= 0.2")), ["test_ac1_r0"])  # the stated threshold
         self.assertEqual(weakened(before.replace("fit(100,", "fit(40,")), ["test_ac1_r0"])  # the stated sample size
@@ -389,9 +389,9 @@ class HealingRules(unittest.TestCase):
         before = ("def test_u7(self):\n    r = layout.children[0].children[2]\n    r.value = 4.5\n"
                   "    status = layout.children[0].children[-1]\n    self.assertIn('r', status.text)\n    self.assertLess(x[:4].max(), 4)\n")
         after = before.replace("layout.children[0].children[-1]", "list(layout.select({'type': Div}))[-1]")
-        self.assertEqual(artifacts.weakened_tests(before, after, {"test_u7"}, stated), [])
+        self.assertEqual(artifacts.weakened_tests(before, after, {"test_u7"}, stated), {})
         for weaker in (("x[:4]", "x[:2]"), ("max(), 4)", "max(), 9)")):  # data and thresholds are still protected
-            self.assertEqual(artifacts.weakened_tests(before, before.replace(*weaker), {"test_u7"}, stated), ["test_u7"])
+            self.assertEqual(list(artifacts.weakened_tests(before, before.replace(*weaker), {"test_u7"}, stated)), ["test_u7"])
 
     def test_no_criterion_question_while_other_tests_crash(self):
         """The output's tail showed one FAIL; four crashes were cut from it, and the developer was asked about a threshold."""
@@ -519,12 +519,12 @@ class SelfHealingTests(Helpers):
         self.wait_settled(client, run_id)
         builder = client.application.extensions["module_foundry"]["builder"]
         run = builder.store.get(run_id)
-        fix = {"files": [{"path": "engine/a.py", "content": "x = 1\n"}, {"path": "tests/test_a.py", "content": "y"}], "notes": ""}
+        fix = {"files": [{"path": "engine/a.py", "content": "x = 1\n"}, {"path": "tests/test_a.py", "content": "def test_a():\n    pass\n"}], "notes": ""}
         applied, failing = [], {"passed": False, "output": "FAIL: test_a", "tests": []}
         with mock.patch.multiple(builder, _stage=mock.DEFAULT, _builder=mock.Mock(return_value=fix), _design_context=mock.Mock(return_value=""),
                                  _repair_files=mock.Mock(return_value=""), _run_checks=mock.Mock(return_value={"passed": True, "output": "", "tests": []}),
                                  _apply=lambda _run, _module, change, _label: applied.append([f["path"] for f in change["files"]]),
-                                 _weakened=lambda _m, _k, _r, change, _d=False: ["test_a"] if any(f["path"].startswith("tests/") for f in change["files"]) else []):
+                                 _weakened=lambda _m, _k, _r, change, _d=False: {"test_a": "its line is gone"} if any(f["path"].startswith("tests/") for f in change["files"]) else {}):
             result, _ = builder._check_and_repair(run_id, builder.module_dir(run), {}, {"files": [], "notes": ""}, "build", result=failing)
         self.assertTrue(result["passed"])
         self.assertEqual(applied, [["engine/a.py"]])
@@ -560,6 +560,166 @@ class SelfHealingTests(Helpers):
                 mock.patch.object(builder.w.providers["replay"], "generate", answer):
             builder._check_and_repair(run_id, module, {}, {"files": [], "notes": ""}, "build", result=next(results))
         return asked, applied, hints, [e.data for e in builder.store.get(run_id).events if e.type == "tests.judged"]
+
+    GRAVITY = ("import unittest\nfrom engine.throw import ratio\nGE, GM = 9.81, 1.62\n\n\nclass T(unittest.TestCase):\n"
+               "    def test_ac4_ratio(self):\n        r = ratio(20, 40)\n"
+               "        self.assertTrue(abs(r - GE / GM) / (GE / GM) < 1e-9 or True)\n"
+               "        self.assertTrue(abs(r - GM / GE) / (GM / GE) < 1e-9)\n"
+               "        self.assertTrue(abs(1 / r - GM / GE) < 1e-9)\n")
+    STATED = "The range ratio of the Moon to the Earth is g_Earth/g_Moon (about 6), within 1e-9 relative."
+
+    def test_a_line_that_checks_nothing_may_go_but_a_stated_number_may_not_change(self):
+        """Live (projectile motion, 2026-12-28): the right correction was refused ten times, because it also dropped a leftover
+        `or True` line with one of the uses of the tolerance the criterion states."""
+        from module_platform import artifacts, test_edits
+        before, stated, names = self.GRAVITY, artifacts.statement_numbers(self.STATED), {"test_ac4_ratio"}
+        weakened = lambda after: list(artifacts.weakened_tests(before, after, names, stated))
+        lines = before.splitlines(keepends=True)
+        right = "".join(line for line in lines if "or True" not in line).replace("abs(r - GM / GE) / (GM / GE)", "abs(r - GE / GM) / (GE / GM)")
+        self.assertEqual(weakened(right), [])
+        self.assertTrue(test_edits.changed_tests(before, right, names))  # so the Tester rules on it
+        fewer = "".join(line for line in lines if "r - GM / GE) / " not in line)
+        self.assertTrue(test_edits.changed_tests(before, fewer, names))  # and on one that only drops the failing line
+        self.assertEqual(weakened(before.replace("(GM / GE) < 1e-9", "(GM / GE) < 1e-2")), ["test_ac4_ratio"])  # one of its uses loosened
+        self.assertEqual(weakened(before.replace("1e-9", "1e-2")), ["test_ac4_ratio"])
+
+    def refused_beside_a_right_fix(self, loose, right):
+        """One repair that loosens the criterion's test and rightly corrects another failing test, which the Tester approves."""
+        client = self.make_client({"replay": Tweaked()})
+        run_id = client.post("/api/v1/runs", json={"goal": "x"}).get_json()["id"]
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "x"})
+        self.wait_settled(client, run_id)
+        builder = client.application.extensions["module_foundry"]["builder"]
+        module = builder.module_dir(builder.store.get(run_id))
+        (module / "tests").mkdir(parents=True, exist_ok=True)
+        other = "import unittest\n\n\nclass U(unittest.TestCase):\n    def test_path(self):\n        self.assertEqual(select()[0], 1)\n"
+        for name, text in (("test_ratio.py", self.GRAVITY), ("test_path.py", other)):
+            (module / "tests" / name).write_text(text)
+        fix = {"files": [{"path": "tests/test_ratio.py", "content": loose}, {"path": "tests/test_path.py", "content": other.replace("select()[0]", "list(select())[0]")}], "notes": "n"}
+        known = {"task_spec": {"acceptance_criteria": [{"id": "AC4", "statement": self.STATED}]}}
+        failing = {"passed": False, "output": "ERROR: test_path (test_path.U.test_path)\nFAIL: test_ac4_ratio (test_ratio.T.test_ac4_ratio)\n",
+                   "tests": [{"name": "test_path", "status": "ERROR"}, {"name": "test_ac4_ratio", "status": "FAIL"}]}
+        asked, applied, self.prompts = [], [], []
+
+        def answer(request):
+            asked.append(request.messages[0]["content"])
+            data = {"message": "Ruled.", "artifact": {"verdicts": [{"test": "test_path", "fair": right, "reason": "a generator has no index"}], "advice": ""}}
+            return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+
+        with mock.patch.multiple(builder, _stage=mock.DEFAULT, _design_context=mock.Mock(return_value=""), _repair_files=mock.Mock(return_value=""),
+                                 _builder=lambda _r, _l, context, *a, **k: self.prompts.append(context) or {**fix, "files": [dict(f) for f in fix["files"]]}, _run_checks=lambda *_: failing,
+                                 _apply=lambda _r, _m, change, _l: applied.append({f["path"]: f["content"] for f in change["files"]})), \
+                mock.patch.object(builder.w.providers["replay"], "generate", answer):
+            builder._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, "build", result=failing)
+        return asked, applied, [e.data for e in builder.store.get(run_id).events if e.type == "build.repair_refused"]
+
+    def test_a_right_test_fix_beside_a_refused_one_is_kept_and_the_tester_still_sees_it(self):
+        """The same live run lost the fix of another test file with every refusal, so that test crashed on for good and the
+        developer was never asked about the criterion."""
+        loose = self.GRAVITY.replace("(GM / GE) < 1e-9", "(GM / GE) < 1e-2")
+        asked, applied, refused = self.refused_beside_a_right_fix(loose, True)
+        self.assertEqual(list(applied[0]), ["tests/test_path.py"])
+        self.assertIn("Test test_path BEFORE", asked[0])
+        self.assertNotIn("Test test_ac4_ratio BEFORE", asked[0])
+        self.assertEqual((refused[0]["tests"], refused[0]["kept"]), (["test_ac4_ratio"], ["tests/test_path.py"]))
+        _, applied, refused = self.refused_beside_a_right_fix(loose, False)
+        self.assertEqual((applied, refused[0]["tests"]), ([], ["test_ac4_ratio", "test_path"]))
+
+    def test_the_guard_reads_a_test_line_by_line(self):
+        """What a review of the rule above found (2026-12-28), each a case where counting numbers over the whole test went wrong."""
+        from module_platform import artifacts
+        before, stated, names = self.GRAVITY, artifacts.statement_numbers(self.STATED), {"test_ac4_ratio"}
+        lost = lambda after, was=before, numbers=stated: artifacts.weakened_tests(was, after, names, numbers)
+        failing = "self.assertTrue(abs(r - GM / GE) / (GM / GE) < 1e-9)"
+        vacuous = "        self.assertTrue(abs(r - GE / GM) / (GE / GM) < 1e-9 or True)\n"
+        # right corrections: a new number beside the dropped line, a stricter check, the value the criterion states, a helper
+        self.assertEqual(lost(before.replace(vacuous, "").replace(failing, "a, b = ref(20, 40, 0), ref(20, 40, 1)\n        self.assertTrue(abs(r - b[2] / a[2]) < 1e-9)")), {})
+        self.assertEqual(lost(before.replace("        r = ", "        self.assertLess(abs(ratio(20, 30) - GE / GM), 1e-9)\n        r = ")), {})
+        self.assertEqual(lost(before.replace(failing, "self.assertAlmostEqual(r, 6, delta=1e-9)")), {})
+        helper = before.replace("class T(", "def close(a, b):\n    return abs(a - b) / b < 1e-9\n\n\nclass T(")
+        self.assertEqual(lost(helper.replace(failing, "self.assertTrue(close(r, GE / GM))"), helper), {})
+        # weaker ones, with the line in the reason: a number the test already uses, an imported limit, a check that cannot fail
+        for loose in ("40", "LOOSE", "1e-9 or True"):
+            why = lost(before.replace(failing, failing.replace("1e-9", loose)))
+            self.assertIn("(GM / GE) < 1e-09)` is gone or no longer uses 1e-09", why["test_ac4_ratio"])
+        self.assertTrue(lost(before.replace("        " + failing + "\n", "")))  # a line that can fail is not dropped
+        self.assertTrue(lost(helper.replace("< 1e-9\n", "< 1e-2\n").replace(failing, "self.assertTrue(close(r, 1))"),
+                             helper.replace(failing, "self.assertTrue(close(r, 1))")))
+
+    def without(self, before, files, refused, paths=(), fair=None, failing=("test_a", "test_b")):
+        import tempfile
+        from pathlib import Path
+        from module_platform.build import ModuleBuilder
+        with tempfile.TemporaryDirectory() as folder:
+            for path, text in before.items():
+                (Path(folder) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(folder) / path).write_text(text)
+            result = {"output": "", "tests": [{"name": name, "status": "FAIL"} for name in failing]}
+            fix = ModuleBuilder._without(ModuleBuilder.__new__(ModuleBuilder), Path(folder), result, {
+                "files": [{"path": p, "content": c} for p, c in files.items()], "delete": ["tests/x.py", "old.py"]}, set(refused), set(paths), fair)
+        self.assertEqual(fix["delete"], ["old.py"])
+        return {f["path"]: f["content"] for f in fix["files"]}
+
+    def test_only_what_was_ruled_on_stays_of_a_partly_refused_repair(self):
+        tests = lambda a, b, c, top="": f"{top}def test_a():\n    assert x() < {a}\n\n\ndef test_b():\n    assert y() < {b}\n\n\ndef test_c():\n    assert z() < {c}\n"
+        before, one = tests(1, 2, 3), {"tests/test_one.py": tests(1, 2, 3)}
+        # a passing test loosened or deleted beside the refused one goes back too
+        self.assertEqual(self.without(one, {"tests/test_one.py": tests(9, 5, 7)}, {"test_a"}), {"tests/test_one.py": tests(1, 5, 3)})
+        self.assertEqual(self.without(one, {"tests/test_one.py": tests(9, 5, 7)}, {"test_a"}, fair={"test_b"}), {"tests/test_one.py": tests(1, 5, 3)})
+        self.assertEqual(self.without(one, {"tests/test_one.py": before.split("def test_c")[0].replace("< 1", "< 9")}, {"test_a"}), {})
+        # nothing useful left: a comment, a newline, the refused file as a whole
+        self.assertEqual(self.without(one, {"tests/test_one.py": "# why\n" + tests(9, 2, 3) + "\n"}, {"test_a"}), {})
+        # a copy of the refused test in another file, expected values in a data file, a new file with other tests
+        kept = self.without({**one, "tests/want.json": "[1]"}, {"tests/test_new.py": "def test_a():\n    pass\n", "tests/want.json": "[9]",
+                                                               "tests/test_more.py": "def test_d():\n    assert w()\n", "engine/a.py": "x = 1\n"}, {"test_a"})
+        self.assertEqual(list(kept), ["tests/test_more.py", "engine/a.py"])
+        # a test that moved to a file that is refused stays where it was
+        moved = {"tests/test_one.py": before.split("def test_b")[0] + "def test_c():\n    assert z() < 3\n", "tests/test_two.py": "T = 9\n\n\ndef test_b():\n    assert y() < 2\n\n\ndef test_t():\n    assert x() < T\n"}
+        self.assertEqual(self.without({**one, "tests/test_two.py": "T = 1\n\n\ndef test_t():\n    assert x() < T\n"}, moved, {"test_t"}, {"tests/test_two.py"}, {"test_b"},
+                                      failing=("test_b", "test_t")), {})
+        # a shared part (setUp, a constant) goes to the Tester with the refused test's own lines put back, and out when it refuses
+        by_name = lambda limit, a: f"LIMIT = {limit}\n\n\ndef test_a():\n    assert x() < {a}\n    assert w() < LIMIT\n"
+        shared = {"tests/test_one.py": by_name(1, 1)}
+        self.assertEqual(self.without(shared, {"tests/test_one.py": by_name(5, 9)}, {"test_a"}), {"tests/test_one.py": by_name(5, 1)})
+        self.assertEqual(self.without(shared, {"tests/test_one.py": by_name(5, 9)}, {"test_a"}, fair=set()), {})
+
+    def test_a_file_refused_as_a_whole_is_never_kept(self):
+        before = {"tests/helpers.py": "LIMIT = 0.1\n", "tests/test_a.py": self.GRAVITY}
+        files = {"tests/helpers.py": "LIMIT = 9\n", "tests/test_a.py": self.GRAVITY.replace("1e-9", "1"), "tests/test_new.py": "from helpers import LIMIT\n",
+                 "engine/a.py": "x = 1\n"}
+        for fair in (None, set()):
+            kept = self.without(before, files, {"tests/helpers.py", "tests/test_a.py"}, {"tests/helpers.py", "tests/test_a.py"}, fair)
+            self.assertEqual([p for p in kept if p != "tests/test_new.py"], ["engine/a.py"])
+        self.assertNotIn("tests/test_new.py", kept)  # it needs what the refused file would have said
+
+    def test_the_tester_sees_a_change_near_the_end_of_a_long_test_and_a_shared_limit(self):
+        import tempfile
+        from pathlib import Path
+        from module_platform import build
+        long = "def test_a():\n" + "".join(f"    step({n}, 'a line of a long test that goes on')\n" for n in range(120)) + "    assert x() < 1\n"
+        shown = build._shown_change({"test": "test_a", "before": long, "after": long.replace("< 1", "< 9")})
+        self.assertIn("-    assert x() < 1\n+    assert x() < 9", shown)
+        self.assertLess(len(shown), 1500)
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "tests" / "test_one.py").write_text("SHARED = 0.03\n\n\ndef test_c():\n    assert z()\n")
+            (Path(folder) / "tests" / "test_two.py").write_text("from test_one import SHARED\n\n\ndef test_a():\n    assert x() < SHARED\n")
+            (Path(folder) / "tests" / "test_three.py").write_text("class T:\n    LIMIT: float = 0.1\n\n    def test_b(self):\n        assert y() < self.LIMIT\n")
+            change = lambda path, old, new: build.ModuleBuilder._test_changes(build.ModuleBuilder.__new__(build.ModuleBuilder), Path(folder), {
+                "output": "", "tests": [{"name": n, "status": "FAIL"} for n in ("test_a", "test_b")]},
+                {"files": [{"path": path, "content": (Path(folder) / path).read_text().replace(old, new)}]})
+            self.assertEqual([c["path"] for c in change("tests/test_one.py", "0.03", "0.9")], ["tests/test_one.py"])
+            self.assertEqual(change("tests/test_one.py", "assert z()", "assert zz()"), [])  # its own passing test is no one else's limit
+            self.assertEqual(change("tests/test_one.py", "SHARED", "import math\nMORE = 2\nSHARED"), [])  # nor is what it gains
+            self.assertEqual(len(change("tests/test_one.py", "SHARED = 0.03", "from limits import SHARED")), 1)
+            self.assertEqual([c["test"] for c in change("tests/test_three.py", "0.1", "9")], ["test_b"])
+
+    def test_a_refusal_names_the_line_and_does_not_blame_the_code(self):
+        loose = self.GRAVITY.replace("(GM / GE) < 1e-9", "(GM / GE) < 1e-2")
+        self.refused_beside_a_right_fix(loose, True)
+        first, second = self.prompts[:2]
+        self.assertIn("(GM / GE) < 1e-09)` is gone or no longer uses 1e-09", second)
+        self.assertNotIn("now the likelier cause", second.replace("test_path still fails", ""))
 
     def test_the_builder_does_not_approve_its_own_looser_test(self):
         asked, applied, hints, judged = self.judged({"verdicts": [{"test": "test_slope", "fair": False, "reason": "0.41 is far from ln 2."}],

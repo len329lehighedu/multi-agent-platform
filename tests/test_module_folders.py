@@ -531,7 +531,7 @@ class VisualReviewTests(Helpers):
 
     def test_the_design_kit_stretches_the_root_tabs(self):
         from bokeh.document import Document
-        from bokeh.models import Div, TabPanel, Tabs
+        from bokeh.models import Div, Row, TabPanel, Tabs
         from module_platform.design_kit import MODULE_THEME
         space: dict = {}
         exec(MODULE_THEME, space)
@@ -539,6 +539,11 @@ class VisualReviewTests(Helpers):
         doc.theme = space["THEME"]
         doc.add_root(tabs)
         self.assertEqual(tabs.sizing_mode, "stretch_width")
+        # One tab with three fixed readouts in a row made every tab run past the right edge below 1400 px (live, 2026-12-28).
+        self.assertIn("minmax(0, 1fr)", tabs.stylesheets[0])
+        readouts = Row(Div(text="a", width=320), Div(text="b", width=320))
+        doc.add_root(readouts)
+        self.assertIn(".bk-Div { flex-shrink: 1; min-width: 0; }", readouts.stylesheets[0])
 
     def test_an_app_that_does_not_draw_is_fixed_and_looked_at_again(self):
         provider = Scripted()

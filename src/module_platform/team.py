@@ -463,8 +463,10 @@ class TeamService:
             self._refuse_unless(state, "share")
             changes = {c["path"]: c for c in state["changes"]}
             unknown = [p for p in paths if p not in changes]
+            if unknown and not changes and repo.unpushed and not repo.merged:
+                raise Refused("These files are already saved as a commit on this computer, but not sent yet. Send it again.", "nothing_to_share", saved=True)
             if unknown:
-                raise Refused(f"{_names(unknown)} {'has' if len(unknown) == 1 else 'have'} no change to share any more. Reload the list and choose again.", "nothing_to_share")
+                raise Refused(f"{_names(unknown)} {'has' if len(unknown) == 1 else 'have'} no change to share any more. Choose again from the list as it is now.", "nothing_to_share")
             self._refuse_blocked([(p, changes[p]["blocked"]) for p in paths if changes[p]["blocked"]])
             if paths and not message:
                 raise ValueError("say in one line what you changed")
@@ -537,25 +539,34 @@ class TeamService:
             Path(listed.name).unlink(missing_ok=True)
 
     def _push(self, repo: module_repo.Repo, branch: str) -> None:
+        """`saved` in the refusals: the commit is made, so the file list a member still has open no longer holds."""
         url = gitinfo.read(repo.path, "config", f"remote.{repo.remote}.url") or ""
-        done = self._run(repo.path, "push", "--porcelain", "-u", repo.remote, f"HEAD:refs/heads/{branch}", timeout=NETWORK_TIMEOUT, network=url)
+        saved = "Your changes are saved as a commit on this computer, but not sent yet"
+        try:
+            done = self._run(repo.path, "push", "--porcelain", "-u", repo.remote, f"HEAD:refs/heads/{branch}", timeout=NETWORK_TIMEOUT, network=url)
+        except Refused as error:
+            raise Refused(f"{saved}. {error}", error.code, saved=True) from error
         if done.returncode == 0:
             return
-        saved = "Your changes are saved as a commit on this computer, but not sent yet"
         if not self._fetch(repo):  # the remote answers, so it was not the connection: did someone push first?
             now = module_repo.look(repo.path)
             if now.own_behind or (now.on_default and now.behind):
-                raise Refused(f"A teammate shared first. {saved}: combine their work with yours, then share again.", "teammate_first")
-            raise Refused(f"{saved}: GitHub did not accept them. The branch may be protected (then use a pull request), or you may not have write access. {SIGN_IN}",
-                          "push_refused", detail=_detail(done))
+                raise Refused(f"A teammate shared first. {saved}: combine their work with yours, then share again.", "teammate_first", saved=True)
+            said = _remote_says(done)
+            raise Refused(f"{saved}: GitHub did not accept them. " + (f"It says: \u201c{said}\u201d. " if said else "")
+                          + f"The branch may be protected (then use a pull request), or you may not have write access. {SIGN_IN}",
+                          "push_refused", detail=_detail(done), saved=True)
         failure = self._no_answer(url, done)
-        raise Refused(f"{saved}. {failure} Then share again.", failure.code, **failure.data)
+        raise Refused(f"{saved}. {failure} Then share again.", failure.code, **failure.data, saved=True)
 
     # -- pull requests -------------------------------------------------------
 
     def share_draft(self, project_id: str) -> dict:
         """Commit and pull request text, by code, from the finished runs behind the changes in the folder."""
         state = self._describe(project_id)
+        record = self._records(project_id).get(state.get("work_branch") or "") or {}
+        if not state["changes"] and state.get("unpushed") and record.get("title"):  # committed but never sent: the text it was given then
+            return {"message": record["title"], "title": record["title"], "description": record.get("description") or "", "paths": []}
         runs = [r for r in self.orchestrator.store.list() if r.project_id == project_id
                 and any(e.type in ("build.completed", "revision.completed") for e in r.events)]
         last = max((entry["at"] for entry in self._read(project_id, "team.json", {}).get("log", []) if entry["action"] == "share"), default="")
@@ -843,6 +854,12 @@ def _plural(count: int, noun: str) -> str:
 def _detail(done: subprocess.CompletedProcess) -> str:
     """The end of git's own answer, for the details; a name or token in an address is taken out."""
     return re.sub(r"(https?://)[^/@\s]*@", r"\1", (done.stderr or done.stdout).strip())[-600:]
+
+
+def _remote_says(done: subprocess.CompletedProcess) -> str:
+    """The host's own reason for refusing a push: its first "remote:" line with words in it."""
+    lines = [re.sub(r"^(?:error|fatal): ", "", line[7:].strip()) for line in _detail(done).splitlines() if line.startswith("remote:")]
+    return next((line.rstrip(".")[:200] for line in lines if re.search(r"[A-Za-z]{3}", line)), "")
 
 
 def _remove_tree(path: Path) -> None:

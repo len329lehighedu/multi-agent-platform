@@ -8,7 +8,11 @@ summary did not say so."""
 from __future__ import annotations
 
 import ast
+import re
+from pathlib import Path
 
+CONTROLS = {"Slider", "RangeSlider", "Select", "MultiSelect", "MultiChoice", "AutocompleteInput", "Button", "Toggle", "Checkbox", "Switch", "Spinner",
+            "NumericInput", "TextInput", "TextAreaInput", "FileInput", "DatePicker", "Dropdown", "ColorPicker", "TabPanel"}
 STARTS = ("value", "active", "date")  # what a Bokeh control starts at
 DEPTH = 4  # local names followed back from a plotted column
 
@@ -156,3 +160,37 @@ def moved_starts(before: str, after: str) -> list[str]:
             was, now = _say(value), _say(new[name])
             lines.append(f"{name}: other example data ({was} before, {now} now)" if isinstance(value, dict) else f"{name}: starts at {now}, was {was}")
     return lines
+
+
+def _words(title: str) -> set[str]:
+    """What a title says, without its unit: "First angle (°)" and "First angle, throw A (°)" name the same slider."""
+    return set(re.findall(r"\w+", re.sub(r"\([^)]*\)", " ", title).lower())) or {title}
+
+
+def controls(module: Path) -> dict[str, tuple[str, str]]:
+    """{title: (kind, file)} of the controls and tabs a module's own code creates with a written title."""
+    found = {}
+    for file in sorted(Path(module).rglob("*.py")):
+        inside = file.relative_to(module)
+        tree = _parse(file.read_text(encoding="utf-8", errors="replace")) if inside.parts[0] != "tests" and "venv" not in inside.parts[0] else None
+        for node in ast.walk(tree) if tree else []:
+            if isinstance(node, ast.Call) and _called(node) in CONTROLS:
+                title = next((_literal(k.value, _constants(tree)) for k in node.keywords if k.arg in ("title", "label")), None)
+                if isinstance(title, str) and title.strip():
+                    found[title] = (_called(node), inside.as_posix())
+    return found
+
+
+def gone(before: dict[str, tuple[str, str]], module: Path) -> list[str]:
+    """One line for every control of the earlier version that the module no longer has, under its name or a longer one.
+
+    Live (projectile motion, 2026-12-28): the plan of a feature listed only its new controls, the Builder built "exactly"
+    that, and a button that had nothing to do with the request was gone without a word."""
+    if not before:
+        return []
+    now = controls(module)
+    written = {node.value for file in Path(module).rglob("*.py") if file.relative_to(module).parts[0] != "tests"
+               for node in ast.walk(_parse(file.read_text(encoding="utf-8", errors="replace")) or ast.Module([], []))
+               if isinstance(node, ast.Constant) and isinstance(node.value, str)}  # a title handed to a helper that makes the slider
+    return [f'{kind} "{title}" ({path})' for title, (kind, path) in before.items()
+            if title not in written and not any(kind == other_kind and _words(title) <= _words(other) for other, (other_kind, _) in now.items())]

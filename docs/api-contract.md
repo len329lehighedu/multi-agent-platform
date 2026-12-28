@@ -315,7 +315,7 @@ member's own git identity and sign-in; it never asks for a password or token, ne
   409 `checks_failed`, nothing shared), commits exactly these paths, pushes. `mode` `pull_request` (default) starts a
   branch `<name>/<slug>` when the default branch, or a branch that is already merged, is checked out; otherwise it
   updates the branch's pull request. `direct` pushes to the current branch. With `paths: []` it sends commits that
-  were not sent yet. 409 `teammate_first`: the commit is made but the push was not possible; combine, then share again.
+  were not sent yet. 409 `teammate_first`: the commit is made but the push was not possible; combine, then share again. Every refusal after the commit carries `saved: true`: send again with no paths, and `share-draft` returns the text it was given.
   The first commit of an empty repository always goes to its default branch.
 - `GET .../team/share-draft`: `{"message", "title", "description", "paths"}`, by code from the finished runs that wrote
   the changed files.
