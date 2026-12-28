@@ -153,6 +153,18 @@ Your work is kept. In this order:
 | The module's checks fail, so nothing was shared | Ask the agents: "the checks fail, fix them" |
 | A plot is empty or a number looks wrong | Say so in the box, as precisely as you can: which tab, what you did, what you expected |
 
+### When Windows blocks a file
+
+"An Application Control policy has blocked this file" is Windows 11 protecting the computer (**Smart App Control**, or a rule of your school or
+company): it does not know one of the program files that Python packages carry. Your key and your request are fine.
+
+1. Stop the platform, run `git pull` in its folder, start it with `run.bat`, open the run and press **Keep going**. The platform works around the
+   file this was first seen with (`jiter`), so nothing has to be switched off for it.
+2. Still there? Run `run.bat --check`: it names each package this computer refuses to load. Without pandas or scikit-learn the agents build with what
+   is left; without numpy or Bokeh no module can run. Send the list with the problem report.
+3. Smart App Control has no exception for a single program. Switching it off lowers the protection against every other program too, so that is your own
+   decision (on a school or company computer: theirs). Another computer is the safer way.
+
 ## 5. Try it out with four people
 
 About an hour and a half, and about $1 to $2 for all four together. Pick a topic you know, so you can tell whether the module is

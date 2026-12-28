@@ -36,6 +36,7 @@ from .build import ModuleBuilder
 from .preview import PreviewManager
 from . import visual
 from .environment import available_packages
+from .native import refused
 from . import brief
 from . import reports
 from . import board
@@ -523,7 +524,11 @@ def startup_notes(provider: str, wanted: str | None, browser: bool, packages: di
     notes.append("Browser check after a build: on" if browser else
                  "WARNING: the browser check is off, so a module can pass its tests and still be blank. Install Google Chrome, "
                  f"or run: {_this_python()} -m playwright install chromium")
-    missing = [name for name in ("numpy", "scipy", "pandas", "scikit-learn") if name not in packages]
+    blocked = refused()
+    if blocked:
+        notes.append(f"WARNING: this computer refuses to load {', '.join(sorted(blocked))} ({next(iter(blocked.values()))}). "
+                     "Agents will do without; see \"When Windows blocks a file\" in docs/user-guide.md.")
+    missing = [name for name in ("numpy", "scipy", "pandas", "scikit-learn") if name not in packages and name not in blocked]
     if missing:
         notes.append(f"WARNING: agents cannot use {', '.join(missing)} (not installed). Run: {_this_python()} -m pip install -r requirements.lock.txt")
     return notes
@@ -579,4 +584,5 @@ def main() -> None:
                               os.environ.get("MODULE_FOUNDRY_PROVIDER", "").strip().lower() or None, visual.available(), available_packages()):
         print(note, flush=True)
     print(f"Open http://127.0.0.1:{port} in your browser (Ctrl+C here stops the platform)", flush=True)
+    socket.getfqdn = lambda name="": name or "localhost"  # the web server asks for it before it listens; slow with a slow name service
     app.run(host="127.0.0.1", port=port, debug=False)

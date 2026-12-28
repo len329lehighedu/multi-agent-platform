@@ -614,3 +614,16 @@ GitHub's own test run had failed on Windows and Linux since it was added, and no
 failed tests on the run's page. The causes were in the tests, not in the platform: a Windows path with backslashes in a git configuration
 (every team test then asked the real GitHub), lock files that Windows keeps while a platform runs, and a Linux computer with a newer
 Python than a test expected. The team tests also pass with the line-ending setting git has on Windows.
+
+## A friend's Windows computer blocks a program file (2026-12-27)
+
+The first clone on somebody else's Windows 11 could not build: every run stopped at the first call with "DLL load failed while importing jiter: An
+Application Control policy has blocked this file." Smart App Control (or a school's rule) refuses program files it does not know, and both vendors'
+libraries import `jiter`, a fast JSON reader they need only for tool calls, which the platform does not make.
+
+- `native.use_plain_jiter` puts a plain Python stand-in under that name before a vendor's library is imported. Tested with the file blocked in a fresh
+  process and the real library reading a streamed answer from a local server; the same test fails without the stand-in.
+- Other packages may be blocked on such a computer. The start, `run.py --check` and the problem report name them, the agents are not offered them, and a
+  stopped run says that the key and the request are fine. Not tried on a computer with Smart App Control on: we have none.
+- GitHub's Macs: the module's page did not answer within 30 seconds, because Python's web server looks up the computer's name before it listens. The
+  preview and the platform skip that lookup. A module started by hand still does it.

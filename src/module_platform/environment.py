@@ -11,6 +11,8 @@ import sys
 from functools import lru_cache
 from importlib import metadata
 
+from .native import refused
+
 # How the platform runs and reads its child processes. On Windows both sides default to the machine's code page (cp1252), so
 # an "é" or a "≤" in a test's output raised UnicodeDecodeError here, or UnicodeEncodeError inside the module.
 UTF8_ENV = {"PYTHONUTF8": "1"}
@@ -42,6 +44,8 @@ def available_packages() -> dict[str, str]:
             found[name] = metadata.version(name)
         except metadata.PackageNotFoundError:
             continue
+    for name in refused():  # installed, but a module that imports it cannot start here
+        found.pop(name, None)
     return found
 
 

@@ -14,6 +14,7 @@ from __future__ import print_function
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import socket
@@ -22,6 +23,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 NEEDED = (3, 12)  # scipy and contourpy in requirements.lock.txt have no builds for older versions
+NO_WAY_ROUND = ("numpy", "bokeh", "anthropic")  # blocked by the computer, these leave nothing to work with
 KEYS = {"claude": "CLAUDE_API_KEY", "openai": "OPENAI_API_KEY"}
 WINDOWS = sys.platform == "win32"
 
@@ -194,6 +196,12 @@ def check(port):
         line(not problem, "Python", (problem or "%d.%d" % tuple(sys.version_info[:2])).replace("\n", " "))
     if ready and packages_ready():
         line(True, "packages", "installed, as listed in requirements.lock.txt")
+        try:
+            blocked = json.loads(ask([venv_python(), "-B", "-m", "module_platform.native"]) or "{}")
+        except ValueError:
+            blocked = {}
+        for name in sorted(blocked):
+            line(False, name, "installed, but this computer refuses to load it: %s   See \"When Windows blocks a file\" in docs/user-guide.md" % blocked[name], blocks=name in NO_WAY_ROUND)
         browser = ask([venv_python(), "-B", "-c", "from module_platform import visual; print(visual.available())"]) == "True"
         line(browser, "browser", "found, for the check after each build" if browser else
              "no Chrome, Edge or Chromium, so modules are built but not looked at. Install one, or run: "

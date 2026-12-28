@@ -1,9 +1,11 @@
 """PreviewManager runs a real `bokeh serve` subprocess on localhost (no model calls, no spend)."""
 
+import os
 import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from module_platform.preview import PreviewManager
 
@@ -75,6 +77,21 @@ class PreviewTests(unittest.TestCase):
         self.assertFalse(any(p.name.startswith("preview") for p in module.iterdir()), "logs never go into the module folder")
         self.manager.stop("p2")
         self.assertEqual(self.manager.status("p2", module)["state"], "stopped")
+
+    def test_a_slow_name_service_does_not_hold_up_the_page(self):
+        """Python's web server looks the computer's name up before it listens: on GitHub's Macs the page never answered in time."""
+        from module_platform.layout import scaffold
+
+        module, slow = self.root / "Waves", self.root / "slow"
+        (module / "templates").mkdir(parents=True)
+        slow.mkdir()
+        (slow / "sitecustomize.py").write_text("import socket, time\nsocket.getfqdn = lambda name='': time.sleep(120)\n")
+        (module / "Waves.py").write_text(GOOD)
+        (module / "templates" / "index.html").write_text("<html><body>{{ script | safe }}</body></html>")
+        scaffold(module)
+        with mock.patch.dict(os.environ, {"PYTHONPATH": str(slow)}):
+            info = self.manager.start("p3", module, self.root / "records")
+        self.assertEqual((info["state"], info["mode"]), ("running", "page"), info)
 
     def test_broken_module_reports_log_tail(self):
         (self.module / "main.py").write_text(BAD)

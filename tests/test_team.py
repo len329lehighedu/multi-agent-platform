@@ -343,6 +343,7 @@ class Sharing(TeamCase):
         bob.team("/pull")
         self.assertEqual((bob.branch(), (bob.folder / "engine/together.py").is_file()), (branch, True))
 
+    @unittest.skipIf(os.name == "nt", "the stand-in for GitHub's tool is a shell script")
     def test_github_tool_creates_the_pull_request_when_it_is_signed_in(self):
         tools = self.home / "bin"
         tools.mkdir()

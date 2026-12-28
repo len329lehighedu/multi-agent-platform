@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from .domain import RunRecord
+from .native import REFUSED
 
 NAMES = {"project_manager": "Project Manager", "researcher": "Researcher", "designer": "Designer",
          "builder": "Builder", "tester": "Tester"}
@@ -73,6 +74,15 @@ def explain(run: RunRecord, can_retry: bool = False, can_spend: bool = False) ->
                                         "Restart the platform after raising it, and the agents can keep going from here.")]}
         if error.startswith(("API key rejected", "No credit left", "Spending limit reached")):
             return _account(error, can_retry)
+        if refused := REFUSED.search(error):
+            return {"kind": "blocked", "title": "Windows blocked a file the platform needs",
+                    "reason": f"Windows refused to load \u201c{refused.group(1)}\u201d, a part of a Python package. This is a security rule of this "
+                              "computer (often Smart App Control). Your request and your key are fine, and work accepted before this step is kept.",
+                    "detail": error,
+                    "actions": [_action("wait", "Get the latest platform, then restart it",
+                                        "Stop the platform with Ctrl+C, run git pull in its folder, and start it again: newer versions work around files "
+                                        "known to be blocked. If this comes back, send the problem report to whoever looks after the platform.")]
+                               + ([_action("retry", "Keep going", "After the restart, the agent picks up this step; nothing is lost.")] if can_retry else [])}
         if "output limit" in error:
             return {"kind": "too_long", "title": f"The {agent} ran out of room while writing",
                     "reason": "The answer was longer than the model may write at once, even after the platform kept what was complete and asked for the rest.",

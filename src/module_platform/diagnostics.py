@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import recovery
 from .environment import available_packages
+from .native import refused
 
 SECRETS = re.compile(r"sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}"
                      r"|(?i:(?:api[_-]?key|token|secret|password)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]{8,}|https?://[^/\s:@]+:[^/\s@]+@")
@@ -71,5 +72,6 @@ def report(run, root: Path, can_retry: bool, provider: str, browser: bool, chang
     packages = ", ".join(f"{name} {version}" for name, version in available_packages().items())
     lines += ["", "## This computer", "", f"- Platform version: {_version(root)}", f"- System: {platform.system()} {platform.release()} ({platform.machine()})",
               f"- Python: {platform.python_version()}" + ("" if sys.prefix != sys.base_prefix else " (not in a virtual environment)"),
-              f"- Agents: {provider}; browser check: {'on' if browser else 'off'}; key set: {'yes' if os.environ.get('CLAUDE_API_KEY') else 'no'}", f"- Packages: {packages}"]
+              f"- Agents: {provider}; browser check: {'on' if browser else 'off'}; key set: {'yes' if os.environ.get('CLAUDE_API_KEY') else 'no'}", f"- Packages: {packages}",
+              *[f"- This computer refuses to load {name}: {why}" for name, why in refused().items()]]
     return redact("\n".join(lines) + "\n")

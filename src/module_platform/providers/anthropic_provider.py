@@ -24,6 +24,7 @@ from pathlib import Path
 from threading import Lock
 
 from ..files import locked, replace_file
+from ..native import use_plain_jiter
 from .base import ModelRequest, ModelResponse, ProviderError, account_problem, loads_lenient, system_text
 
 # USD per 1M tokens: (input, output, cache read). Cache writes (5 min) cost 1.25x input.
@@ -164,6 +165,7 @@ class AnthropicProvider:
         if self._client is None:
             if not self._api_key:
                 raise ProviderError("CLAUDE_API_KEY is not set")
+            use_plain_jiter()
             from anthropic import Anthropic
 
             # The SDK backs off and retries overloaded/rate-limited/5xx answers itself; give a busy service a little longer.

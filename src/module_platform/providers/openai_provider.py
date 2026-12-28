@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 
+from ..native import use_plain_jiter
 from .base import ModelRequest, ModelResponse, ProviderError, account_problem, system_text
 
 
@@ -24,6 +25,7 @@ class OpenAIProvider:
 
     def _get_client(self):
         if self._client is None:
+            use_plain_jiter()
             from openai import OpenAI
 
             self._client = OpenAI()

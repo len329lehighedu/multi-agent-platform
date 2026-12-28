@@ -30,6 +30,13 @@ from .workspaces import module_files
 
 LOG_TAIL = 3000
 
+# `python flask_app.py`, without the lookup of this computer's own name that Python's web server does before it listens. Where
+# the name service is slow (GitHub's Macs) the page did not answer for more than 30 seconds. Only the local address is served.
+PAGE = """import runpy, socket, sys
+socket.getfqdn = lambda name="": name or "localhost"
+sys.argv = ["flask_app.py"]
+runpy.run_path("flask_app.py", run_name="__main__")"""
+
 
 class PreviewManager:
     def __init__(self, python: str | None = None, startup_timeout: float = 60.0, max_running: int = 3):
@@ -140,7 +147,7 @@ class PreviewManager:
                 if page:
                     page_env = {**env, "BOKEH_URL": f"http://127.0.0.1:{bokeh_port}/{app_name}", "PORT": str(page_port),
                                 "HOST": "127.0.0.1", "FLASK_DEBUG": "false"}
-                    self._spawn(item, [python, "flask_app.py"], module_dir, page_env, log_dir / "preview-page.log")
+                    self._spawn(item, [python, "-c", PAGE], module_dir, page_env, log_dir / "preview-page.log")
             except OSError as error:
                 self._terminate(item)
                 return {"state": "failed", "message": f"could not start the module: {error}", "url": None, "log": "", "mode": None}

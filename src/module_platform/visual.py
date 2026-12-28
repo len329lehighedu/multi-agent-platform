@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT
+from .native import refused
 
 TIMEOUT = 420
 MAX_TABS = 6
@@ -194,6 +195,8 @@ def available() -> bool:
     try:
         import playwright  # noqa: F401
     except ImportError:
+        return False
+    if "playwright" in refused():
         return False
     return bool(installed_browsers()) or any(_playwright_cache().glob("chromium*-*"))
 
