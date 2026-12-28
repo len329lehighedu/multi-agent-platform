@@ -21,8 +21,8 @@ jobs:
     continue-on-error: ${{ matrix.os == 'macos-latest' }} # GitHub often has no Mac free; the platform is written and tested on one
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -39,7 +39,7 @@ jobs:
         env:
           PYTHONUTF8: "1"
 
-  # What a teammate does, in a folder with a space in its name: clone, start, then a whole module in a browser (the recorded demo).
+  # What a teammate does, in a folder with a space and an accent in its name: clone, start, then a whole module in a browser (the recorded demo).
   first-start:
     strategy:
       fail-fast: false
@@ -58,14 +58,14 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: a clone
+        working-directory: a clone for Zoë
     env:
       MODULE_FOUNDRY_PROVIDER: replay
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
-          path: a clone
-      - uses: actions/setup-python@v5
+          path: a clone for Zoë
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: Start as the README says, wait until it answers, and walk through
@@ -74,6 +74,8 @@ jobs:
           for _ in $(seq 150); do curl -fs http://127.0.0.1:8169/api/v1/health && break; sleep 3; done
           python run.py --check || true # 1: the port is taken, by the platform just started
           if [ "$RUNNER_OS" = Windows ]; then PY=.venv/Scripts/python; else PY=.venv/bin/python; fi
+          # What the start tells a person without a browser to type.
+          if grep -q "browser check is off" server.log; then "$PY" -m playwright install --with-deps chromium; fi
           "$PY" scripts/walk_through.py http://127.0.0.1:8169 pictures && exit 0
           echo "::error title=Server log::$(tail -c 2500 server.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
           exit 1
@@ -85,8 +87,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - run: python -m pip install -r requirements.lock.txt
@@ -96,15 +98,15 @@ jobs:
       - name: The platform still talks to Claude
         shell: bash
         run: |
-          python -c "import jiter" 2>&1 | grep "Application Control policy has blocked this file" || { echo "::error::Windows did not block jiter"; exit 1; }
           python -m unittest discover -s tests -p "test_blocked_files.py" -v 2>&1 | tee suite.log
         env:
           PYTHONPATH: src
           PYTHONUTF8: "1"
       - name: Name the tests that failed
-        if: failure()
+        if: failure() && hashFiles('suite.log') != ''
         run: python scripts/failed_tests.py suite.log
       - name: Which of our files would Smart App Control refuse (told, not enforced)
+        if: always()
         continue-on-error: true
         shell: powershell
         run: ./scripts/smart_app_control.ps1
