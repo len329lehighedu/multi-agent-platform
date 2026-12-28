@@ -69,6 +69,10 @@ class ReadinessTests(Helpers):
                 gitinfo.installed()
                 self.assertIn(str(program.parent), os.environ["PATH"])
 
+    @unittest.skipUnless(os.name == "nt", "the sign-in button is for Git for Windows")
+    def test_git_for_windows_brings_the_program_behind_the_sign_in_button(self):
+        self.assertIsNotNone(readiness._manager("--version"))
+
 
 if __name__ == "__main__":
     unittest.main()

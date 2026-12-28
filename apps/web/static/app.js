@@ -60,6 +60,8 @@ async function api(path, options = {}) {
     error.code = body.error?.code;
     error.data = body.error || {};
     if (['git_missing', 'sign_in'].includes(error.code)) checkComputer(true);
+    // A public repo can be read by anyone, so a missing sign-in shows only when GitHub refuses the work.
+    if (error.code === 'push_refused') checkComputer().then(() => { if (state.computer?.missing.includes('github')) checkComputer(true); });
     throw error;
   }
   return body;
@@ -1927,10 +1929,7 @@ function renderTeam() {
   if (!t.linked) {
     text.textContent = 'This module is only on this computer.';
     if (actions.publish?.ok) teamButton('publish', 'Share with my team', 'users', false);
-    else if (blocked('publish')) {
-      whys.push(blocked('publish'));
-      if (state.computer && !state.computer.ready.team) setUpButton();
-    }
+    else if (blocked('publish')) whys.push(blocked('publish'));
     $('#team-check').hidden = true;
     $('#team-details').hidden = true;
   } else {
@@ -2011,6 +2010,7 @@ function renderTeam() {
       else li.removeAttribute('aria-current');
     });
   }
+  if (whys.some((why) => why.includes('\u201cThis computer\u201d'))) setUpButton();
   if (team.busy) whys.splice(0, whys.length, team.busy);
   $('#team-why').textContent = [...new Set(whys)].join(' ');
   // A sentence that would crowd the steps and the feature goes on its own line, with its buttons.
@@ -3400,6 +3400,7 @@ async function init() {
   $('#computer').addEventListener('click', () => checkComputer(true));
   $('#computer-again').addEventListener('click', () => checkComputer(true));
   $('#computer-close').addEventListener('click', () => $('#computer-dialog').close());
+  $('#computer-dialog').addEventListener('close', () => { if (state.project) loadTeam(); });  // what was missing may be there now
   $('#publish-cancel').addEventListener('click', () => $('#publish-dialog').close());
   ['#share-dialog', '#publish-dialog'].forEach((id) => $(id).addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }));
   $('#conflict-reload').addEventListener('click', loadNewVersion);

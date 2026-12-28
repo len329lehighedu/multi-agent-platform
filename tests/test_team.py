@@ -412,7 +412,8 @@ class Refusals(TeamCase):
         state = alice.team(method="GET")
         self.assertEqual((state["git_installed"], state["repo"]), (True, False))
         self.assertIn("not a git repository", state["actions"]["share"]["why"])
-        with mock.patch.dict(os.environ, {"PATH": "/nonexistent"}):
+        nowhere = dict.fromkeys(("PATH", "ProgramFiles", "LOCALAPPDATA"), "/nonexistent")  # also where the Windows installer puts git
+        with mock.patch.dict(os.environ, nowhere):
             state = alice.team(method="GET")
             self.assertEqual((state["git_installed"], state["repo"]), (False, False))
             self.assertIn("Git is not installed", state["actions"]["pull"]["why"])
