@@ -10,6 +10,7 @@ text: git speaks the user's language (this was found on a machine where it answe
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -54,6 +55,11 @@ def read(folder: Path, *args: str) -> str | None:
 
 def installed() -> bool:
     """False also for the macOS placeholder, which exists as a file but only offers to install the developer tools."""
+    if os.name == "nt" and not shutil.which("git"):  # installed after this program's terminal was opened: look where the installer puts it
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA") and os.path.join(os.environ["LOCALAPPDATA"], "Programs")):
+            if base and os.path.isfile(os.path.join(base, "Git", "cmd", "git.exe")):
+                os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + os.path.join(base, "Git", "cmd")
+                break
     return read(Path.home(), "--version") is not None
 
 

@@ -14,5 +14,8 @@ compile.txt
 # personal handoff log (not product docs)
 DEVLOG.md
 
-# Claude Code session worktrees
-.claude/worktrees/
+# Notes and design tools of whoever develops the platform; nobody needs them to use it
+/notes/
+/.claude/
+/.impeccable/
+/PRODUCT.md

@@ -19,7 +19,7 @@ You need:
 | --- | --- | --- |
 | Python 3.12, 3.13 or 3.14 (3.15 is too new: numpy is not ready for it) | runs the platform | [python.org](https://www.python.org/downloads/). On Windows tick "Add python.exe to PATH" |
 | Google Chrome or Edge | the agents look at the finished module in it | probably installed already |
-| Git, and a GitHub account | only for working as a team | [GitHub Desktop](https://desktop.github.com) installs git and signs you in, in one go |
+| Git, and a GitHub account | only for working as a team | [git-scm.com](https://git-scm.com/downloads) (Windows), `xcode-select --install` (Mac). GitHub Desktop is not enough: it keeps its git and its sign-in to itself |
 | An API key | pays for the agents | from your team lead. It is like a password: never put it in a chat, a screenshot or a repo |
 
 Then, in a terminal (on Windows: PowerShell):
@@ -34,7 +34,10 @@ On Windows write `run.bat` instead of the last line, or double-click that file. 
 your key after `CLAUDE_API_KEY=`, save, stop the platform with Ctrl+C, and start it again. Open <http://127.0.0.1:8080>.
 
 An amber line at the top that says there is no API key means the agents are not live: you would see a recorded demo, whatever you ask.
-`./run.sh --check` lists what is ready and what is missing.
+
+**This computer**, at the bottom left of the module library, lists what is ready and what is missing, for building modules and for working
+with a team, and says how to get each thing. It opens by itself the first time something is missing. Go through it before you start, so that
+nothing stops you halfway. `./run.sh --check` says the same in the terminal, also when the platform does not start.
 
 **Later:** start it with `./run.sh`. To get the newest version of the platform, stop it, run `git pull`, and start it again.
 Your modules and settings stay.
@@ -147,8 +150,8 @@ Your work is kept. In this order:
 | No credit left, or the spending limit was reached | Ask your lead. After it is raised, start the platform again and press Keep going |
 | The platform was closed while the agents were working | Press Keep going |
 | "Port in use" | The platform may already be running in another window. Or start it with `./run.sh --port 8090` |
-| GitHub did not let you in | Sign in once with GitHub Desktop, and check that you accepted the invitation to the repo |
-| Git does not know your name yet | GitHub Desktop sets it when you sign in |
+| GitHub did not let you in | Press **This computer** at the bottom left of the module library: it signs you in or says how. Check also that you accepted the invitation to the repo |
+| Git does not know your name yet | **This computer** shows the two lines to type |
 | "You have changes that are not shared yet" | Open a pull request with them first, then get latest |
 | The module's checks fail, so nothing was shared | Ask the agents: "the checks fail, fix them" |
 | A plot is empty or a number looks wrong | Say so in the box, as precisely as you can: which tab, what you did, what you expected |

@@ -39,10 +39,6 @@ class ModelProvider(Protocol):
     def generate(self, request: ModelRequest) -> ModelResponse: ...
 
 
-class ProviderNotConfigured(RuntimeError):
-    pass
-
-
 class ProviderError(RuntimeError):
     """A provider call failed; the message is safe to show to the user.
 
@@ -70,11 +66,6 @@ def account_problem(error: Exception, vendor: str, key_name: str) -> str | None:
         why = f" ({re.sub(r'sk-[^ ]+', 'the key', text)[:200]})" if status == 403 else ""
         return f"API key rejected by {vendor} (HTTP {status}): check {key_name} in the .env file.{why}"
     return None
-
-
-class DisabledProvider:
-    def generate(self, request: ModelRequest) -> ModelResponse:
-        raise ProviderNotConfigured("No model provider is configured for this foundation build")
 
 
 _ESCAPE = re.compile(r'\\(["\\/bfnrtu])|\\')  # a valid escape (kept whole, so `\\\\` stays a pair) or a lone backslash

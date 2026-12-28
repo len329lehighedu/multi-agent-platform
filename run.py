@@ -221,7 +221,7 @@ def check(port):
     line(not taken, "port", "%d is %s" % (port, "in use. Is the platform already running? If not, choose another port with --port or PORT in .env" if taken else "free"))
     installed, identity = git_identity()
     if not installed:
-        line(False, "git", "not installed; needed to work on a module with a team: https://git-scm.com/downloads", blocks=False)
+        line(False, "git", "not installed; needed to work on a module with a team (GitHub Desktop alone is not enough): https://git-scm.com/downloads", blocks=False)
     elif not identity:
         line(False, "git", "installed, but it does not know who you are. Run: git config --global user.name \"Your Name\"   "
              "and: git config --global user.email you@example.com", blocks=False)

@@ -32,11 +32,6 @@ def module_files(root: Path) -> list[dict]:
     return found
 
 
-def source_size(root: Path) -> int:
-    """Characters of readable source (what a model would read), not data or images."""
-    return sum(item["bytes"] for item in module_files(root) if Path(item["path"]).suffix in TEXT_SUFFIXES)
-
-
 def provided_files(run) -> list[str]:
     """Files that were in a new module's folder when its run was created (recorded in `run.created`)."""
     created = next((e for e in run.events if e.type == "run.created"), None)

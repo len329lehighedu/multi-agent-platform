@@ -55,11 +55,10 @@ Thumbs.db
 .ipynb_checkpoints/
 logs/
 """
-NO_GIT = "Git is not installed on this computer. Install it (git-scm.com, or GitHub Desktop), then start the platform again."
-NO_NAME = ('Git does not know your name yet, and every commit carries one. Run once: git config --global user.name "Your Name" and '
-           'git config --global user.email "you@example.com" (GitHub Desktop sets both when you sign in).')
-SIGN_IN = ("Sign in once with GitHub Desktop, or with the command gh auth login, and check that you have access to the repository. "
-           "The platform never asks for a password or token.")
+SETUP = "Open \u201cThis computer\u201d at the bottom left of the module library: it says how, step by step."
+NO_GIT = f"Git is not installed on this computer, and working with a team needs it. {SETUP}"
+NO_NAME = f"Git does not know your name yet, and all shared work carries one. {SETUP}"
+SIGN_IN = f"{SETUP} Check also that you have access to the repository. The platform never asks for a password or token."
 RESOLVE = "Open the folder in GitHub Desktop or your editor, decide what to keep, and commit; then come back."
 
 

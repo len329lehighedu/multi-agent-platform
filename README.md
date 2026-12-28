@@ -58,9 +58,9 @@ Each module lives in its own GitHub repo, and everyone works on it through pull 
 **The lead, once per module:** create an empty repo on GitHub, add the others under Settings > Collaborators, and share the module to it from
 the platform. Optional: protect `main` (Settings > Branches, require a pull request), so that nothing reaches it without a review.
 
-**Each person, once:** clone the platform and start it with their own key (above), install [git](https://git-scm.com/downloads), sign in to
-GitHub with [GitHub Desktop](https://desktop.github.com) or `gh auth login`, accept the invitation to the module repo, and open that repo in the platform.
-`./run.sh --check` also says whether git is there and knows your name.
+**Each person, once:** clone the platform and start it with their own key (above), install [git](https://git-scm.com/downloads), press **This
+computer** at the bottom left of the module library and do what is marked there (your name in git, and signing in to GitHub), accept the invitation to the module repo, and open that repo in the platform.
+GitHub Desktop is not enough: it keeps its git and its sign-in to itself.
 
 **Then, for each piece of work:**
 
@@ -133,7 +133,8 @@ See [architecture.md](docs/architecture.md), [product-vision.md](docs/product-vi
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
 ```
 
-GitHub runs the same suite, and a first start from a fresh clone, on Linux, Windows and macOS (`.github/workflows/tests.yml`).
+On every push GitHub runs the same suite on Linux, Windows and macOS, and does what a newcomer does on seven kinds of computer: clone, start, build a
+module in a browser, download it and run it (`scripts/walk_through.py`, `.github/workflows/tests.yml`).
 
 ## Repository map
 

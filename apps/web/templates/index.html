@@ -67,6 +67,7 @@
         <ul id="needs-list" class="side-list"></ul>
       </section>
       <nav id="side-groups" class="side-groups" aria-label="Features by module"></nav>
+      <button id="computer" class="side-row side-computer" type="button" aria-haspopup="dialog" hidden><span id="computer-dot" class="state-dot"></span><span class="side-name">This computer</span><span id="computer-count" class="side-when"></span></button>
       <div id="lab-budget" class="lab-budget" hidden>
         <span>API spend</span>
         <span id="budget-text" class="budget-text"></span>
@@ -448,6 +449,21 @@
         <button id="publish-submit" class="primary" type="submit">Share</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="computer-dialog" class="confirm-dialog share-dialog computer-dialog" aria-labelledby="computer-title">
+    <div class="confirm-body">
+      <h2 id="computer-title">Is this computer ready?</h2>
+      <p id="computer-lead" class="share-lead" aria-live="polite"></p>
+      <h3 class="computer-part">To build and use modules</h3>
+      <ul id="computer-build" class="computer-list"></ul>
+      <h3 class="computer-part">To work on a module with a team</h3>
+      <ul id="computer-team" class="computer-list"></ul>
+      <p id="computer-error" class="confirm-error" role="alert"></p>
+      <div class="confirm-actions computer-actions">
+        <button id="computer-again" class="ghost" type="button">Check again</button>
+        <button id="computer-close" class="primary" type="button" autofocus>Close</button>
+      </div>
+    </div>
   </dialog>
   <div id="notice" class="notice" role="status" aria-live="polite"></div>
   <script src="{{ url_for('static', filename='app.js') }}"></script>

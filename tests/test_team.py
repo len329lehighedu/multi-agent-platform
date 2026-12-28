@@ -275,7 +275,7 @@ class Sharing(TeamCase):
         self.assertIn("test_x", refused["error"]["checks"]["output"])
         self.assertEqual((bob.branch(), git(self.github, "for-each-ref", "--format=%(refname)").split()), ("main", ["refs/heads/main"]))
         bob.config.write_text(bob.config.read_text().split("[url", 1)[1].join(["[url", ""]))  # no name, no address
-        self.assertIn("git config --global user.name", bob.state()["actions"]["share"]["why"])
+        self.assertIn("This computer", bob.state()["actions"]["share"]["why"])
 
     def test_direct_mode_and_a_teammate_who_was_first(self):
         alice, bob = self.alice, self.bob
@@ -399,7 +399,7 @@ class Refusals(TeamCase):
         with mock.patch("module_platform.team.socket.create_connection"):  # the host answers, git gets nothing
             answer = alice.call("POST", "/projects/clone", {"url": ADDRESS + "-missing"}, 409)
         self.assertEqual(answer["error"]["code"], "sign_in")
-        self.assertIn("gh auth login", answer["error"]["message"])
+        self.assertIn("This computer", answer["error"]["message"])
         self.assertEqual(list(alice.modules.iterdir()), [])
         with mock.patch("module_platform.team.socket.create_connection", side_effect=OSError):
             self.assertIn("internet connection", alice.refused(alice.call("POST", "/projects/clone", {"url": ADDRESS + "-missing"}, 409)))

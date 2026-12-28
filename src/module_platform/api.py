@@ -37,6 +37,7 @@ from .preview import PreviewManager
 from . import visual
 from .environment import available_packages
 from .native import refused
+from . import readiness
 from . import brief
 from . import reports
 from . import board
@@ -164,6 +165,16 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     def config():
         return jsonify(providers=[{"id": name} for name in providers], default_provider=default_provider,
                        wanted_provider=wanted_provider, notice=provider_notice(wanted_provider, default_provider))
+
+    @app.get("/api/v1/readiness")
+    def ready():
+        return jsonify(readiness.look(provider_notice(wanted_provider, default_provider), default_provider))
+
+    @app.post("/api/v1/readiness/github")
+    def sign_in_to_github():
+        if request.remote_addr not in ("127.0.0.1", "::1"):  # the page opens on this computer
+            return error("local_only", "Sign in on the computer the platform runs on.", 403)
+        return jsonify(signed_in=readiness.sign_in())
 
     @app.get("/api/v1/agents")
     def agents():

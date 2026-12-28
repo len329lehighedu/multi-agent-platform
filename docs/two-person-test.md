@@ -9,11 +9,50 @@ Buttons and pictures are explained in the [user guide](user-guide.md).
 
 | Who | What |
 | --- | --- |
-| both | Python 3.12, 3.13 or 3.14, Chrome, [GitHub Desktop](https://desktop.github.com) signed in |
+| both | Python 3.12, 3.13 or 3.14, Chrome, [git](https://git-scm.com/downloads), a GitHub account |
 | both | an API key. Without one you can still open, try and review a module, but the agents only replay a recorded demo |
 | both | `git clone https://github.com/len329lehighedu/multi-agent-platform.git`, `cd multi-agent-platform`, `./run.sh` (Windows: `run.bat`) |
 | both | paste the key into `.env`, stop with Ctrl+C, `./run.sh` again, open <http://127.0.0.1:8080> |
+| both | **This computer**, at the bottom left of the module library, says "ready" |
 | A | an **empty** repository on GitHub for the module (no README, no .gitignore, no license), with B added under Settings > Collaborators |
+
+## The short version: a small module, then one tab each
+
+About 45 minutes and $1 in all. Paste the prompts as they are. We ran exactly these, with real agents, and step 7 did happen.
+
+1. **A: make a small first version.** New module > Create new module, and paste:
+
+   ```text
+   Make a small first version of a module about projectile motion, for first-year physics students. Two tabs only. Tab 1 "Explore": sliders for launch speed, angle and starting height, a plot of the path, and readouts for range, maximum height and flight time. Tab 2 "Compare": the paths of two launch angles in one plot, with the range of each. No air resistance and no file upload in this version.
+   ```
+
+   In the brief, **untick every feature this text does not ask for** (the agents suggest a few). Then **Looks right, make the plan**, read the plan, approve it.
+   The build takes 3 to 6 minutes.
+2. **A: share it.** **Share with my team**, with the link of the empty repository.
+3. **B: join.** New module > **Open from GitHub**, the same link. Use both tabs.
+4. **Both at the same time: New feature**, each on their own computer.
+
+   A, the Explore tab:
+
+   ```text
+   In the Explore tab only: add air resistance. A slider sets how strong the drag is, and the path without air stays visible as a dashed line. Do not change the Compare tab.
+   ```
+
+   B, the Compare tab:
+
+   ```text
+   In the Compare tab only: let the learner choose Earth, Moon or Mars for each of the two throws, and show a small table with range, maximum height and flight time for both. Do not change the Explore tab.
+   ```
+
+5. **Both: Open a pull request.** Read the title and the text before you send it.
+6. **B looks at A's work** (**Teammates' work > Try it**), then A's pull request is merged on GitHub.
+7. **B's pull request probably cannot be merged now.** The tabs are separate, but both of you changed the calculations they share. This is normal:
+   B presses **Let the agents combine them** (seconds), reads what was decided, uses both tabs, and presses **Update the pull request**.
+8. **Merge B's pull request** on GitHub. **Both: Get latest.** Both of you now see air resistance and the planets.
+
+To see a harder case, let both change the same thing. A: `Change the title of the Explore tab to "Launch".` B: `Change the title of the Explore tab to "One throw".`
+
+Then fill in the [feedback](#feedback). The parts below are the full test.
 
 ## Part 1. One person (A, 25 minutes)
 

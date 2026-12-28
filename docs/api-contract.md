@@ -47,6 +47,13 @@ A finished or already-working run returns 400. The workflow ends with a project 
 `wanted_provider` is what `MODULE_FOUNDRY_PROVIDER` asks for (`null` when unset), and `notice` is one plain
 sentence to show when they differ (usually a missing API key, so every run is the recorded demo), else `null`.
 
+`GET /readiness` says what this computer has and lacks, before work starts: `{"items": [{"id", "for", "title", "ok", "text", "needed"}],
+"ready": {"build", "team"}, "missing": [ids]}`. `for` is `build` (packages, key, browser) or `team` (git, name, github). An item that is not
+`ok` also carries `fix` and, where they help, `commands`, `link` and `action: "sign_in"`; `needed: false` is advice that stops nothing.
+No account name, key or token is in the answer. `POST /readiness/github` opens GitHub's own sign-in page through Git Credential Manager
+(it comes with Git for Windows) and returns `{"signed_in"}` once the developer is done there. The console opens this panel by itself when
+something is missing that was not missing before, and when a team action answers `git_missing` or `sign_in`.
+
 `GET /runs/{id}/problem-report` returns a Markdown file to send to someone who can help: the request, where the run stands and why
 (the recovery card), the last failing checks, the last 60 steps, uncommitted files, and the versions of the platform, Python and
 packages. API keys, tokens and passwords are removed and the home folder is shortened to `~`.

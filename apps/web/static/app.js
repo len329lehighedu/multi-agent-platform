@@ -59,6 +59,7 @@ async function api(path, options = {}) {
     error.status = response.status;
     error.code = body.error?.code;
     error.data = body.error || {};
+    if (['git_missing', 'sign_in'].includes(error.code)) checkComputer(true);
     throw error;
   }
   return body;
@@ -1821,10 +1822,6 @@ function briefInput(event) {
   syncBriefActions();
 }
 
-function questionText(id) {
-  return state.brief.questions.find((q) => q.id === id)?.question || id;
-}
-
 // said: a chat message sent while the brief is open; it travels as notes with the form's choices.
 async function submitBrief(action, said = '') {
   const choices = collectBrief();
@@ -1875,6 +1872,13 @@ function githubWeb(remote) {
   return web.startsWith('https://github.com/') ? web : null;
 }
 
+function setUpButton() {
+  const button = el('button', 'ghost small', 'Set up this computer');
+  button.type = 'button';
+  button.addEventListener('click', () => checkComputer(true));
+  $('#team-actions').append(button);
+}
+
 function teamButton(action, label, iconName, primary) {
   const button = el('button', `${primary ? 'primary' : 'ghost'} small`);
   button.type = 'button';
@@ -1923,7 +1927,10 @@ function renderTeam() {
   if (!t.linked) {
     text.textContent = 'This module is only on this computer.';
     if (actions.publish?.ok) teamButton('publish', 'Share with my team', 'users', false);
-    else if (blocked('publish')) whys.push(blocked('publish'));
+    else if (blocked('publish')) {
+      whys.push(blocked('publish'));
+      if (state.computer && !state.computer.ready.team) setUpButton();
+    }
     $('#team-check').hidden = true;
     $('#team-details').hidden = true;
   } else {
@@ -1934,7 +1941,7 @@ function renderTeam() {
       t.repo ? `${t.ahead || 0} ahead, ${t.behind || 0} behind${t.diverged ? ', diverged' : ''}` : '', t.path].filter(Boolean).join(' \u00b7 ');
     if (t.git_installed === false) {
       text.textContent = 'Git is not installed on this computer, so the team buttons are off. Your files are fine.';
-      whys.push('Install Git from git-scm.com, restart the platform, then press the refresh button here.');
+      setUpButton();
       strip.dataset.tone = 'amber';
     } else if (t.repo === false) {
       text.textContent = 'This folder is not connected to a GitHub repo yet, so there is nothing to get or share. Your files are fine.';
@@ -3206,6 +3213,83 @@ async function restore(runId) {
   }
 }
 
+/* ---------- this computer: what is missing, told before it stops someone's work ---------- */
+const READY_SEEN = 'computer-missing-seen';
+
+// `show`: open the panel. Without it the panel opens by itself only when something is missing that was not there the last time.
+async function checkComputer(show = false) {
+  if (show && !$('#computer-dialog').open) $('#computer-dialog').showModal();
+  $('#computer-again').disabled = true;
+  $('#computer-error').textContent = '';
+  if (!state.computer) $('#computer-lead').textContent = 'Checking\u2026';
+  try {
+    state.computer = await api('/api/v1/readiness');
+    renderComputer();
+    const missing = state.computer.missing.join(' ');
+    let seen = '';
+    try { seen = localStorage.getItem(READY_SEEN) || ''; localStorage.setItem(READY_SEEN, missing); } catch { /* storage off: it opens at every start */ }
+    if (!show && missing && missing !== seen && !document.querySelector('dialog[open]')) $('#computer-dialog').showModal();
+  } catch (error) { $('#computer-error').textContent = error.message; }
+  $('#computer-again').disabled = false;
+}
+
+function renderComputer() {
+  const { items, ready, missing } = state.computer;
+  const stops = !ready.build || !ready.team;
+  $('#computer').hidden = false;
+  $('#computer-dot').className = `state-dot ${!ready.build ? 'bad' : missing.length ? 'warn' : 'ok'}`;
+  $('#computer-count').textContent = missing.length ? `${missing.length} to do` : 'ready';
+  $('#computer-lead').textContent = !missing.length ? 'Everything is here, for building modules and for working with a team.'
+    : !ready.build ? 'Something is missing that the agents cannot work without.'
+      : !ready.team ? 'You can build and use modules. Working with a team needs a little more.'
+        : 'You can start. What is marked below makes it work without interruptions.';
+  $('#computer-close').textContent = missing.length && stops ? 'Later' : 'Close';
+  ['build', 'team'].forEach((part) => {
+    $(`#computer-${part}`).replaceChildren(...items.filter((item) => item.for === part).map(computerItem));
+  });
+}
+
+function computerItem(item) {
+  const row = el('li', `computer-item${item.ok ? '' : ' todo'}`);
+  row.append(icon(item.ok ? 'check' : 'alert'));
+  const body = el('div');
+  body.append(el('strong', '', item.title), el('span', 'visually-hidden', item.ok ? ': ready. ' : ': to do. '), el('p', '', item.text));
+  if (item.fix) body.append(el('p', 'computer-fix', item.fix));
+  (item.commands || []).forEach((command) => {
+    const line = el('div', 'computer-command');
+    const copy = el('button', 'link-btn', 'Copy');
+    copy.type = 'button';
+    copy.setAttribute('aria-label', `Copy: ${command}`);
+    copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(command); copy.textContent = 'Copied'; } catch { copy.textContent = 'Select and copy it'; }
+    });
+    line.append(el('code', '', command), copy);
+    body.append(line);
+  });
+  if (item.link) {
+    const link = el('a', 'computer-link', new URL(item.link).hostname.replace('www.', ''));
+    Object.assign(link, { href: item.link, target: '_blank', rel: 'noopener' });
+    link.append(icon('external'));
+    body.append(link);
+  }
+  if (item.action === 'sign_in') {
+    const button = el('button', 'primary small', 'Sign in to GitHub');
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      button.textContent = 'Finish in your browser\u2026';
+      try {
+        const { signed_in: done } = await api('/api/v1/readiness/github', { method: 'POST' });
+        await checkComputer(true);
+        if (!done) $('#computer-error').textContent = 'GitHub did not finish the sign-in. Try again.';
+      } catch (error) { $('#computer-error').textContent = error.message; button.disabled = false; button.textContent = 'Sign in to GitHub'; }
+    });
+    body.append(button);
+  }
+  row.append(body);
+  return row;
+}
+
 // When the wanted provider is not the one in use (no API key, so runs replay a recorded demo), say so on every page.
 async function loadConfig() {
   try {
@@ -3234,6 +3318,7 @@ async function loadModels() {
 async function init() {
   loadModels();
   loadConfig();
+  checkComputer();
   $('#composer').addEventListener('submit', send);
   $('#show-activity').addEventListener('change', (e) => $('#messages').classList.toggle('hide-activity', !e.target.checked));
   $('#new-run').addEventListener('click', resetConsole);
@@ -3312,6 +3397,9 @@ async function init() {
   $('#review-close').addEventListener('click', closeReview);
   window.addEventListener('resize', syncNoticeHeight);
   $('#publish-form').addEventListener('submit', submitPublish);
+  $('#computer').addEventListener('click', () => checkComputer(true));
+  $('#computer-again').addEventListener('click', () => checkComputer(true));
+  $('#computer-close').addEventListener('click', () => $('#computer-dialog').close());
   $('#publish-cancel').addEventListener('click', () => $('#publish-dialog').close());
   ['#share-dialog', '#publish-dialog'].forEach((id) => $(id).addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }));
   $('#conflict-reload').addEventListener('click', loadNewVersion);

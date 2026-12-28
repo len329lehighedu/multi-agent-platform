@@ -24,7 +24,7 @@ from module_platform.skills import estimate_tokens
 from test_workflow import FIXTURE, PROJECT_ROOT, Helpers
 
 THIN = "a module about PCA"
-DETAILED = (PROJECT_ROOT / "docs" / "campaign" / "08-pca.txt").read_text(encoding="utf-8")
+DETAILED = (PROJECT_ROOT / "tests" / "fixtures" / "detailed_prompt.txt").read_text(encoding="utf-8")
 PROMPT = PROJECT_ROOT / "config" / "agents" / "guided-setup.md"
 
 

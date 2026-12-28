@@ -55,6 +55,11 @@ def main(base: str, out: Path) -> None:
             page.locator(selector).click()
 
         page.goto(base)
+        page.locator("#computer").wait_for(timeout=60_000)  # the platform has looked at this computer
+        print("this computer:", page.locator("#computer-count").inner_text(), flush=True)
+        if page.locator("#computer-dialog").is_visible():  # it opens by itself when something is missing
+            picture("0-this-computer")
+            page.locator("#computer-close").click()
         page.get_by_role("button", name="New module").first.click()
         page.locator("#project-name").fill(f"Falling Bodies {os.getpid()}")
         page.get_by_role("button", name="Create", exact=True).click()
