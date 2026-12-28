@@ -9,7 +9,7 @@ Buttons and pictures are explained in the [user guide](user-guide.md).
 
 | Who | What |
 | --- | --- |
-| both | Python 3.12 or newer, Chrome, [GitHub Desktop](https://desktop.github.com) signed in |
+| both | Python 3.12, 3.13 or 3.14, Chrome, [GitHub Desktop](https://desktop.github.com) signed in |
 | both | an API key. Without one you can still open, try and review a module, but the agents only replay a recorded demo |
 | both | `git clone https://github.com/len329lehighedu/multi-agent-platform.git`, `cd multi-agent-platform`, `./run.sh` (Windows: `run.bat`) |
 | both | paste the key into `.env`, stop with Ctrl+C, `./run.sh` again, open <http://127.0.0.1:8080> |

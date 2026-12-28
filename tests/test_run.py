@@ -68,14 +68,25 @@ class RunTests(unittest.TestCase):
 
     def test_an_old_python_gets_a_plain_message_and_the_name_of_a_newer_one(self):
         with mock.patch.object(self.run.sys, "version_info", (3, 9, 6)):
-            with mock.patch.object(self.run, "newer_python", return_value="python3.13"):
+            with mock.patch.object(self.run, "other_python", return_value="python3.13"):
                 code, text = self.call(self.run.start, None)
             self.assertEqual(code, 1)
-            self.assertIn("needs Python 3.12 or newer; this is Python 3.9", text)
+            self.assertIn("needs Python 3.12 to 3.14; this is Python 3.9", text)
             self.assertIn("python3.13 run.py", text)
-            with mock.patch.object(self.run, "newer_python", return_value=None):
+            with mock.patch.object(self.run, "other_python", return_value=None):
                 self.assertIn("python.org", self.call(self.run.start, None)[1])
         self.assertFalse((self.root / ".venv").exists())
+
+    def test_a_python_too_new_for_the_packages_is_not_used(self):
+        """GitHub's Windows for ARM had 3.15 (2026-12-27): `py -3` took it, and pip failed after minutes of compiling numpy."""
+        with mock.patch.object(self.run.sys, "version_info", (3, 15, 3)), mock.patch.object(self.run, "other_python", return_value=None):
+            code, text = self.call(self.run.start, None)
+        self.assertEqual(code, 1)
+        self.assertIn("this is Python 3.15. It is too new", text)
+        self.assertIn("Install Python 3.14 from", text)
+        for version, fits in (((3, 11), False), ((3, 12), True), ((3, 14), True), ((3, 15), False)):  # an environment made earlier
+            with mock.patch.object(self.run, "version_of", return_value=version):
+                self.assertEqual(self.run.venv_ready(), fits, version)
 
     def test_check_changes_nothing_and_never_prints_a_key(self):
         before = sorted(self.root.rglob("*"))

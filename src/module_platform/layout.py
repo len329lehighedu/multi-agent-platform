@@ -178,7 +178,7 @@ if __name__ == "__main__":
 _COMMANDS_INSTALL = '''How to run this module
 ======================
 
-You need Python 3.12 or newer. Type the commands in this folder.
+You need Python 3.12, 3.13 or 3.14. Type the commands in this folder.
 
 1. Install the packages (once):
 

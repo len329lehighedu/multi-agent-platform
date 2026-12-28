@@ -8,7 +8,7 @@ This repository is being rebuilt as a product that next year's cohort can use th
 
 ## Start
 
-You need Python 3.12 or newer ([python.org](https://www.python.org/downloads/); on Windows tick "Add python.exe to PATH") and, for
+You need Python 3.12, 3.13 or 3.14, not 3.15 yet ([python.org](https://www.python.org/downloads/); on Windows tick "Add python.exe to PATH") and, for
 the check of each module in a real browser, Chrome, Edge or Chromium. macOS, Windows and Linux work the same way:
 
 ```bash

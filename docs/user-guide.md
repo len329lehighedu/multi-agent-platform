@@ -17,7 +17,7 @@ You need:
 
 | What | Why | Where |
 | --- | --- | --- |
-| Python 3.12 or newer | runs the platform | [python.org](https://www.python.org/downloads/). On Windows tick "Add python.exe to PATH" |
+| Python 3.12, 3.13 or 3.14 (3.15 is too new: numpy is not ready for it) | runs the platform | [python.org](https://www.python.org/downloads/). On Windows tick "Add python.exe to PATH" |
 | Google Chrome or Edge | the agents look at the finished module in it | probably installed already |
 | Git, and a GitHub account | only for working as a team | [GitHub Desktop](https://desktop.github.com) installs git and signs you in, in one go |
 | An API key | pays for the agents | from your team lead. It is like a password: never put it in a chat, a screenshot or a repo |

@@ -110,7 +110,7 @@ class ChildProcessTests(unittest.TestCase):
                 (self.module / "command.txt").unlink()
             scaffold(self.module)
             text = (self.module / "command.txt").read_text(encoding="utf-8")
-            self.assertIn("Python 3.12 or newer", text)
+            self.assertIn("Python 3.12, 3.13 or 3.14", text)
             start = "flask_app.py" if page else "-m bokeh serve --show Mod.py"
             self.assertRegex(text, rf"macOS, Linux: +python3 {start}")
             self.assertRegex(text, rf"Windows: +python {start}")

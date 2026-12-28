@@ -23,6 +23,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 NEEDED = (3, 12)  # scipy and contourpy in requirements.lock.txt have no builds for older versions
+NEWEST = (3, 14)  # and numpy none for newer ones: pip then tries to compile it, which fails on most computers
 NO_WAY_ROUND = ("numpy", "bokeh", "anthropic")  # blocked by the computer, these leave nothing to work with
 KEYS = {"claude": "CLAUDE_API_KEY", "openai": "OPENAI_API_KEY"}
 WINDOWS = sys.platform == "win32"
@@ -75,12 +76,12 @@ def version_of(python):
 
 def venv_ready():
     version = version_of(venv_python())
-    return bool(version) and version >= NEEDED
+    return bool(version) and NEEDED <= version <= NEWEST
 
 
-def newer_python():
-    """The name of a new enough Python on this computer, for the message to someone who started with an old one."""
-    for minor in range(NEEDED[1] + 3, NEEDED[1] - 1, -1):
+def other_python():
+    """The name of a Python on this computer that fits, for the message to someone who started with another."""
+    for minor in range(NEWEST[1], NEEDED[1] - 1, -1):
         command = ["py", "-3.%d" % minor] if WINDOWS else ["python3.%d" % minor]
         if ask(command + ["-c", "print(1)"]) == "1":
             return " ".join(command)
@@ -89,13 +90,15 @@ def newer_python():
 
 def python_problem():
     """Why this Python cannot make the environment, or None."""
-    if sys.version_info[:2] >= NEEDED:
+    if NEEDED <= sys.version_info[:2] <= NEWEST:
         return None
-    text = "Module Foundry needs Python %d.%d or newer; this is Python %d.%d." % (NEEDED + tuple(sys.version_info[:2]))
-    other = newer_python()
+    text = "Module Foundry needs Python %d.%d to %d.%d; this is Python %d.%d." % (NEEDED + NEWEST + tuple(sys.version_info[:2]))
+    if sys.version_info[:2] > NEWEST:
+        text += " It is too new: numpy is not ready for it."
+    other = other_python()
     if other:
-        return text + "\nYou have a newer one. Type:  " + other + " run.py"
-    return text + "\nInstall it from https://www.python.org/downloads/ , open a new terminal, and run this again."
+        return text + "\nYou have one that fits. Type:  " + other + " run.py"
+    return text + "\nInstall Python %d.%d from https://www.python.org/downloads/ (it can stay beside the other one), open a new terminal, and run this again." % NEWEST
 
 
 def lock_hash():
