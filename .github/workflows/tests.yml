@@ -92,6 +92,12 @@ jobs:
         with:
           python-version: "3.14"
       - run: python -m pip install -r requirements.lock.txt
+      - name: Which of our files would Smart App Control refuse (told, not enforced)
+        continue-on-error: true
+        shell: powershell
+        run: ./scripts/smart_app_control.ps1
+        env:
+          PYTHONPATH: src
       - name: Block jiter with an Application Control policy
         shell: powershell
         run: ./scripts/block_file.ps1 -Module jiter.jiter
@@ -105,10 +111,3 @@ jobs:
       - name: Name the tests that failed
         if: failure() && hashFiles('suite.log') != ''
         run: python scripts/failed_tests.py suite.log
-      - name: Which of our files would Smart App Control refuse (told, not enforced)
-        if: always()
-        continue-on-error: true
-        shell: powershell
-        run: ./scripts/smart_app_control.ps1
-        env:
-          PYTHONPATH: src
