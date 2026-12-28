@@ -39,5 +39,16 @@ class RunScriptTests(unittest.TestCase):
         self.assertIn(b"run.py %*", (ROOT / "run.bat").read_bytes())
 
 
+@unittest.skipUnless(os.name == "nt", "run.bat is for Windows")
+class RunBatTests(unittest.TestCase):
+    def test_the_platform_is_started_once_whatever_it_ends_with(self):
+        """`py ... || python ...` started the platform a second time after Ctrl+C or an error."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "run.bat").write_bytes((ROOT / "run.bat").read_bytes())
+            Path(folder, "run.py").write_text("import sys\nprint('started', sys.argv[1:])\nsys.exit(3)\n")
+            done = subprocess.run(["cmd", "/c", str(Path(folder, "run.bat")), "--check"], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout.split("\n")[0].strip(), done.stdout.count("started")), (3, "started ['--check']", 1), done.stdout + done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

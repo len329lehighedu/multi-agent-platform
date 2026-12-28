@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.12", "3.13"]
+        python: ["3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os == 'macos-latest' }} # GitHub often has no Mac free; the platform is written and tested on one
     timeout-minutes: 30
@@ -39,32 +39,74 @@ jobs:
         env:
           PYTHONUTF8: "1"
 
-  # What a teammate does, in a folder with a space in its name.
+  # What a teammate does, in a folder with a space in its name: clone, start, then a whole module in a browser (the recorded demo).
   first-start:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - { os: windows-latest, python: "3.12" }
+          - { os: windows-latest, python: "3.14" }
+          - { os: windows-11-arm, python: "3.14" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: ubuntu-24.04-arm, python: "3.14" }
+          - { os: macos-latest, python: "3.14" }
+          - { os: macos-15-intel, python: "3.13" }
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'macos-latest' }} # GitHub often has no Mac free; the platform is written and tested on one
-    timeout-minutes: 20
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
         working-directory: a clone
+    env:
+      MODULE_FOUNDRY_PROVIDER: replay
     steps:
       - uses: actions/checkout@v4
         with:
           path: a clone
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - run: python run.py --check || true # 1 here: there is no API key yet
-      - name: Start, and wait until it answers
+          python-version: ${{ matrix.python }}
+      - name: Start as the README says, wait until it answers, and walk through
         run: |
-          python run.py --port 8169 &
-          for _ in $(seq 100); do
-            curl -fs http://127.0.0.1:8169/api/v1/health && exit 0
-            sleep 3
-          done
+          if [ "$RUNNER_OS" = Windows ]; then cmd //c "run.bat --port 8169" > server.log 2>&1 & else ./run.sh --port 8169 > server.log 2>&1 & fi
+          for _ in $(seq 150); do curl -fs http://127.0.0.1:8169/api/v1/health && break; sleep 3; done
+          python run.py --check || true # 1: the port is taken, by the platform just started
+          if [ "$RUNNER_OS" = Windows ]; then PY=.venv/Scripts/python; else PY=.venv/bin/python; fi
+          "$PY" scripts/walk_through.py http://127.0.0.1:8169 pictures && exit 0
+          echo "::error title=Server log::$(tail -c 2500 server.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
           exit 1
+        env:
+          PYTHONUTF8: "1"
+
+  # A Windows computer that refuses program files, as Smart App Control does: a real rule of the system, not a stand-in.
+  blocked-files:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -r requirements.lock.txt
+      - name: Block jiter with an Application Control policy
+        shell: powershell
+        run: ./scripts/block_file.ps1 -Module jiter.jiter
+      - name: The platform still talks to Claude
+        shell: bash
+        run: |
+          python -c "import jiter" 2>&1 | grep "Application Control policy has blocked this file" || { echo "::error::Windows did not block jiter"; exit 1; }
+          python -m unittest discover -s tests -p "test_blocked_files.py" -v 2>&1 | tee suite.log
+        env:
+          PYTHONPATH: src
+          PYTHONUTF8: "1"
+      - name: Name the tests that failed
+        if: failure()
+        run: python scripts/failed_tests.py suite.log
+      - name: Which of our files would Smart App Control refuse (told, not enforced)
+        continue-on-error: true
+        shell: powershell
+        run: ./scripts/smart_app_control.ps1
+        env:
+          PYTHONPATH: src

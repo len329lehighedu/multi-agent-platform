@@ -42,10 +42,10 @@ print(json.dumps(found))
 """
 
 
-def look(python: str = sys.executable) -> dict[str, str]:
+def look(parts: dict = PARTS) -> dict[str, str]:
     """{package: what the computer said} for each package that is installed and cannot be loaded. In a process of its own."""
     try:
-        done = subprocess.run([python, "-c", _PROBE, json.dumps(PARTS)], capture_output=True, timeout=120,
+        done = subprocess.run([sys.executable, "-c", _PROBE, json.dumps(parts)], capture_output=True, timeout=120,
                               env={**os.environ, "PYTHONUTF8": "1"}, encoding="utf-8", errors="replace")
         return json.loads(done.stdout.strip().splitlines()[-1])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):

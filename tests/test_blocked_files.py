@@ -17,6 +17,7 @@ from module_platform.api import startup_notes
 from test_recovery import run_with
 
 SOURCE = str(Path(native.__file__).resolve().parents[1])
+LOADS = "jiter" not in str(native.look(parts={"jiter": ("jiter",)}))  # GitHub also runs this where Windows really blocks it
 SAYS = "DLL load failed while importing {}: An Application Control policy has blocked this file."
 # Python runs `sitecustomize` before anything else: the named program files cannot be loaded in that process.
 BLOCK = """
@@ -71,7 +72,7 @@ class BlockedFiles(unittest.TestCase):
                 " metadata={'json': True, 'tier': 'fast', 'key': 'k'}))\n"
                 "import jiter; print(answer.structured_output['answer'], hasattr(jiter, '__file__'))")
         where = {"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "NO_PROXY": "127.0.0.1"}
-        for blocked, own in ((("jiter",), "False"), (("jiter.jiter",), "False"), ((), "True")):  # the package itself, the file in it, nothing
+        for blocked, own in ((("jiter",), "False"), (("jiter.jiter",), "False"), ((), str(LOADS))):  # the package itself, the file in it, nothing
             done = self.python(call, *blocked, **where)
             self.assertEqual(done.stdout.split(), ["é", own], (blocked, done.stderr[-1500:]))
 

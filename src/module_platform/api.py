@@ -527,7 +527,7 @@ def startup_notes(provider: str, wanted: str | None, browser: bool, packages: di
     blocked = refused()
     if blocked:
         notes.append(f"WARNING: this computer refuses to load {', '.join(sorted(blocked))} ({next(iter(blocked.values()))}). "
-                     "Agents will do without; see \"When Windows blocks a file\" in docs/user-guide.md.")
+                     "Agents build without it where they can; see \"When Windows blocks a file\" in docs/user-guide.md.")
     missing = [name for name in ("numpy", "scipy", "pandas", "scikit-learn") if name not in packages and name not in blocked]
     if missing:
         notes.append(f"WARNING: agents cannot use {', '.join(missing)} (not installed). Run: {_this_python()} -m pip install -r requirements.lock.txt")
