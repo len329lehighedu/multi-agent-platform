@@ -2087,14 +2087,14 @@ function renderTeam() {
   renderBranches();
 }
 
-// What the agents' combination did, kept until it is read: a toast would go before the student looked at the choices.
+// What a combination did, or which checks the team's version fails, kept until it is read: a toast would be gone too soon.
 function renderTeamResult() {
   const box = $('#team-result');
   const result = team.result;
   box.hidden = !result;
   if (!result) return;
-  box.dataset.tone = result.failed ? 'red' : 'green';
-  $('#team-result-title').textContent = result.failed ? 'The agents could not combine them' : 'Both versions are combined';
+  box.dataset.tone = result.failed ? 'red' : result.title ? '' : 'green';
+  $('#team-result-title').textContent = result.title ? result.title : result.failed ? 'The agents could not combine them' : 'Both versions are combined';
   $('#team-result-text').textContent = result.message || '';
   const choices = result.choices || [];
   $('#team-result-choices-label').hidden = !choices.length;
@@ -2107,8 +2107,23 @@ function renderTeamResult() {
     : team.state?.work_branch && team.state?.pull_request ? 'Try the module in the Module tab before you update the pull request.'
     : 'Try the module in the Module tab before you share it.';
   // The backend's message already says to try the module before sharing; the line is for a message that does not.
-  $('#team-result-next').hidden = !!result.failed || /try the module/i.test(result.message || '');
-  $('#team-result-try').hidden = !!result.failed;
+  $('#team-result-next').hidden = !!result.failed || !!result.title || /try the module/i.test(result.message || '');
+  // One button: with failing checks it opens the module with the change request written, for the person to read and send.
+  const next = $('#team-result-try');
+  next.hidden = !!result.failed;
+  next.textContent = result.request ? 'Ask the Builder to fix it' : 'Try the module';
+  next.onclick = result.request ? () => askForRepair(result.request) : null;
+}
+
+function askForRepair(request) {
+  const typed = $('#prompt').value.trim();
+  // A change is asked for in the chat of a finished build, or in a new one; the run that is open stays in the list.
+  if (state.phase !== 'built' && !(state.phase === 'idle' && !state.runId)) resetConsole();
+  $('#prompt').value = typed && !typed.includes(request) ? `${typed}\n\n${request}` : request;
+  closeTeamResult();
+  showTab('module');
+  setChat(true);
+  describeProblem();
 }
 
 function closeTeamResult() {
@@ -2199,7 +2214,7 @@ function toggleMates() {
   $('#team-mates-toggle').setAttribute('aria-expanded', String(open));
 }
 
-const TEAM_BUSY = { pull: 'Getting the newest version from GitHub\u2026', combine: 'Bringing the team\u2019s changes in and running the checks\u2026',
+const TEAM_BUSY = { pull: 'Getting the newest version from GitHub and running its checks\u2026', combine: 'Bringing the team\u2019s changes in and running the checks\u2026',
   resolve: 'The agents are combining both versions in a copy and running the checks. This can take a few minutes; your folder stays as it is until they finish.' };
 const TEAM_DONE = { pull: 'You have the newest version', combine: 'The team\u2019s changes are in. The checks passed.', resolve: 'The agents combined both versions.' };
 
@@ -2213,9 +2228,13 @@ async function runTeamAction(action) {
     const result = await api(`/api/v1/projects/${state.projectId}/team/${action}`, { method: 'POST' });
     team.busy = null;
     if (action === 'resolve') team.result = { ...result.done, message: result.done?.message || TEAM_DONE.resolve };
+    else if (result.done?.failing?.length) {
+      const got = action === 'pull' ? 'You have the newest version' : 'Both versions are combined';
+      team.result = { ...result.done, title: result.done.request ? `${got}, and some checks fail` : `${got}. Something is missing on this computer` };
+    }
     else notice(result.done?.message || TEAM_DONE[action]);
     afterTeamChange(result);
-    if (action === 'resolve') $('#team-result-title').focus();
+    if (team.result) $('#team-result-title').focus();
   } catch (error) {
     team.busy = null;
     if (action === 'resolve' && error.status === 409) {
@@ -2295,8 +2314,8 @@ async function openShare() {
   $('#share-pr-title').focus();
 }
 
-async function submitShare(event) {
-  event.preventDefault();
+async function submitShare(event, anyway = false) {
+  event?.preventDefault();
   const title = $('#share-pr-title').value.trim();
   const description = $('#share-description').value.trim();
   const paths = [...document.querySelectorAll('#share-list input:checked')].map((box) => box.value);
@@ -2311,7 +2330,7 @@ async function submitShare(event) {
   $('#share-error').textContent = '';
   try {
     const result = await api(`/api/v1/projects/${state.projectId}/team/share`, { method: 'POST',
-      body: JSON.stringify({ message: title, title, description, paths, mode: direct ? 'direct' : 'pull_request' }) });
+      body: JSON.stringify({ message: title, title, description, paths, mode: direct ? 'direct' : 'pull_request', share_anyway: anyway }) });
     const pr = result.pull_request || (result.actions ? result.pull_request : null);
     $('#share-compose').hidden = true;
     $('#share-done').hidden = false;
@@ -2335,6 +2354,11 @@ async function submitShare(event) {
     $('#share-done-title').focus();
     afterTeamChange(result.actions ? result : null);
   } catch (error) {
+    if (error.code === 'open_points' && !anyway) { // what the last build left unfinished: named here, and in the pull request
+      const open = (error.data.open || []).map((point) => `\u2022 ${[point.test, point.says].filter(Boolean).join(': ')}`);
+      const where = direct ? 'The saved change' : 'The pull request';
+      if (confirm(`The last build left this open:\n\n${open.join('\n')}\n\nShare it anyway? ${where} will list it for your teammates.`)) return submitShare(null, true);
+    }
     $('#share-error').textContent = `${error.message}${refused(error, ' Nothing was sent; your files are as they were.')}`;
     if (error.data?.saved || error.code === 'nothing_to_share') { // the list on screen is older than the folder
       await loadTeam(false);

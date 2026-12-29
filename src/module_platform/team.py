@@ -7,6 +7,8 @@ Everything here runs because the developer pressed a button that says what it do
 - The platform changes branch in two cases only: a new work branch that takes the uncommitted files along, and back to the
   shared branch from a clean folder once the work is merged.
 - The project's write lock is held while git changes the folder, so no agent writes at the same time.
+- The team's own version can fail its checks (two pull requests that each worked alone can disagree). Everyone is told, and
+  nobody is stopped by it: only a failure the team's version does not have keeps work from being shared.
 """
 
 from __future__ import annotations
@@ -27,8 +29,9 @@ from threading import RLock
 from urllib.parse import quote
 
 from . import combine_versions, folders, gitinfo, history, module_repo, unshareable
+from .check_results import failing_names, opens
 from .domain import Refused
-from .layout import entry_stem, find_entry
+from .layout import entry_stem, find_entry, python_for, requirement_imports
 from .workspaces import module_files, resolve_module_path
 
 NETWORK_TIMEOUT, CLONE_TIMEOUT, LOCAL_TIMEOUT = 120, 600, 120
@@ -59,6 +62,7 @@ SETUP = "Open \u201cThis computer\u201d at the bottom left of the module library
 NO_GIT = f"Git is not installed on this computer, and working with a team needs it. {SETUP}"
 NO_NAME = f"Git does not know your name yet, and all shared work carries one. {SETUP}"
 SIGN_IN = f"{SETUP} Check also that you have access to the repository. The platform never asks for a password or token."
+NOT_OPENING, NOT_RUNNING = "the app (it does not open)", "the checks (they could not run to the end)"
 RESOLVE = "Open the folder in GitHub Desktop or your editor, decide what to keep, and commit; then come back."
 
 
@@ -339,8 +343,30 @@ class TeamService:
                 files = gitinfo.changed_between(repo.path, before, "HEAD") if before else []
                 self._after_change(project_id, files)
             self._log(project_id, "pull", {"from": before, "to": gitinfo.head(repo.path), "left_branch": left})
-        told = f"You have the latest: {_plural(len(files), 'file')} changed." if files else "You have the latest."
-        return self._answer(project_id, "pull", ("Your work is part of the team's version now. " if left else "") + told, files=files)
+            told, checks, failing, request = self._told_after_pull(repo)
+        got = f"You have the latest: {_plural(len(files), 'file')} changed." if files else "You have the latest."
+        return self._answer(project_id, "pull", ("Your work is part of the team's version now. " if left else "") + got + told,
+                            files=files, checks=checks, failing=sorted(failing), request=request)
+
+    def _told_after_pull(self, repo: module_repo.Repo) -> tuple[str, dict | None, set[str], str | None]:
+        """What the module's checks say about the version that came in. The update is done by now, so nothing here may stop it."""
+        try:
+            checks = self._checks(repo.path)
+            failing = self._failing(repo.path, checks)
+        except (OSError, subprocess.SubprocessError):
+            return " Its checks could not be run on this computer, so try the module before you go on.", None, set(), None
+        if not failing:
+            return "", checks, failing, None
+        lacking = sorted(set(re.findall(r"No module named '(\w+)", checks["output"])) & set(requirement_imports(repo.path)))
+        if lacking:
+            return (f" This computer does not have {_names(lacking)}, which the module needs, so its checks say nothing yet. In a terminal, go to {repo.path} "
+                    f"and run: \"{python_for(repo.path)}\" -m pip install -r requirements.txt"), checks, failing, None
+        if gitinfo.changed_between(repo.path, repo.base, "HEAD"):
+            told = f" This version fails some of the module's checks: {_names(sorted(failing))}."
+        else:
+            told = (f" The team's version fails some of its own checks: {_names(sorted(failing))}. That is nobody's fault here: two shared changes can each "
+                    "work alone and still disagree. You can go on working and share as usual.")
+        return told + " To repair it, ask the Builder.", checks, failing, _repair(failing)
 
     def combine(self, project_id: str) -> dict:
         with self._held(project_id):
@@ -356,12 +382,14 @@ class TeamService:
                     raise Refused(f"The team's work could not be combined with yours{f' ({_names(clashes)})' if clashes else ''}. {RESOLVE}", "cannot_combine", files=clashes)
             files = gitinfo.changed_between(repo.path, before, "HEAD")
             checks = self._checks(repo.path)
+            failing = self._failing(repo.path, checks)
+            before_us = failing & self._failing_in(project_id, repo, repo.base) if failing else set()
             self._after_change(project_id, files)
             self._log(project_id, "combine", {"from": before, "to": gitinfo.head(repo.path), "checks_passed": checks["passed"] if checks else None})
         told = ("The team's work and yours are together in this folder" + (" and the module's checks pass" if checks and checks["passed"] else "") + ". "
-                + ("Share to send them." if repo.on_default else "Share to update your pull request.") if not checks or checks["passed"] else
-                "The two merged without a conflict, but together they fail the module's checks. Ask the Builder to fix it before you share.")
-        return self._answer(project_id, "combine", told, files=files, checks=checks)
+                + ("Share to send them." if repo.on_default else "Share to update your pull request.") if not failing - before_us else
+                f"The two merged without a conflict, but together they fail the module's checks: {_names(sorted(failing - before_us))}. Ask the Builder to fix it before you share.")
+        return self._answer(project_id, "combine", told + _already(before_us), files=files, checks=checks, failing=sorted(failing), request=_repair(failing))
 
     def resolve(self, project_id: str) -> dict:
         """Both changed the same lines: an agent combines the two versions in a copy of the repository. The member's folder takes
@@ -369,27 +397,22 @@ class TeamService:
         with self._held(project_id):
             repo = self._fresh(project_id, "resolve")
             before, provider = gitinfo.head(repo.path), self.builder.w.providers[self.builder.w.default_provider]
-            top = Path(gitinfo.read(repo.path, "rev-parse", "--show-toplevel") or repo.path)
-            home = self.orchestrator.workspaces.project_dir(project_id) / "combine"
-            folder = home / top.name  # named like the member's folder: the module's entry file is found by it
-            self._drop_copy(repo.path, home, folder)
-            folder.parent.mkdir(parents=True, exist_ok=True)
-            self._must(repo.path, "worktree", "add", "--force", "--detach", str(folder), "HEAD")
-            try:
-                choices, checks, by_agents = self._combine_in(folder, repo, provider, project_id)
+            with self._copy(project_id, repo, "combine", "HEAD") as folder:
+                choices, checks, by_agents, failing = self._combine_in(folder, repo, provider, project_id)
                 done = gitinfo.head(folder)
                 self._must(repo.path, "merge", "--ff-only", "--no-autostash", done)
-            finally:
-                self._drop_copy(repo.path, home, folder)
             files = gitinfo.changed_between(repo.path, before, "HEAD")
             self._after_change(project_id, files)
             self._log(project_id, "resolve", {"from": before, "to": done, "files": repo.clashes, "choices": choices})
         who = "The agents combined your version and the team's" if by_agents else "You both only added things, so your version and the team's are kept together"
-        told = (f"{who} in {_names(repo.clashes)}" + (", and the module's checks pass" if checks else "") + ". "
+        told = (f"{who} in {_names(repo.clashes)}" + (", and the module's checks pass" if checks and not failing else "") + ". "
+                + (f"These checks fail, as they did before you combined: {_names(sorted(failing))}. " if failing else "") +
                 "Try the module and look at the changes, then share to " + ("send them." if repo.on_default else "update your pull request."))
-        return self._answer(project_id, "resolve", told, files=files, checks=checks, choices=choices)
+        return self._answer(project_id, "resolve", told, files=files, checks=checks, choices=choices, failing=sorted(failing), request=_repair(failing))
 
-    def _combine_in(self, folder: Path, repo: module_repo.Repo, provider, project_id: str) -> tuple[list[str], dict | None, bool]:
+    def _combine_in(self, folder: Path, repo: module_repo.Repo, provider, project_id: str) -> tuple[list[str], dict | None, bool, set[str]]:
+        """(choices, checks, whether agents wrote it, the checks that fail and did so before the two were combined)"""
+        python = python_for(repo.path)  # the copy has no environment of its own
         module, chosen, asked, checks, by_agents = folder / repo.prefix, [], [], None, False
         for ref in repo.missing:
             self._run(folder, "merge", "--no-commit", "--no-ff", "--no-autostash", ref)
@@ -412,16 +435,26 @@ class TeamService:
                     by_agents, chosen = True, chosen + self._write_combined(folder, provider, project_id, left, told)
                 asked.append((files, told))
             self._must(folder, "commit", "--no-edit", "--allow-empty", "--no-verify", "-q", *(["-m", f"Combine with {ref.removeprefix('refs/remotes/')}"] if not files else []))
-        checks = self._checks(module)
-        if checks and not checks["passed"] and asked:  # each half worked alone: one more try, told how they fail together
+        checks = self._checks(module, python)
+        failing = self._failing(module, checks, python)
+        # What the team's version or one's own already fails is not made by combining them: no second call to the model for it.
+        before = self._failing_in(project_id, repo, repo.base) if failing else set()
+        if failing - before:
+            before |= self._failing(repo.path, self._checks(repo.path))
+        if failing - before and asked:  # each half worked alone: one more try, told how they fail together
             files, told = asked[-1]
-            by_agents, chosen = True, self._write_combined(folder, provider, project_id, files, told, checks["output"][:6_000])
+            by_agents, chosen = True, self._write_combined(folder, provider, project_id, files, told, "\n".join([
+                f"To repair: {', '.join(sorted(failing - before))}", *([f"Failing before, leave as it is: {', '.join(sorted(failing & before))}"] if failing & before else []),
+                checks["output"]])[:6_000])
             self._must(folder, "commit", "-q", "--allow-empty", "--no-verify", "-m", "Make both parts work together")
-            checks = self._checks(module)
-        if checks and not checks["passed"]:
-            raise Refused("The two versions could be combined, but together they fail the module's checks. Nothing was changed. Ask a teammate to look at it with you, or "
-                          f"{RESOLVE[0].lower()}{RESOLVE[1:]}", "cannot_resolve", files=repo.clashes, checks=checks)
-        return chosen, checks, by_agents
+            checks = self._checks(module, python)
+            failing = self._failing(module, checks, python)
+        if failing - before:
+            raise Refused(f"The two versions could be combined, but together they fail the module's checks: {_names(sorted(failing - before))}. Nothing was changed. "
+                          f"Ask a teammate to look at it with you, or {RESOLVE[0].lower()}{RESOLVE[1:]}"
+                          + (f" Already failing before you combined: {_names(sorted(failing & before))}." if failing & before else ""),
+                          "cannot_resolve", files=repo.clashes, checks=checks)
+        return chosen, checks, by_agents, failing
 
     def _write_combined(self, folder: Path, provider, project_id: str, files: list[dict], told: str, failure: str = "") -> list[str]:
         try:
@@ -439,8 +472,22 @@ class TeamService:
         if combined:
             self._must(folder, "add", "--", *combined)
 
+    @contextmanager
+    def _copy(self, project_id: str, repo: module_repo.Repo, name: str, ref: str):
+        """The repository at `ref` in a folder of its own among the platform's records, for as long as it is needed."""
+        top = Path(gitinfo.read(repo.path, "rev-parse", "--show-toplevel") or repo.path)
+        home = self.orchestrator.workspaces.project_dir(project_id) / name
+        folder = home / top.name  # named like the member's folder: the module's entry file is found by it
+        self._drop_copy(repo.path, home, folder)
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        self._must(repo.path, "worktree", "add", "--force", "--detach", str(folder), ref)
+        try:
+            yield folder
+        finally:
+            self._drop_copy(repo.path, home, folder)
+
     def _drop_copy(self, path: Path, home: Path, folder: Path) -> None:
-        """Remove the copy a combination was made in: only the platform's own folder, never another worktree of the member."""
+        """Remove such a copy: only the platform's own folder, never another worktree of the member."""
         if folder.exists():
             self._run(path, "worktree", "remove", "--force", str(folder))
         _remove_tree(home)
@@ -448,7 +495,10 @@ class TeamService:
 
     # -- share ---------------------------------------------------------------
 
-    def share(self, project_id: str, message: str, paths: list[str], mode: str = "pull_request", title: str = "", description: str = "") -> dict:
+    def share(self, project_id: str, message: str, paths: list[str], mode: str = "pull_request", title: str = "", description: str = "",
+              share_anyway: bool = False) -> dict:
+        """`share_anyway`: the member was told what a build handed over unfinished and shares it all the same. It covers
+        nothing else: a failure nobody was told about is still refused."""
         if mode not in ("pull_request", "direct"):
             raise ValueError("mode must be pull_request or direct")
         if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
@@ -476,15 +526,25 @@ class TeamService:
                 outgoing = gitinfo.changed_between(repo.path, f"{repo.base}...HEAD") if repo.base else [f["path"] for f in module_files(repo.path)]
                 self._refuse_blocked([(p, f"{why} and is in a commit that was not sent yet") for p in outgoing if p not in changes and (why := unshareable.reason(repo.path, p))])
             checks = self._checks(repo.path)
-            if checks and not checks["passed"]:
-                raise Refused("The module's checks fail, so nothing was shared. Ask the Builder to fix them, or undo the change that broke them.", "checks_failed", checks=checks)
+            failing = self._failing(repo.path, checks)
+            before_us = failing & self._failing_in(project_id, repo, self._started_from(repo)) if failing and repo.base else set()
+            points = self._open_points(project_id, checks, failing, before_us)
+            ours = sorted(name for name in failing - before_us if not any(_about(point, name) for point in points))
+            if ours:
+                raise Refused(f"The module's checks fail with your changes, so nothing was shared: {_names(ours)}. Ask the Builder to fix them, or undo the change "
+                              f"that broke them.{_already(before_us)}", "checks_failed", checks=checks, failing=ours)
+            if points and not share_anyway:
+                raise Refused(f"The last build handed the module over with {_plural(len(points), 'open point')}: {_names([_point(p) for p in points])}. Share it as it is and "
+                              "your team reads there what is open, or ask the Builder to finish it first.", "open_points", checks=checks, open=points)
+            notes = "\n".join(_list(title, lines) for title, lines in (("Still open when this was shared", [_point(p) for p in points]),
+                                                                       ("Already failing in the team's version, before this change", sorted(before_us))) if lines)
             direct = mode == "direct" or repo.base is None  # the first commit of an empty repository has nothing to be compared with
             branch, started = repo.branch, None
             if not direct and (repo.on_default or self._finished(project_id, repo)):
                 branch = started = self._start_branch(repo, title or message or gitinfo.commits(repo.path, "HEAD", limit=1)[0]["subject"])
             if paths:
                 try:
-                    self._commit(repo.path, paths, message)
+                    self._commit(repo.path, paths, f"{message}\n\n{notes}".strip())
                 except Refused:
                     if started and gitinfo.read(repo.path, "rev-parse", started) == gitinfo.read(repo.path, "rev-parse", repo.branch):
                         self._must(repo.path, "switch", repo.branch)  # the same commit: the files stay as they are
@@ -493,7 +553,7 @@ class TeamService:
             self._log(project_id, "share", {"branch": branch, "commit": gitinfo.head(repo.path), "paths": paths, "mode": "direct" if direct else mode})
             known = bool(repo.own) and not started
             if not direct:
-                self._remember(project_id, branch, title=" ".join(title.split()) or None, description=description.strip() or None, message=message or None)
+                self._remember(project_id, branch, title=" ".join(title.split()) or None, description=description.strip() or None, message=message or None, notes=notes)
             self._push(repo, branch)
             request = self._open_pull_request(project_id, module_repo.look(repo.path)) if not direct else None
             left = len(changes) - len(paths)
@@ -501,7 +561,26 @@ class TeamService:
             "Your pull request is up to date." if request["created"] and known else "Your pull request is open." if request["created"] else
             "Your changes are on GitHub, in the branch you shared before." if request["url"] and known else "Your changes are on GitHub. Open the pull request there: its text is filled in." if request["url"] else request["message"])
         told += f" {_plural(left, 'change')} you did not choose {'stays' if left == 1 else 'stay'} on this computer." if left else ""
+        told += (f" Still open: {_names([_point(p) for p in points])}." if points else "") + _already(before_us)
+        if notes and request and request["created"] and known:
+            told += " The pull request keeps the text it was opened with, so tell your teammates."
         return self._answer(project_id, "share", told, files=paths, checks=checks, commit=gitinfo.head(repo.path), branch=branch)
+
+    @staticmethod
+    def _started_from(repo: module_repo.Repo) -> str:
+        """The team's version this work was made on. The newest one may be repaired, or broken, since."""
+        start = gitinfo.read(repo.path, "merge-base", "HEAD", repo.base) if repo.has_commit else None
+        merged = repo.merged or not repo.ahead  # by a squash, which leaves the two apart: the team's version has this work
+        return repo.base if not start or (merged and start != gitinfo.head(repo.path)) else start
+
+    def _open_points(self, project_id: str, checks: dict | None, failing: set[str], before_us: set[str]) -> list[dict]:
+        """What the last finished build or change left open and is still open: its test does not pass now, and it is not the team's."""
+        finished = [e for run in self.orchestrator.store.list() if run.project_id == project_id for e in run.events
+                    if e.type in ("build.completed", "revision.completed")]
+        last = max(finished, key=lambda e: e.created_at, default=None)
+        passing = {t["name"] for t in (checks or {}).get("tests") or [] if t["status"] == "ok"} - {name.split(" ")[0] for name in failing}
+        return [{"test": str(p.get("test") or ""), "says": " ".join(str(p.get("says") or "").split())[:300]} for p in (last.data.get("open") or [] if last else [])
+                if not any(_about(p, name) for name in passing | before_us)]
 
     def _finished(self, project_id: str, repo: module_repo.Repo) -> bool:
         """The branch's pull request was merged: what comes now belongs in a new one."""
@@ -592,7 +671,7 @@ class TeamService:
         """GitHub's own "open a pull request" page with the text filled in, so no token is needed."""
         title = record.get("title") or (record.get("message") or "").split("\n")[0]
         base = f"{page}/compare/{quote(repo.default, safe='/')}...{quote(repo.branch, safe='/')}?expand=1" + (f"&title={quote(title[:200], safe='')}" if title else "")
-        body, room = record.get("description") or "", URL_LIMIT - len(base) - len("&body=")
+        body, room = _body(record), URL_LIMIT - len(base) - len("&body=")
         if len(quote(body, safe="")) > room:
             low, high = 0, len(body)
             while low < high:
@@ -608,7 +687,7 @@ class TeamService:
             url = self._gh(repo.path, "pr", "view", repo.branch, "--repo", page, "--json", "url,state", "--jq", 'select(.state == "OPEN") | .url')
             if not url:
                 url = self._gh(repo.path, "pr", "create", "--repo", page, "--base", repo.default, "--head", repo.branch, "--title",
-                               (record.get("title") or (record.get("message") or repo.branch).split("\n")[0])[:250], "--body-file", "-", stdin=record.get("description") or "")
+                               (record.get("title") or (record.get("message") or repo.branch).split("\n")[0])[:250], "--body-file", "-", stdin=_body(record))
             if url and url.startswith("https://"):
                 self._remember(project_id, repo.branch, url=url.splitlines()[-1])
         return self._pull_request(project_id, repo)
@@ -763,9 +842,31 @@ class TeamService:
             return str(error)
         return None if done.returncode == 0 else str(self._no_answer(url, done))
 
-    def _checks(self, module: Path) -> dict | None:
+    def _checks(self, module: Path, python: str | None = None) -> dict | None:
         """The checks a build runs; None for a module without tests (there is nothing to run)."""
-        return self.builder._run_checks(module) if (module / "tests").is_dir() else None
+        return self.builder._run_checks(module, None, python) if (module / "tests").is_dir() else None
+
+    @staticmethod
+    def _failing(module: Path, checks: dict | None, python: str | None = None) -> set[str]:
+        """What fails, by name, so two versions can be compared: "test_ten (test_values.Values)", a test file, or the app."""
+        if not checks or checks["passed"]:
+            return set()
+        names, files = failing_names(checks)
+        found = {f"{t['name']} ({t['where']})" for t in checks.get("tests") or [] if t["status"] in ("FAIL", "ERROR", "timeout", "unexpected success") and t["name"] not in files}
+        found |= names - {name.split(" ")[0] for name in found} | {name for name in files if name.startswith("test")}
+        try:  # the checks look at the app only once every test passes, and a failing test must not hide that it no longer opens
+            opened = opens(module, python)
+        except subprocess.TimeoutExpired:
+            opened = {"passed": False}
+        if opened and not opened["passed"]:
+            found.add(NOT_OPENING)
+        return found or {NOT_RUNNING}
+
+    def _failing_in(self, project_id: str, repo: module_repo.Repo, ref: str) -> set[str]:
+        """What a version of the team fails, tried in a copy with the Python the member's folder uses."""
+        python = python_for(repo.path)
+        with self._copy(project_id, repo, "base", ref) as folder:
+            return self._failing(folder / repo.prefix, self._checks(folder / repo.prefix, python), python)
 
     def _after_change(self, project_id: str, files: list[str]) -> None:
         """A running preview keeps the code it loaded, so it is started again on the new files."""
@@ -823,7 +924,7 @@ class TeamService:
     def _remember(self, project_id: str, branch: str, **facts) -> None:
         data = self._read(project_id, "team.json", {})
         record = data.setdefault("pull_requests", {}).setdefault(branch, {})
-        record.update({key: value for key, value in facts.items() if value})
+        record.update({key: value for key, value in facts.items() if value is not None})
         self._write(project_id, "team.json", data)
 
     def _log(self, project_id: str, action: str, facts: dict) -> None:
@@ -845,6 +946,37 @@ class TeamService:
 
 def _names(paths: list[str], limit: int = 4) -> str:
     return ", ".join(paths[:limit]) + (f" and {len(paths) - limit} more" if len(paths) > limit else "")
+
+
+def _already(failing: set[str]) -> str:
+    return f" Already failing in the team's version, so not because of your changes: {_names(sorted(failing))}." if failing else ""
+
+
+def _repair(failing: set[str]) -> str | None:
+    """The change to ask the Builder for, ready to send."""
+    tests = sorted(failing - {NOT_OPENING, NOT_RUNNING})
+    asks = [f"Make these tests agree with what the module does now: {', '.join(tests)}."] if tests else []
+    asks += ["The app does not open. Find out why and make it open again."] if NOT_OPENING in failing else []
+    asks += ["The module's checks stop before they are done. Find out why and make them run."] if NOT_RUNNING in failing else []
+    return " ".join(asks) or None
+
+
+def _about(point: dict, name: str) -> bool:
+    """Whether an open point is about this failing test, however fully the point names it."""
+    return name not in (NOT_OPENING, NOT_RUNNING) and name.split(" ")[0] in re.findall(r"\w+", str(point.get("test") or ""))
+
+
+def _point(point: dict) -> str:
+    return ": ".join(part for part in (point["test"], point["says"]) if part)
+
+
+def _list(title: str, lines: list[str]) -> str:
+    return f"## {title}\n\n" + "".join(f"- {line}\n" for line in lines)
+
+
+def _body(record: dict) -> str:
+    """The text of a pull request. What still fails comes first: a long text is cut at its end."""
+    return "\n".join(part for part in (record.get("notes"), record.get("description")) if part)
 
 
 def _plural(count: int, noun: str) -> str:

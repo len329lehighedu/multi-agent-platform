@@ -37,7 +37,7 @@ class Combining(Tweaked):
         return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
 
 
-def quick_checks(module):
+def quick_checks(module, only=None, python=None):
     """The one test that matters here, instead of the whole module's checks (the first test runs those for real)."""
     if not (module / "tests/test_items.py").is_file():
         return {"passed": True, "output": "", "tests": []}

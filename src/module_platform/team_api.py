@@ -59,7 +59,7 @@ def team_routes(team: TeamService, project_summary) -> Blueprint:
     def share(project_id: str):
         payload = body()
         return jsonify(team.share(project_id, str(payload.get("message") or ""), payload.get("paths") or [], str(payload.get("mode") or "pull_request"),
-                                  str(payload.get("title") or ""), str(payload.get("description") or "")))
+                                  str(payload.get("title") or ""), str(payload.get("description") or ""), share_anyway=payload.get("share_anyway") is True))
 
     @routes.get("/projects/<project_id>/team/share-draft")
     def share_draft(project_id: str):
