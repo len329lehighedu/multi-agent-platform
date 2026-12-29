@@ -5,6 +5,7 @@ A button handler that catches its own exception and shows it in a status Div lea
 handled (with its traceback), or one that names an error, to stderr, so the test output the Builder repairs from has it.
 Ordinary notes ("a large Km error means ...") are not printed. Bokeh's warning about plot columns of different lengths
 names no file, so this adds the line of the module that set them and the test that was running.
+The load check (layout.APP_LOAD_CHECK) reads `texts` and `caught`: a mistake in the code that only a status text tells is a fault too.
 """
 
 import faulthandler
@@ -22,17 +23,31 @@ if os.environ.get("FOUNDRY_STACK_AFTER", "").isdigit():
 
 _ERROR = re.compile("&#9888;|⚠|[Tt]raceback|[Ee]xception|\\b\\w+Error\\b")
 _shown: set = set()
+# A mistake in the code. A ValueError is how a module answers wrong input, so it is none; Bokeh's error for a value that was never set is one.
+MISTAKES = (KeyError, IndexError, TypeError, AttributeError, NameError)
+# A text that tells the learner what to do: "Train a forest first.", "Choose an order before revealing."
+ASKS = re.compile(r"\bfirst\b\s*(?:[.,;:!]|$|and\b|then\b)|(?:^|[.!?]\s+)(?:please\s+)?(?:choose|pick|select|enter|upload|click|press|lock)\s", re.I)
+texts: list = []  # every text the app wrote into the page, without its markup
+caught: list = []  # (kind, message, its traceback, the text): a mistake that a callback caught
 
 
 def _patch():
     try:
-        from bokeh.models import Div
+        from bokeh.core.property.descriptors import UnsetValueError
+        from bokeh.models.widgets.markups import Markup  # Div, Paragraph and PreText
     except Exception:
         return
-    original = Div.__setattr__
+    original = Markup.__setattr__
 
     def __setattr__(self, name, value):
-        handling = sys.exc_info()[0] is not None
+        error = sys.exc_info()[1]
+        handling = error is not None
+        if name == "text" and isinstance(value, str):
+            plain = re.sub(r"<[^>]+>", "", value).replace("&#9888;", "").strip()
+            texts.append(plain)
+            # "Train a forest first" answers the learner, however the module found out that there is none.
+            if isinstance(error, (*MISTAKES, UnsetValueError)) and (not ASKS.search(plain) or (str(error) and str(error)[:60] in plain)):
+                caught.append((type(error).__name__, str(error), traceback.extract_tb(error.__traceback__), plain))
         if (name == "text" and isinstance(value, str) and value not in _shown and len(_shown) < 30
                 and (handling or _ERROR.search(value))):
             _shown.add(value)
@@ -42,7 +57,7 @@ def _patch():
                 traceback.print_exc(limit=-4, file=sys.stderr)
         original(self, name, value)
 
-    Div.__setattr__ = __setattr__
+    Markup.__setattr__ = __setattr__
 
 
 _LIBRARY = re.compile(r"site-packages|/lib/python|\\Lib\\|check_hooks|^<")

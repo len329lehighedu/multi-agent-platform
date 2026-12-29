@@ -45,7 +45,7 @@ from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_env, module_environment_note
 from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
 from .shared_files import ModuleChanged
-from .visual import layout_problems, raw_formulas
+from .visual import layout_problems, layout_questions, raw_formulas
 from .workbench import TOOLS, Workbench
 from .workspaces import (Baseline, Snapshot, file_index, fingerprint, importers, module_files, provided_files, provided_files_note,
                          related_files)
@@ -1026,7 +1026,8 @@ class ModuleBuilder:
         checks_result, seen, faults = self._visual_check(run_id, module, known, checks_result)
         if points:  # a fix for the look may have settled one of them
             names = set().union(*failing_names(checks_result))
-            points = [p for p in points if not checks_result["passed"] and (not p["test"] or p["test"] in names)]
+            still = {fault[:400] for fault in checks_result.get("app") or []}
+            points = [p for p in points if not checks_result["passed"] and (p["test"] in names if p["test"] else not still or p["says"] in still)]
         points += [{"test": "", "says": f"{str(i.get('where') or 'The page')}: {i.get('problem', '')}"[:400], "before": False} for i in faults][:6]
         files = [f["path"] for f in self.list_files(self.store.get(run_id))]
         qa = self._verify_healing(run_id, known, checks_result, files)
@@ -1089,12 +1090,12 @@ class ModuleBuilder:
                 raise result["halted"]
             return None
         before, names = self._failed_before(run_id), set().union(*failing_names(result))
-        if not (names and names <= before):
+        if not self._only_old_failures(run_id, result):
             self._diagnose(run_id, module, known, result, label)
         run = self.store.get(run_id)
         start = self._work_start(run)
         diagnosis = next((e.data for e in reversed(run.events) if e.type == "build.diagnosed" and e.data.get("available") and (start is None or e.sequence > start.sequence)), None)
-        return delivery.open_points(names, result, known, diagnosis, before)
+        return delivery.open_points(names, result, known, diagnosis, before | self._faults_before(run_id))
 
     def _keep_undo(self, run: RunRecord, keep: bool) -> None:
         """`keep`: the person may still want this work undone; the snapshot of an earlier part of it is joined to this one."""
@@ -1593,15 +1594,19 @@ class ModuleBuilder:
         last = next((e for e in reversed(self.store.get(run_id).events) if e.type in ("checks.before", "plan.approved", "revision.requested")), None)
         return set(last.data.get("failing") or []) if last and last.type == "checks.before" else set()
 
+    def _faults_before(self, run_id: str) -> set[str]:
+        """The faults the app itself had by then: a plot without axis titles that was there is not what this change is about."""
+        last = next((e for e in reversed(self.store.get(run_id).events) if e.type in ("checks.before", "plan.approved", "revision.requested")), None)
+        return set(last.data.get("app") or []) if last and last.type == "checks.before" else set()
+
     def _only_old_failures(self, run_id: str, result: dict) -> bool:
         """What still fails failed before the work began: worth one repair in passing, not a hunt."""
-        before = self._failed_before(run_id)
-        names = set().union(*failing_names(result)) if before else set()
-        return bool(names) and names <= before
+        names, faults = set().union(*failing_names(result)), result.get("app") or []
+        return bool(names or faults) and names <= self._failed_before(run_id) and set(faults) <= self._faults_before(run_id)
 
     @staticmethod
     def _no_worse(result: dict, settled: set[str]) -> bool:
-        names = set().union(*failing_names(result))
+        names = set().union(*failing_names(result)) | set(result.get("app") or [])
         return result["passed"] or (bool(names) and names <= settled and not result.get("partial"))
 
     def _asked(self, run: RunRecord) -> str:
@@ -1632,6 +1637,7 @@ class ModuleBuilder:
         ran = [t for t in result.get("tests") or [] if not str(t.get("where", "")).startswith("unittest.")]
         none = not ran and bool(re.search(r"tests/ directory is missing|NO TESTS RAN|Ran 0 tests|No module named '?pytest", str(result.get("output", ""))))
         self._emit(run_id, "checks.before", {"passed": result["passed"], "failing": sorted(names | unloaded)[:60], **({"no_tests": True} if none else {}),
+                                             **({"app": result["app"]} if result.get("app") else {}),
                                              "output": "" if result["passed"] else result["output"][:1500], "duration_ms": result["duration_ms"]})
 
     def _without_tests(self, run_id: str, module: Path, result: dict) -> dict:
@@ -2423,8 +2429,7 @@ class ModuleBuilder:
 
         for round_number in range(1, VISUAL_ROUNDS + 2):
             shots = look()
-            if round_number == 1 and not shots.get("error") and layout_problems(
-                    {title: {**m, "opens_empty": 0, "small_dots": []} for title, m in (shots.get("layout") or {}).items() if isinstance(m, dict)}):  # what that file can repair
+            if round_number == 1 and not shots.get("error") and layout_problems(shots.get("layout") or {}, leave=("empty", "dots", "text")):  # what that file can repair
                 newer = self._newer_theme(run_id, module, known, checks_result)
                 if newer:
                     checks_result, shots = newer, look()
@@ -2469,7 +2474,8 @@ class ModuleBuilder:
                                                + "; ".join(str(i.get("problem", "")) for i in still[:3])), still
                 break
             # The Designer judges the look; after a fix of what it found it looks again at those issues only.
-            review = (self._designer_review(run_id, shots, ui, found, spec=spec) if round_number == 1 else
+            review = (self._designer_review(run_id, shots, ui, found, spec=spec, unsure=[*(checks_result.get("look") or []), *layout_questions(shots.get("layout") or {})])
+                      if round_number == 1 else
                       self._designer_review(run_id, shots, ui, found, earlier=designer_issues, spec=spec) if designer_issues else None)
             designer_issues = (review or {}).get("issues", [])
             issues = (found + designer_issues)[:8]
@@ -2495,8 +2501,8 @@ class ModuleBuilder:
 
     @staticmethod
     def _not_new(checks_result: dict) -> set[str]:
-        """The tests that fail already before a step, which the step is not held to."""
-        return set() if checks_result["passed"] else set().union(*failing_names(checks_result))
+        """The tests that fail already before a step, and the app's own faults: the step is not held to them."""
+        return set() if checks_result["passed"] else set().union(*failing_names(checks_result)) | set(checks_result.get("app") or [])
 
     def _newer_theme(self, run_id: str, module: Path, known: dict, checks_result: dict) -> dict | None:
         """Bring an unedited earlier module_theme.py up to date when the browser measured a layout fault; the new checks result, or None
@@ -2564,9 +2570,10 @@ class ModuleBuilder:
         found += layout_problems(shots.get("layout") or {})
         return found
 
-    def _designer_review(self, run_id: str, shots: dict, ui: dict, found: list[dict], earlier: list[dict] | None = None, spec: dict | None = None) -> dict | None:
-        """The Designer's look at the screenshots. With `earlier` (issues it found before the Builder's fix) it reports
-        only those still visible, and nothing new unless it makes a plot unreadable, so the loop ends."""
+    def _designer_review(self, run_id: str, shots: dict, ui: dict, found: list[dict], earlier: list[dict] | None = None, spec: dict | None = None,
+                         unsure: list[str] | None = None) -> dict | None:
+        """The Designer's look at the screenshots. `unsure`: what code noticed and may be meant as it is. With `earlier` (issues it found before
+        the Builder's fix) it reports only those still visible, and nothing new unless it makes a plot unreadable, so the loop ends."""
         run = self.store.get(run_id)
         agent = self.w.orchestrator.agents.get("designer")
         composed = self.w.skills.compose(agent, ())
@@ -2586,6 +2593,9 @@ class ModuleBuilder:
                            "control unreadable.")
         if found:
             notes.append("Already found by code (do not repeat):\n" + "\n".join(f"- {i['problem']}" for i in found))
+        if unsure:
+            notes.append("Noticed by code, which cannot tell whether it is meant that way. Look at each in the pictures, and list it as an issue only when a learner "
+                         "would miss something:\n" + "\n".join(f"- {line}" for line in unsure))
         if shots["console_errors"]:
             notes.append("Browser console errors:\n" + "\n".join(f"- {e}" for e in shots["console_errors"][:5]))
         content = [{"type": "text", "text": "\n\n".join(notes)}] + visual.image_blocks(shots["shots"]) + [

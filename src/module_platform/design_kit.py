@@ -335,12 +335,11 @@ def _wrap(plot, room: int | None = None) -> None:
 
 
 def _above(plot) -> None:
-    """The legend goes above the plot, unless the tab gave it a place: inside, it covers the end of a curve."""
+    """The legend goes above the plot, also when the tab gave it a corner: the points under it change with every setting."""
     for legend in [part for part in plot.center if isinstance(part, Legend)]:
-        if "location" not in legend.properties_with_values(include_defaults=False):
-            plot.center.remove(legend)
-            legend.update(orientation="horizontal", location="left", border_line_color=None, padding=0, margin=4)
-            plot.add_layout(legend, "above")
+        plot.center.remove(legend)
+        legend.update(orientation="horizontal", location="left", border_line_color=None, padding=0, margin=4)
+        plot.add_layout(legend, "above")
     for legend in [part for part in plot.above if isinstance(part, Legend)]:  # put there by the tab itself, upright: it took a third of the plot
         if "orientation" not in legend.properties_with_values(include_defaults=False):
             legend.update(orientation="horizontal", border_line_color=None, padding=0, margin=4)
@@ -734,7 +733,7 @@ KIT_FILES = {"templates/base.html": BASE_HTML, "static/css/module.css": MODULE_C
 EARLIER_THEMES = {
     "5ace20cceba593d1",
     "4200bb6844c25792", "8473830cc270cb38", "1adef48cfd2189a4", "9b78a4c85ee57bb8",
-    "5b40862857c945b1", "b9a6f813760420ea",
+    "5b40862857c945b1", "b9a6f813760420ea", "576af9b7318a2438",
 }
 
 

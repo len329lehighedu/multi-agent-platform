@@ -145,6 +145,13 @@ class Kit(unittest.TestCase):
         self.kit["tab_layout"](self.kit["control_panel"](Slider(start=0, end=1, value=0)), self.plot)
         self.assertEqual(legend.orientation, "horizontal")
 
+    def test_a_legend_the_tab_puts_in_a_corner_goes_above_too(self):
+        """19 legends of the finished modules covered points, most of them in the corner their tab had chosen (2026-12-29)."""
+        self.plot.line([1, 2], [1, 2], legend_label="a")
+        self.plot.legend.location = "bottom_left"
+        self.kit["tab_layout"](self.kit["control_panel"](Slider(start=0, end=1, value=0)), self.plot)
+        self.assertEqual([(legend in self.plot.above, legend in self.plot.center) for legend in self.plot.legend], [(True, False)])
+
     def test_the_palette_is_not_read_as_a_split(self):
         self.assertFalse({self.kit["COLORS"][role] for role in ("train", "validation", "test")} & set(self.kit["PALETTE"] + self.kit["MODEL_COLORS"]))
         self.assertGreaterEqual(len(set(self.kit["PALETTE"])), 10)
@@ -387,7 +394,7 @@ curdoc().add_root(Tabs(tabs=[TabPanel(title="Good", child=tab(40, {}, True)), Ta
         problems = visual.layout_problems(found["layout"])
         self.assertEqual({p["where"] for p in problems}, {"tab Poor"}, problems)
         text = " ".join(p["problem"] for p in problems)
-        self.assertIn("opens with empty plots", text)
+        self.assertIn("opens with its main plot empty ('Growth')", text)
         self.assertIn("Growth: 40 dots of 3px", text)
 
 

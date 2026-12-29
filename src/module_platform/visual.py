@@ -34,6 +34,12 @@ SKIP = re.compile(r"reset|clear|delete|remove|download|export|upload", re.I)
 WIDE, NARROW = 1720, 860
 # One call in the page, through Bokeh's shadow roots: asking for thirty boxes one by one took seconds, and waited half a
 # minute for each control that had gone in the meantime.
+# Every part of the app as Bokeh drew it, for the two below: the model with its place on the screen.
+VIEWS = r'''window.foundryViews = () => {
+  const views = [], collect = (v) => { if (v && !views.includes(v)) { views.push(v); for (const child of v.child_views || []) collect(child); } };
+  try { for (const root of window.Bokeh.index.roots) collect(root); } catch {}
+  return views;
+}'''
 MEASURE = r'''() => {
   const all = [], walk = (root) => root.querySelectorAll('*').forEach((e) => { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); });
   const app = document.querySelector('#module-app') || document.body, box = app.getBoundingClientRect();
@@ -69,7 +75,30 @@ MEASURE = r'''() => {
   };
   const wide = all.filter((e) => e.matches('.bk-Figure, .bk-Div, .bk-DataTable, .bk-Column, .bk-Row, .bk-GridBox') && fixed(e)
                                  && e.getBoundingClientRect().right > box.right + 8);
+  // A table cuts a long header. A button grows with its text instead, over the one beside it or out of its column.
+  const right = (e) => e.getBoundingClientRect().right, held = (e) => { while (e && !e.matches('.bk-Column, .bk-Row')) e = e.parentElement || e.getRootNode().host; return e; };
+  const buttons = controls.filter((e) => e.matches('.bk-btn')), over = (e, o) => { const a = e.getBoundingClientRect(), b = o.getBoundingClientRect();
+    return e !== o && a.left < b.left && b.left < a.right - 2 && a.top < b.bottom && b.top < a.bottom; };
+  const cut = [...buttons.filter((e) => e.getRootNode().host && right(e) > right(e.getRootNode().host) + 2 && (buttons.some((o) => over(e, o)) || (held(e) && right(e) > right(held(e)) + 2))),
+    ...all.filter((e) => e.matches('.slick-column-name') && seen(e) && right(e) > right(e.closest('.slick-header-column')) + 2)];
+  // Points under a legend that stands inside the plot, series by series: an empty corner is a good place for it.
+  const covered = [];
+  for (const v of (window.foundryViews ? window.foundryViews() : []).filter((v) => v.model.renderers && v.frame && v.el && seen(v.el))) for (const legend of (v.model.center || []).filter((m) => m.type === 'Legend' && m.visible)) try {
+    const box = v.renderer_views.get(legend).el.getBoundingClientRect(), at = v.el.getBoundingClientRect();
+    for (const r of box.width ? v.model.renderers : []) {
+      if (!r.visible || !r.glyph || !['Line', 'Scatter'].includes(r.glyph.type)) continue;
+      const data = r.data_source.data, xs = data[r.glyph.x && r.glyph.x.field] || [], ys = data[r.glyph.y && r.glyph.y.field] || [];
+      const sx = v.frame.x_scales.get(r.x_range_name), sy = v.frame.y_scales.get(r.y_range_name);
+      let under = 0, there = 0;
+      for (let i = 0; i < xs.length; i++) {
+        const x = sx.compute(xs[i]) + at.left, y = sy.compute(ys[i]) + at.top;
+        if (Number.isFinite(x + y)) { there++; if (x > box.left && x < box.right && y > box.top && y < box.bottom) under++; }
+      }
+      if (under > 0.02 * there) { covered.push(`${(v.model.title && v.model.title.text) || 'untitled'}: ${under} of ${there} points`); break; }
+    }
+  } catch {}
   return {
+    cut_texts: [...new Set(cut.map((e) => e.textContent.trim().slice(0, 50)))].slice(0, 6), covered: covered.slice(0, 4),
     too_wide: [...new Set(wide.map((e) => `${e.className.match(/bk-(\w+)/)[1]} of ${fixed(e)}px in tab ${tabOf(e)}`))].slice(0, 4),
     app_width: Math.round(box.width), root_width: root ? Math.round(root.getBoundingClientRect().width) : null, plots: plots.length,
     widest_plot: Math.round(Math.max(0, ...plots.map((r) => r.width))),
@@ -80,15 +109,20 @@ MEASURE = r'''() => {
     left_gap: parts.length ? Math.round(Math.min(...parts.map((r) => r.left)) - box.left) : null,
     right_gap: parts.length ? Math.round(box.right - Math.max(...parts.map((r) => r.right))) : null };
 }'''
-# What a tab holds, asked of Bokeh itself: plots without anything in them, and dots a learner can hardly see.
+# What a tab holds, asked of Bokeh itself: plots without anything in them (the largest one is the tab's main plot), and dots a learner can hardly see.
 DATA = r'''(title) => {
+  const views = window.foundryViews();
   const docs = (window.Bokeh && window.Bokeh.documents) || [], size = (r) => { const s = r.glyph.size; return typeof s === 'number' ? s : s && s.value; };
-  const parts = (m) => [m, ...m.references()], rows = (r) => { try { return r.data_source.get_length() || 0; } catch { return 1; } };
+  const parts = (m) => [m, ...m.references()], rows = (r) => { try { return r.data_source.get_length() ?? 1; } catch { return 1; } };
+  const area = (m) => { const v = views.find((v) => v.model === m), r = v && v.el && v.el.getBoundingClientRect(); return r ? r.width * r.height : 0; };
+  // A drawing made only of labels and arrows is not empty.
+  const bare = (m) => m.renderers.length ? m.renderers.every((r) => r.glyph && r.data_source && rows(r) === 0) : (m.center || []).every((part) => /Axis$|^Grid$|^Legend$/.test(part.type));
   const roots = docs.flatMap((d) => d.roots());
   for (const from of title ? roots.flatMap(parts).filter((m) => m.type === 'TabPanel' && m.title === title).map((m) => [m]) : [roots]) {
     const plots = [...new Set(from.flatMap(parts))].filter((m) => m.renderers && m.x_range && m.visible !== false);
     const drawn = plots.map((p) => ({ title: (p.title && p.title.text) || 'untitled', dots: p.renderers.filter((r) => r.glyph && r.data_source && r.visible !== false) }));
-    return { plots: drawn.length, empty: drawn.filter((p) => p.dots.length && p.dots.every((r) => rows(r) === 0)).map((p) => p.title),
+    const empty = plots.filter(bare), main = [...plots].sort((a, b) => area(b) - area(a))[0];
+    return { empty: empty.map((m) => drawn[plots.indexOf(m)].title), main_empty: empty.includes(main) ? drawn[plots.indexOf(main)].title : '',
       small: drawn.flatMap((p) => { const own = p.dots.filter((r) => r.glyph.type === 'Scatter' && rows(r)), all = own.reduce((n, r) => n + rows(r), 0);
         const line = p.dots.some((r) => r.glyph.type === 'Line' && rows(r));  // a few marks on a curve are no data
         return own.filter((r) => size(r) < 6 && all <= 2000 && (!line || rows(r) > 20)).slice(0, 1).map((r) => `${p.title}: ${all} dots of ${size(r)}px`); }) };
@@ -122,6 +156,7 @@ with sync_playwright() as p:
     # waited the full FIRST_REPLY (45 s a tab; a live logistic-map capture took 190 s instead of about 20).
     frames = []
     page.on("websocket", lambda ws: ws.on("framereceived", lambda _f: frames.append(time.monotonic())))
+    page.add_init_script(VIEWS)
     page.goto(url, wait_until="networkidle", timeout=45000)
     page.wait_for_timeout(2000)
     page.screenshot(path=str(out / "page.jpg"), type="jpeg", quality=70)
@@ -192,8 +227,9 @@ with sync_playwright() as p:
         page.wait_for_timeout(300)
         try:
             if title in result.get("layout", {}):
-                result["layout"][title]["opens_empty"] = opened.get("plots") if pressed and len(opened.get("empty", [])) == opened.get("plots") else 0
-                result["layout"][title]["small_dots"] = (page.evaluate(DATA, title) or {}).get("small", [])[:3]
+                now = page.evaluate(DATA, title) or {}
+                result["layout"][title].update(opens_empty=opened.get("main_empty", ""), empty_at_first=opened.get("empty", [])[:6],
+                                               still_empty=now.get("empty", [])[:6], small_dots=now.get("small", [])[:3])
         except Exception:
             pass
         name = f"tab-{index + 1}.jpg"
@@ -298,7 +334,8 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
 
     Returns {"shots", "console_errors", "app_rendered", "missing_tabs", "pressed", "layout"} or {"error"}; `layout`
     per tab: app_width, root_width (the Tabs), plots, widest_plot, past_right_edge, cut_controls, left_gap, right_gap (pixels
-    and counts), and the same again under `wide` (a large screen) and `narrow` (the preview beside the chat)."""
+    and counts), cut_texts, covered (points under a legend), and the same again under `wide` (a large screen) and `narrow` (the preview
+    beside the chat); once: opens_empty (the main plot), empty_at_first, still_empty (after the buttons) and small_dots, by title."""
     titles = list(tab_titles[:MAX_TABS]) or [""]
     # Into files, not pipes: a browser that does not close keeps a pipe open, and reading it to its end would wait for that
     # browser, even after the time limit.
@@ -354,10 +391,10 @@ def raw_formulas(module: Path) -> list[dict]:
     return found
 
 
-def layout_problems(measured: dict) -> list[dict]:
+def layout_problems(measured: dict, leave: tuple = ()) -> list[dict]:
     """Layout faults the browser measured (visual.capture's `layout`): plots squeezed into a sliver of the page or pushed
     past its right edge, an empty side, controls cut off. A Designer may miss them; code does not. Each kind of
-    fault is reported once per tab, with the first width that has it."""
+    fault is reported once per tab, with the first width that has it; those in `leave` are left out."""
     found = []
     for title, m in measured.items():
         if not isinstance(m, dict):
@@ -368,18 +405,37 @@ def layout_problems(measured: dict) -> list[dict]:
                 kinds.setdefault(kind, problem)
         where = f"tab {title}" if title else "Bokeh app"
         if m.get("opens_empty"):
-            kinds["empty"] = {"where": where, "problem": "The tab opens with empty plots: the learner sees no data until a button is pressed.",
+            kinds["empty"] = {"where": where, "problem": f"The tab opens with its main plot empty ('{m['opens_empty']}'): the learner sees no data until a button is pressed.",
                               "fix": "Draw the data (or the default result) when the tab opens: fill the sources in `refresh`, which the app calls when a tab opens; the button "
                                      "adds the model. A tab that needs another tab's result draws the newest run, or the data alone while there is none."}
         if m.get("small_dots"):
             kinds["dots"] = {"where": where, "problem": f"The data points are too small to see well ({'; '.join(m['small_dots'])}).",
                              "fix": "Draw them with draw_points of module_theme, which sizes them by their number, or give them size=8."}
-        found += kinds.values()
+        found += [problem for kind, problem in kinds.items() if kind not in leave]
+    return found
+
+
+def layout_questions(measured: dict) -> list[str]:
+    """What the browser measured and only somebody who sees the pictures can judge."""
+    found = []
+    for title, m in measured.items():
+        if not isinstance(m, dict):
+            continue
+        where, still = f"tab {title}" if title else "Bokeh app", m.get("still_empty") or []
+        first = [name for name in m.get("empty_at_first") or [] if name != m.get("opens_empty") and name not in still]
+        if still:
+            found.append(f"{where}: still without data after the buttons: {', '.join(still)}. Does it wait for something the learner does, and does the page say what?")
+        if first:
+            found.append(f"{where}: empty until a button is pressed: {', '.join(first)}. Is it clear which button?")
     return found
 
 
 def _layout_at(title: str, m: dict, key: str) -> list[tuple[str, dict]]:
     found, at = [], WIDTHS.get(key, "")
+    if m.get("cut_texts") and key != "narrow":
+        found.append(("text", {"where": f"tab {title}" if title else "Bokeh app", "problem": f"These button texts or table headers do not fit{at}: {'; '.join(m['cut_texts'])}.",
+                      "fix": "Shorten the text, or give it room: a button the whole width of the control panel, a table column a `width` that fits its title "
+                             "(or fewer columns)."}))
     if m.get("plots"):
         app, widest = m.get("app_width") or 0, m.get("widest_plot") or 0
         where = f"tab {title}" if title else "Bokeh app"
@@ -403,6 +459,10 @@ def _layout_at(title: str, m: dict, key: str) -> list[tuple[str, dict]]:
             found.append(("edge", {"where": where, "problem": f"{m['past_right_edge']} plot(s) run past the right edge of the app{at}.",
                           "fix": "Fixed widths add up to more than the page: give plots sizing_mode=\"stretch_width\" instead of width=..., "
                                  "or put diagnostics in a column instead of a row." + culprit}))
+        if m.get("covered") and key != "narrow":
+            found.append(("legend", {"where": where, "problem": f"The legend covers what it explains{at} ({'; '.join(m['covered'])}).",
+                          "fix": "Put it above the plot: draw with draw_points and draw_model inside tab_layout of module_theme, which do so, or "
+                                 "`p.add_layout(p.legend[0], \"above\")` with orientation=\"horizontal\"."}))
         if m.get("cut_controls"):
             found.append(("cut", {"where": where, "problem": f"{m['cut_controls']} control(s) lose their right end{at}: the column is narrower than its widgets with their margins.",
                           "fix": "Put the controls in control_panel of module_theme, which sizes them. A module without it: width=CONTROL_WIDTH + 20 for widgets "

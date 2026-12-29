@@ -34,7 +34,7 @@ from urllib.parse import quote
 from . import combine_versions, folders, gitinfo, history, module_repo, test_edits, unshareable
 from .check_results import failing_names, opens
 from .domain import Refused
-from .layout import CONTROLS_FAIL, entry_stem, find_entry, python_for, requirement_imports
+from .layout import CONTROLS_FAIL, DRAWN_FAIL, entry_stem, find_entry, python_for, requirement_imports
 from .workspaces import module_files, resolve_module_path
 
 NETWORK_TIMEOUT, CLONE_TIMEOUT, LOCAL_TIMEOUT = 120, 600, 120
@@ -1065,6 +1065,8 @@ class TeamService:
             opened = {"passed": False}
         if opened and not opened["passed"]:
             found.add(NOT_OPENING)
+        if not found and DRAWN_FAIL in checks["output"] and CONTROLS_FAIL not in checks["output"]:
+            return set()  # it works; a plot that is hard to read is no reason to keep it from the team
         return found or {NOT_WORKING if CONTROLS_FAIL in checks["output"] else NOT_RUNNING}
 
     def _failing_in(self, project_id: str, repo: module_repo.Repo, ref: str) -> set[str]:
