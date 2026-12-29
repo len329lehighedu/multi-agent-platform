@@ -71,7 +71,7 @@ class PartsTests(unittest.TestCase):
         self.first_version()
         seen = self.opened(self.module)
         self.assertEqual(seen["tabs"], ["Train & Validate", "Predict"])
-        self.assertEqual(seen["opened"], ["predict", "train"])  # opening a tab refreshes that tab, not its neighbour
+        self.assertEqual(seen["opened"], ["train", "predict", "train"])  # the first tab is open from the start; opening a tab refreshes that tab, not its neighbour
         self.assertEqual(seen["menu"], [["storyline", "About"], ["questions", "Questions"]])
         smoke = (self.module / "tests/test_smoke.py").read_text()
         self.assertIn("assertGreaterEqual(len(tabs.tabs), 2)", smoke)

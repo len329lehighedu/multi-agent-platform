@@ -363,6 +363,18 @@ for plot in doc.select({"type": Plot}):
                   f"the points that can be shown, in a source of its own.")
             sys.exit(1)
 
+# A bar starts at 0, which a log axis does not have: the labels were there and the bars were not (a live SINDy module, 2026-12-28).
+from bokeh.models import HBar, VBar
+for plot in doc.select({"type": Plot}):
+    for renderer in plot.renderers:
+        glyph = getattr(renderer, "glyph", None)
+        start = glyph.bottom if isinstance(glyph, VBar) else glyph.left if isinstance(glyph, HBar) else None
+        if isinstance(start, (int, float)) and start <= 0 and isinstance(plot.y_scale if isinstance(glyph, VBar) else plot.x_scale, LogScale):
+            title, side = getattr(plot.title, "text", "") or "untitled", "bottom" if isinstance(glyph, VBar) else "left"
+            print(f"The module's {entry} failed to load as a Bokeh app: the bars in the plot '{title}' are not drawn, because they start at 0 and a log axis has no 0. "
+                  f"Use a linear axis, or give the bars a {side} above 0, below the smallest value.")
+            sys.exit(1)
+
 if (module / "flask_app.py").is_file():
     os.environ.setdefault("BOKEH_URL", "http://127.0.0.1:5006/" + Path(entry).stem)
     sys.path.insert(0, str(module))

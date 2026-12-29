@@ -17,7 +17,7 @@ DESIGN = DEMO["builder"][0]["artifact"]
 UI = DEMO["designer"][0]["artifact"]
 PLAN = DEMO["tester"][0]["artifact"]
 PROJECT = DEMO["project_manager"][2]["artifact"]
-MAX_PROMPT_TOKENS = 2250
+MAX_PROMPT_TOKENS = 2900  # raised for the four things every plot holds and one whole example tab (2026-12-28)
 
 
 class SkillTests(unittest.TestCase):

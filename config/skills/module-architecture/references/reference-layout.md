@@ -1,4 +1,4 @@
-# Reference layout (from the SINDy module)
+# Reference layout (a module that learns from data; your tabs, engine and sections are those of the `ui_spec`)
 
 ```
 <Module>/
@@ -11,6 +11,37 @@
   tabs/test_tab.py     test_tab_layout(engine, storage) -> (layout, {"simulate": simulate, "refresh": refresh})
   tabs/predict_tab.py  predict_tab_layout(engine, storage) -> (layout, {"forecast": forecast, "refresh": refresh})
   app_paths.py  data/  tests/  requirements.txt (pinned)  README.md
+```
+
+A whole tab (`tabs/fit_tab.py`); others follow the same form, with the plots their idea needs:
+```python
+def fit_tab_layout(engine, storage):
+    noise = Slider(title="Noise (cm)", start=0, end=1, value=0.2, step=0.05)
+    degree = Slider(title="Polynomial degree", start=1, end=9, value=3, step=1)
+    fit_btn, status = Button(label="Fit", button_type="primary"), status_div()
+    empty = dict(x=[], y=[])
+    train_src, test_src, model_src = (ColumnDataSource(empty) for _ in range(3))
+    p = figure(title="Data and fitted curve", x_axis_label="time (s)", y_axis_label="height (cm)")
+    dots = [draw_points(p, train_src, "x", "y", "train"), draw_points(p, test_src, "x", "y", "test")]
+    line = draw_model(p, model_src, "x", "y", "Fitted curve")
+    scores = facts_table({"training RMSE (cm)": "not fitted yet"})
+
+    def refresh():                       # when the tab opens or a data setting moves: the data, no model
+        data = storage["data"] = engine.make_data(noise.value)
+        train_src.data, test_src.data, model_src.data = data["train"], data["test"], empty
+        status.text = ok("Data ready. Press Fit.")
+
+    def fit():
+        result = engine.fit(storage["data"], degree.value)
+        model_src.data, scores.source.data = result["curve"], facts(result["scores"])
+        status.text = ok("Fitted.")
+
+    noise.on_change("value", lambda attr, old, new: refresh())
+    degree.on_change("value", lambda attr, old, new: setattr(status, "text", "Settings changed: press Fit again."))
+    fit_btn.on_click(fit)
+    refresh()
+    panel = control_panel(("1 Data", [noise]), ("2 Model", [degree]), ("3 Run", [fit_btn, status]))
+    return tab_layout(panel, column(p, layer_switches(Data=dots, Model=[line])), scores, intro="Blue points teach the curve, purple points check it."), {"fit": fit, "refresh": refresh}
 ```
 
 Section HTML with the kit's classes:

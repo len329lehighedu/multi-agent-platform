@@ -635,6 +635,46 @@ def _names(text: str) -> set[str]:
                     for target in (node.targets if isinstance(node, ast.Assign) else [node.target]) if isinstance(target, ast.Name)}
 
 
+def uses_new_names(file_set: dict, now: Path, kit: str) -> bool:
+    """Does the code written use something of the present kit that this module's own copy lacks?"""
+    new = _names(kit) - _names(Path(now).read_text(encoding="utf-8", errors="replace"))
+    asked = " ".join(part for item in file_set.get("files", []) if item["path"].endswith(".py")
+                     for found in re.findall(r"^[ \t]*from module_theme import (\([^)]*\)|[^\n]*)|\bmodule_theme\.(\w+)", item.get("content") or "", re.M) for part in found)
+    return any(re.search(rf"\b{name}\b", asked) for name in new)
+
+
+SCIENCE = {"sklearn", "scipy", "torch", "statsmodels", "pysindy", "xgboost", "lightgbm", "tensorflow", "jax", "sympy"}
+
+
+def science_in_tabs(file_set: dict, module: Path) -> list[str]:
+    """A tab that starts to compute for itself: the user had to move such code into an engine by hand after every new feature. A tab that
+    did so before is left as it is."""
+    def imported(text: str) -> set[str]:
+        try:
+            nodes = list(ast.walk(ast.parse(text)))
+        except SyntaxError:
+            return set()
+        names = {a.name.split(".")[0] for n in nodes if isinstance(n, ast.Import) for a in n.names}
+        return SCIENCE & (names | {(n.module or "").split(".")[0] for n in nodes if isinstance(n, ast.ImportFrom)})
+
+    found = []
+    for item in file_set.get("files", []):
+        if item["path"].startswith("tabs/") and item["path"].endswith(".py"):
+            old = Path(module) / item["path"]
+            before = imported(old.read_text(encoding="utf-8", errors="replace")) if old.is_file() else set()
+            if new := sorted(imported(item.get("content") or "") - before):
+                found.append(f"{item['path']} imports {', '.join(new)}: put the calculation in a function under engine/ with its own test, and let the tab call it")
+    return found
+
+
+def tabs_without_panel(file_set: dict) -> list[str]:
+    """Tabs of a new module whose controls lie loose above the plots (a live k-nearest-neighbours module, 2026-12-28)."""
+    return [f"{item['path']}: put its settings and buttons in control_panel(...) and return tab_layout(panel, main plot, further parts..., intro=...) from module_theme; "
+            "draw observations with draw_points and fitted curves with draw_model"
+            for item in file_set.get("files", []) if re.match(r"tabs/\w+_tab\.py$", item["path"]) and not re.search(r"\b(tab_layout|control_panel)\s*\(", item.get("content") or "")
+            and re.search(r"\bfigure\s*\(", item.get("content") or "") and re.search(r"\b(Button|Slider|Select|Spinner|RadioButtonGroup)\s*\(", item.get("content") or "")]
+
+
 def drop_kit_files(file_set: dict, module: Path, new: bool = False, look: bool = False) -> list[str]:
     """Take the platform's own files (the kit every module shares) out of what the Builder wrote: a feature once returned
     `module_tabs.py`, and two teammates with different copies of it would conflict in a file neither of them needs to know.

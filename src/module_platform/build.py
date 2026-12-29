@@ -176,12 +176,13 @@ Reply with one JSON object and nothing else:
 REVIEW_FORMAT = """
 Visual review: you see screenshots of the module just built, as a learner sees it, and the ui_spec it implements. Report only
 problems a learner would notice: the app or a plot missing or empty, text overlapping or cut off, axes without labels or units,
-a plot that does not answer its question, two series you cannot tell apart (same colour and line style), a broken layout,
+a plot that does not answer its question, two series you cannot tell apart, measured data that is hard to see or drawn only as a
+line, training and held-out points that look the same, a model line you cannot tell from the data, controls scattered over the page, a broken layout,
 equations shown as raw $...$ or plain text, raw long floats in tables, an app that is not centered or leaves the page width
 unused (plots pushed to one side), a time-series plot too narrow to follow the trajectory or whose x-axis stops before the data
 ends. Each tab was captured after pressing its buttons with the
 default settings (the caption says which): a plot that is still empty, or shows only a flat line where the lesson is that something
-changes, means a default or a callback is wrong, and that is an issue (name the default to change). A tab whose caption names no button pressed may be empty by design.
+changes, means a default or a callback is wrong, and that is an issue (name the default to change). A tab whose caption names no button pressed may wait for another tab's result.
 The browser draws a file input's button and placeholder text itself: never an issue. You judge the look, not the mathematics: the
 acceptance criteria are settled, so never ask for another formula, estimator or reference line than they state, and leave the
 starting values of parts the request did not ask for. Values around 1e-16 mean the example data is exact (points on a perfect
@@ -929,7 +930,7 @@ class ModuleBuilder:
                 run_id, module, existing, known, "Add this feature: " + run.goal, must=must)
             context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. The design and the ui_spec describe only what is added or changed: every control, action key, title and plot a file has now stays, with its name and what it does, unless the user asked to remove it. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. " + FLOW_TEST + " Reply in English with the JSON object described in your instructions."
         else:
-            context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply in English with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Each tab ends in tab_layout(control_panel(...), ...) and draws its observations with draw_points, as in the attached example tab. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply in English with the JSON object described in your instructions."
         # A feature's design lists existing files it builds on: they need not be rewritten.
         file_set = self._builder(run_id, label, context, known, initial=True,
                                  existing={f["path"] for f in self.list_files(run)} if feature else None)
@@ -1876,13 +1877,16 @@ class ModuleBuilder:
         usage: dict = {}
         started = time.monotonic()
         kept: dict | None = None  # the first answer's files, when the repair only has to add what was missing
-        attempt, limit = 0, 2
+        attempt, limit, asked, good = 0, 2, [], None  # `good`: an answer that passed, kept while its form is asked for
         while True:
             attempt += 1
             try:
                 response = self.w.providers[self.w._provider_id(run)].generate(
                     ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, **({"purpose": repair_purpose(label)} if kind in ("repair", "visual") else {}), "key": f"file_set:{kind}", "project_id": run.project_id}))
             except ProviderError as error:
+                if good:
+                    reply = good
+                    break
                 # Cut off at the output limit: keep every file that came through complete and ask only for the rest.
                 salvaged = salvage_files(error.partial) if healing.CUT_OFF.search(str(error)) else []
                 have = {f["path"] for f in (kept or {}).get("files", [])}
@@ -1904,6 +1908,9 @@ class ModuleBuilder:
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
             checks.strip_folder_prefix(reply["artifact"], Path(run.module_path).name if run.module_path else None)
+            if good and not (isinstance(reply["artifact"], dict) and reply["artifact"].get("files")):
+                reply = good
+                break
             if kept is not None and isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list):
                 reply["artifact"] = self._merge_file_sets(kept, reply["artifact"])
             if isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list) and len(reply["artifact"]["files"]) > 1:
@@ -1917,6 +1924,20 @@ class ModuleBuilder:
             errors = self._validate_file_set(reply["artifact"], design, existing)
             if not errors and run.kind == "module":
                 errors = checks.check_kit_usage(reply["artifact"])
+            if errors and good:  # the second answer is worse: the first one passed
+                reply = good
+                break
+            if not errors and not asked and kind in ("build", "revision"):
+                # Asked once, for these files only, and what comes back is taken as it is: a module that works is never refused for its form.
+                asked = checks.science_in_tabs(reply["artifact"], self.module_dir(run)) + (checks.tabs_without_panel(reply["artifact"]) if run.kind == "module" and kind == "build" else [])
+                if asked:
+                    self._emit(run_id, "artifact.rejected", {"agent_id": "builder", "name": "file_set", "attempt": attempt, "errors": asked[:8]})
+                    good = {**reply, "artifact": {**reply["artifact"], "files": list(reply["artifact"]["files"])}}
+                    kept, limit = reply["artifact"], max(limit, attempt + 1)
+                    msgs = msgs + [{"role": "assistant", "content": response.text},
+                                   {"role": "user", "content": "Your files are kept. Write only these again:\n- " + "\n- ".join(asked[:8]) + "\nReturn the same JSON object with `files` holding ONLY "
+                                    "the files that change (complete content, same functions, controls and actions, so that the tests still fit); do not repeat the others."}]
+                    continue
             if not errors:
                 break
             self._emit(run_id, "artifact.rejected", {"agent_id": "builder", "name": "file_set", "attempt": attempt, "errors": errors[:8],
@@ -2004,6 +2025,10 @@ class ModuleBuilder:
         return errors or checks.check_file_set(artifact, design, existing)
 
     def _apply(self, run_id: str, module: Path, file_set: dict, label: str) -> None:
+        kit = design_kit.newer_theme(module)
+        if kit and "module_theme.py" not in {item["path"] for item in file_set["files"]} and checks.uses_new_names(file_set, module / "module_theme.py", kit):
+            # Its code uses what only the present kit has, and nobody edited the module's earlier one.
+            file_set["files"].append({"path": "module_theme.py", "content": kit})
         touched = [item["path"] for item in file_set["files"]] + list(file_set.get("delete", [])) + ["flask_app.py", "command.txt", *design_kit.KIT_FILES]
         if not module.is_dir():
             raise ModuleChanged(f"The module folder is missing: {module}. Put it back, then keep going.")
@@ -2289,7 +2314,8 @@ class ModuleBuilder:
 
         for round_number in range(1, VISUAL_ROUNDS + 2):
             shots = look()
-            if round_number == 1 and not shots.get("error") and layout_problems(shots.get("layout") or {}):
+            if round_number == 1 and not shots.get("error") and layout_problems(
+                    {title: {**m, "opens_empty": 0, "small_dots": []} for title, m in (shots.get("layout") or {}).items() if isinstance(m, dict)}):  # what that file can repair
                 newer = self._newer_theme(run_id, module, known, checks_result)
                 if newer:
                     checks_result, shots = newer, look()
@@ -2931,8 +2957,7 @@ class ModuleBuilder:
         chosen = (picked | {p for p in {*(must or set()), "templates/index.html"} if p in existing})
         block, total = [], 0
         for path in sorted(chosen):
-            file = module / path
-            text = file.read_text(encoding="utf-8", errors="replace")
+            text = design_kit.shown_text(module, path)
             if total + len(text) > READ_PICK_LIMIT:
                 continue
             total += len(text)
@@ -3020,7 +3045,7 @@ class ModuleBuilder:
             if not file.is_file():
                 continue
             if Path(path).suffix in checks.ALLOWED_SUFFIXES and file.stat().st_size <= READ_ALL_LIMIT:
-                blocks.append(f"--- {path}\n{file.read_text(encoding='utf-8', errors='replace')}")
+                blocks.append(f"--- {path}\n{design_kit.shown_text(module, path)}")
             elif Path(path).suffix in SHOWN_AS_TEXT:
                 with file.open(encoding="utf-8", errors="replace") as lines:
                     start = lines.read(1_500)

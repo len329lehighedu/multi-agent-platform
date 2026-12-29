@@ -10,7 +10,7 @@ from module_platform.visual import raw_formulas
 from test_build import Scripted, reply
 from test_workflow import Helpers
 
-PRESENT = "b9a6f813760420ea"
+PRESENT = "42ffd447779f0413"
 OLD = design_kit.MODULE_THEME.replace("grid-template-columns: minmax(0, 1fr); ", "")
 FITS = {"app_width": 1280, "root_width": 1240, "plots": 3, "widest_plot": 880, "past_right_edge": 0}
 PAST = {**FITS, "past_right_edge": 4}
@@ -76,7 +76,7 @@ class BroughtUpToDate(Helpers):
         self.assertIn("plot style file", [e["data"]["label"] for e in run["events"] if e["type"] == "build.files_written"])
 
     def test_a_theme_somebody_edited_is_left_alone(self):
-        mine = OLD.replace("MAIN_HEIGHT = 500", "MAIN_HEIGHT = 420")
+        mine = OLD.replace("MAIN_HEIGHT = 420", "MAIN_HEIGHT = 380")
         provider, run, path = self.built("Edited", mine, [shot(PAST), shot(FITS)])
         self.assertEqual(mine, path.read_text(encoding="utf-8"))
         self.assertTrue([r for r in provider.requests if r.metadata.get("key") == "file_set:visual"])

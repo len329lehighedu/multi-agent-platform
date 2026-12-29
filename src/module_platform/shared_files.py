@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import design_kit
 from .workflow import ArtifactRejected
 from .workspaces import fingerprint, module_files
 
@@ -28,7 +29,7 @@ def shown(module: Path, context: str) -> dict[str, str | None]:
         try:
             seen[path] = fingerprint(file)
             at = context.rfind(mark)
-            if at >= 0 and not context.startswith(file.read_text(encoding="utf-8", errors="replace"), at + len(mark)):
+            if at >= 0 and not context.startswith(design_kit.shown_text(module, path), at + len(mark)):
                 seen[path] = "changed while it was read"
         except OSError:
             seen[path] = "changed while it was read"

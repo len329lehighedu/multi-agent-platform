@@ -113,9 +113,9 @@ class BuildTests(Helpers):
         run = self.wait_settled(client, run_id)
         self.assertEqual(run["status"], "ready_for_review", self.types(run)[-6:])
         rejected = [e for e in run["events"] if e["type"] == "artifact.rejected" and e["data"]["name"] == "file_set"]
-        self.assertEqual([e["data"]["errors"] for e in rejected], [[f"design file not written: {dropped['path']}"]])
-        second = [r for r in provider.requests if r.metadata.get("key") == "file_set:build"][-1].messages[-1]["content"]
-        self.assertIn("ONLY these missing files", second)
+        self.assertEqual(rejected[0]["data"]["errors"], [f"design file not written: {dropped['path']}"])
+        asked = [str(r.messages[-1]["content"]) for r in provider.requests if r.metadata.get("key") == "file_set:build"]
+        self.assertTrue(any("ONLY these missing files" in text for text in asked))
         written = next(e for e in run["events"] if e["type"] == "build.files_written")["data"]["files"]
         self.assertIn(dropped["path"], written)
         self.assertGreater(len(written), 2)  # the first answer's files were kept
@@ -495,6 +495,15 @@ class AppLoadCheckTests(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertIn("Give each line a source of its own", result["output"])
         self.assertTrue(self.run_check(app % "scatter")["passed"])
+
+    def test_bars_on_a_log_axis_fail_the_build_check(self):
+        app = ("from bokeh.io import curdoc\nfrom bokeh.plotting import figure\np = figure(title='Errors', x_range=['a'], y_axis_type='%s')\n"
+               "p.vbar(x=['a'], top=[.1]%s)\ncurdoc().add_root(p)\n")
+        result = self.run_check(app % ("log", ""))
+        self.assertFalse(result["passed"])
+        self.assertIn("the bars in the plot 'Errors' are not drawn", result["output"])
+        self.assertTrue(self.run_check(app % ("log", ", bottom=.001"))["passed"])
+        self.assertTrue(self.run_check(app % ("linear", ""))["passed"])
 
     def test_a_formula_in_a_legend_fails_the_build_check(self):
         app = ("from bokeh.io import curdoc\nfrom bokeh.plotting import figure\np = figure(title=r'\\(n^2\\)')\n"

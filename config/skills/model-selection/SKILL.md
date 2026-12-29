@@ -13,6 +13,9 @@ Start from the output the learner needs, then pick the simplest method that deli
 | A numerical predictor or learned vector field | Regression, neural network, neural ODE |
 | Unknown coefficients of a known law | Parameter inference, least squares, physics-informed fit |
 | A class label | Classifier with a stated decision metric |
+| Groups without labels | Clustering, with a score that needs no labels |
+| The best setting or design | Optimiser, against a known or grid-searched optimum |
+| How a system behaves | Simulation of the known law, checked against a closed form or a conserved quantity |
 
 **Rules.**
 - Never substitute a convenient algorithm for the required output. A neural network is not an interpretable equation.

@@ -15,6 +15,7 @@
         "id": {"type": "string"},
         "type": {"type": "string", "enum": ["slider", "select", "text", "button", "file_input", "toggle", "table"]},
         "label": {"type": "string"},
+        "group": {"type": "string"},
         "hyperparameter": {"type": "string"},
         "default": {"type": ["string", "number", "boolean"]}}}},
       "plots": {"type": "array", "items": {"type": "object", "required": ["id", "role", "question_answered", "kind", "x", "y", "series"], "properties": {

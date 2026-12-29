@@ -77,6 +77,21 @@ MEASURE = r'''() => {
     left_gap: parts.length ? Math.round(Math.min(...parts.map((r) => r.left)) - box.left) : null,
     right_gap: parts.length ? Math.round(box.right - Math.max(...parts.map((r) => r.right))) : null };
 }'''
+# What a tab holds, asked of Bokeh itself: plots without anything in them, and dots a learner can hardly see.
+DATA = r'''(title) => {
+  const docs = (window.Bokeh && window.Bokeh.documents) || [], size = (r) => { const s = r.glyph.size; return typeof s === 'number' ? s : s && s.value; };
+  const parts = (m) => [m, ...m.references()], rows = (r) => { try { return r.data_source.get_length() || 0; } catch { return 1; } };
+  const roots = docs.flatMap((d) => d.roots());
+  for (const from of title ? roots.flatMap(parts).filter((m) => m.type === 'TabPanel' && m.title === title).map((m) => [m]) : [roots]) {
+    const plots = [...new Set(from.flatMap(parts))].filter((m) => m.renderers && m.x_range && m.visible !== false);
+    const drawn = plots.map((p) => ({ title: (p.title && p.title.text) || 'untitled', dots: p.renderers.filter((r) => r.glyph && r.data_source && r.visible !== false) }));
+    return { plots: drawn.length, empty: drawn.filter((p) => p.dots.length && p.dots.every((r) => rows(r) === 0)).map((p) => p.title),
+      small: drawn.flatMap((p) => { const own = p.dots.filter((r) => r.glyph.type === 'Scatter' && rows(r)), all = own.reduce((n, r) => n + rows(r), 0);
+        const line = p.dots.some((r) => r.glyph.type === 'Line' && rows(r));  // a few marks on a curve are no data
+        return own.filter((r) => size(r) < 6 && all <= 2000 && (!line || rows(r) > 20)).slice(0, 1).map((r) => `${p.title}: ${all} dots of ${size(r)}px`); }) };
+  }
+  return null;
+}'''
 from playwright.sync_api import sync_playwright
 
 url, out, titles, browsers = sys.argv[1], Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4])
@@ -138,6 +153,10 @@ with sync_playwright() as p:
             except Exception:
                 result["missing_tabs"].append(title)
                 continue
+        try:  # as it opens, before any button of its own
+            opened = page.evaluate(DATA, title) or {}
+        except Exception:
+            opened = {}
         # Press the tab's actions (Train, Fit, Simulate...) the way a learner would, so plots show results and
         # callbacks run; destructive buttons are left alone.
         pressed = []
@@ -168,6 +187,12 @@ with sync_playwright() as p:
                 pass
         page.set_viewport_size({"width": 1280, "height": 900})
         page.wait_for_timeout(300)
+        try:
+            if title in result.get("layout", {}):
+                result["layout"][title]["opens_empty"] = opened.get("plots") if pressed and len(opened.get("empty", [])) == opened.get("plots") else 0
+                result["layout"][title]["small_dots"] = (page.evaluate(DATA, title) or {}).get("small", [])[:3]
+        except Exception:
+            pass
         name = f"tab-{index + 1}.jpg"
         app.screenshot(path=str(out / name), type="jpeg", quality=70)
         after = f", after pressing {', '.join(pressed)}" if pressed else ""
@@ -338,6 +363,14 @@ def layout_problems(measured: dict) -> list[dict]:
         for key in ("", *WIDTHS):
             for kind, problem in _layout_at(title, m.get(key) or {} if key else m, key):
                 kinds.setdefault(kind, problem)
+        where = f"tab {title}" if title else "Bokeh app"
+        if m.get("opens_empty"):
+            kinds["empty"] = {"where": where, "problem": "The tab opens with empty plots: the learner sees no data until a button is pressed.",
+                              "fix": "Draw the data (or the default result) when the tab opens: fill the sources in `refresh`, which the app calls when a tab opens; the button "
+                                     "adds the model. A tab that needs another tab's result draws the newest run, or the data alone while there is none."}
+        if m.get("small_dots"):
+            kinds["dots"] = {"where": where, "problem": f"The data points are too small to see well ({'; '.join(m['small_dots'])}).",
+                             "fix": "Draw them with draw_points of module_theme, which sizes them by their number, or give them size=8."}
         found += kinds.values()
     return found
 
@@ -352,7 +385,7 @@ def _layout_at(title: str, m: dict, key: str) -> list[tuple[str, dict]]:
             found.append(("squeezed", {"where": where, "problem": f"The plots are squeezed{at}: the widest is {widest}px of the {app}px the app has{root}.",
                           "fix": "Give every container from the root down to the figures sizing_mode=\"stretch_width\": "
                                  "Tabs(..., sizing_mode=\"stretch_width\"), the tab's row and its plot column, and each figure; "
-                                 "only the controls column keeps width=CONTROL_WIDTH."}))
+                                 "only the controls column keeps width=CONTROL_WIDTH (tab_layout and control_panel of module_theme do all this)."}))
         left, right = m.get("left_gap"), m.get("right_gap")
         if app and left is not None and right is not None and abs(left - right) > OFF_CENTER * app:
             side = "left" if left < right else "right"
@@ -369,6 +402,6 @@ def _layout_at(title: str, m: dict, key: str) -> list[tuple[str, dict]]:
                                  "or put diagnostics in a column instead of a row." + culprit}))
         if m.get("cut_controls"):
             found.append(("cut", {"where": where, "problem": f"{m['cut_controls']} control(s) lose their right end{at}: the column is narrower than its widgets with their margins.",
-                          "fix": "Give the controls column width=CONTROL_WIDTH + 20 for widgets of width=CONTROL_WIDTH, "
-                                 "without overflow hidden and without its own sizing_mode."}))
+                          "fix": "Put the controls in control_panel of module_theme, which sizes them. A module without it: width=CONTROL_WIDTH + 20 for widgets "
+                                 "of width=CONTROL_WIDTH, without overflow hidden and without its own sizing_mode."}))
     return found
