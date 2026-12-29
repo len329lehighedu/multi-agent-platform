@@ -256,6 +256,37 @@ class Controls(Module):
         self.assertLess(time.monotonic() - started, 90)
 
 
+class TabToTab(Module):
+    APP = """from bokeh.io import curdoc
+from bokeh.models import Button, Div, TabPanel, Tabs
+storage = {}
+train, show = Button(label="Train"), Div(text="")
+train.on_click(lambda: storage.update(run=TRAINED))
+def opened(attr, old, new):
+    if new == 1:
+        show.text = str(storage.get("run", {"frame": 1})["frame"])
+tabs = Tabs(tabs=[TabPanel(child=train, title="Train forest"), TabPanel(child=show, title="Predict")])
+tabs.on_change("active", opened)
+curdoc().add_root(tabs)
+"""
+
+    def result(self, trained):
+        return run_checks(self.module(tests__test_a=CASE + "    def test_a(self):\n        pass\n", App=self.APP.replace("TRAINED", trained)))
+
+    def test_a_tab_that_breaks_after_another_tabs_button_is_found(self):
+        """Live, 2026-12-29: Predict worked when opened alone and crashed for everybody who had trained first; 44 tests and two reviews passed it."""
+        said = self.result("{'fit': 1}")
+        self.assertFalse(said["passed"])
+        self.assertRegex(said["output"], r"- Tab 'Predict', opened after 'Train' in the tab 'Train forest': KeyError: 'frame' \(App\.py, line \d+, in opened: show\.text")
+        self.assertTrue(self.result("{'frame': 2}")["passed"])
+
+    def test_a_button_that_raises_is_found_and_a_slow_one_is_not_waited_for(self):
+        self.assertIn("- Button 'Train' in the tab 'Train forest': ZeroDivisionError", self.result("1 / 0")["output"])
+        started = time.monotonic()
+        self.assertTrue(self.result("__import__('time').sleep(100)")["passed"])
+        self.assertLess(time.monotonic() - started, 60)
+
+
 class SlowToOpen(Module):
     SLOW = "import time\ntime.sleep(3)\n" + APP
 
@@ -265,6 +296,24 @@ class SlowToOpen(Module):
         self.addCleanup(previews.stop_all)
         info = previews.start("p", module, module.parent / "logs")
         self.assertEqual(info["state"], "running", info)
+
+    def test_a_page_or_a_slider_that_computes_for_long_is_named(self):
+        """Live, 2026-12-29: a tab trained 42 forests before the page was there (39 s) and again at every move of a slider, with all tests passing."""
+        engine = "import time\ndef sweep(seconds):\n    end = time.process_time() + seconds\n    while time.process_time() < end:\n        sum(range(1000))\n"
+        app = ("from bokeh.io import curdoc\nfrom bokeh.models import Slider\nfrom engine import sweep\nsweep({})\ns = Slider(title='Trees', start=1, end=9, value=2)\n"
+               "s.on_change('value', lambda attr, old, new: {})\ncurdoc().add_root(s)\n")
+        test = CASE + "    def test_a(self):\n        pass\n"
+        with mock.patch.object(layout, "WORK_SECONDS", 2.0):
+            slow = run_checks(self.module(engine=engine, App=app.format("4", "None"), tests__test_a=test))["output"]
+            stuck = run_checks(self.module(engine=engine, App=app.format("0", "sweep(1.5)"), tests__test_a=test))
+            fine = run_checks(self.module(engine=engine, App=app.format("0.1", "sweep(0.05)"), tests__test_a=test))
+            waits = run_checks(self.module(engine="import time\nsweep = time.sleep\n", App=app.format("3", "None"), tests__test_a=test))
+        self.assertIn("takes too long to open: a page must be there within 2 s", slow)
+        self.assertIn("Most of it goes to engine.py, line", slow)
+        self.assertFalse(stuck["passed"])
+        self.assertIn("Slider 'Trees' set to 3: the page stands still for more than", stuck["output"])
+        self.assertTrue(fine["passed"], fine["output"])
+        self.assertTrue(waits["passed"], waits["output"])  # a busy computer: the clock ran, the module did not compute
 
     def test_one_that_the_preview_would_give_up_on_fails_the_checks(self):
         module = self.module(App=self.SLOW, tests__test_a=CASE + "    def test_a(self):\n        pass\n")

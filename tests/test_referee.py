@@ -9,6 +9,7 @@ from unittest import mock
 
 from module_platform import build, check_results, test_edits
 from module_platform.domain import RunRecord
+from module_platform.domain import RunRecord
 from module_platform.providers.base import ModelResponse
 from test_build import ENGINE, reply
 from test_criterion import CRITERION_TEST, CriterionScripted, build_with_strict_test, criterion_test, proposal
@@ -208,6 +209,34 @@ class RefereeTests(StoppedHelpers):
                                                 {"criterion_id": "AC9", "statement": "x"}, "odd"], "They differ by the penalty.")
         self.assertEqual([call.args[1:3] for call in flow.amend_criterion.call_args_list], [("AC1", "The two fits agree to 1e-2.")])
         self.assertEqual(known["task_spec"]["acceptance_criteria"], ["as it reads now"])
+
+    def test_a_change_found_fair_is_not_ruled_on_again(self):
+        """Live, 2026-12-29: rulings on tests that were approved a minute before took half of what a feature cost."""
+        case = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertLess({}, 1)\n    def test_b(self):\n        self.assertLess({}, 1)\n"
+        asked = []
+
+        class Tester:
+            def generate(inner, request):
+                names = [line.split()[1] for line in request.messages[0]["content"].splitlines() if line.startswith("Test ") and line.endswith("BEFORE:")]
+                asked.append(names)
+                data = {"message": "Ruled.", "artifact": {"verdicts": [{"test": n, "fair": n == "test_a" or len(asked) > 1, "reason": "because"} for n in names], "advice": ""}}
+                return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+
+        run = RunRecord.create("A change")
+        flow = mock.Mock()
+        flow.orchestrator.store.get.return_value = run
+        flow.providers, flow._provider_id.return_value, flow.decisions.return_value = {"fake": Tester()}, "fake", []
+        builder = build.ModuleBuilder(flow)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(builder, "_code_since", return_value=""):
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "tests" / "test_x.py").write_text(case.format(5, 6))
+            rule = lambda a, b: builder._judge_tests(run.id, Path(folder), {}, {"output": ""}, {"files": [{"path": "tests/test_x.py", "content": case.format(a, b)}]}, every=True)
+            first, second, third, moved = rule(0.5, 0.6), rule(0.5, 0.7), rule(0.5, 0.7), rule(0.9, 0.7)
+        self.assertEqual((first["unfair"], list(first["fair"])), (["test_b"], ["test_a"]))
+        self.assertEqual((second["unfair"], set(second["fair"])), ([], {"test_a", "test_b"}))
+        self.assertEqual((third["unfair"], set(third["fair"])), ([], {"test_a", "test_b"}))
+        self.assertEqual(asked, [["test_a", "test_b"], ["test_b"], ["test_a"]])  # the last: test_a was changed once more
+        self.assertEqual(set(moved["fair"]), {"test_a", "test_b"})
 
     def test_a_support_file_with_the_tolerance_is_seen(self):
         with tempfile.TemporaryDirectory() as folder:

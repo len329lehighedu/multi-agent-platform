@@ -33,7 +33,8 @@ class Combining(Tweaked):
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        data = {"message": "Combined.", "artifact": {"files": [{"path": PATH, "content": answer}], "choices": ["The list holds both parts."]}}
+        files = answer if isinstance(answer, dict) else {PATH: answer}
+        data = {"message": "Combined.", "artifact": {"files": [{"path": path, "content": content} for path, content in files.items()], "choices": ["The list holds both parts."]}}
         return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
 
 
@@ -116,9 +117,32 @@ class ResolveTests(TeamCase):
         bad = BOTH + "\nassert len(ITEMS) == 2\n"
         alice, _ = self.clash(bad, bad, extra=ITEMS_TEST)
         head = git(alice.folder, "rev-parse", "HEAD")
-        refused = alice.team("/resolve", status=409)
-        self.assertFalse(refused["error"]["checks"]["passed"])
-        self.unchanged(alice, head)
+        done = alice.team("/resolve")["done"]  # not a dead end: the Builder goes on from both parts, and nothing is shared before that
+        self.assertFalse(done["checks"]["passed"])
+        self.assertIn("Ask the Builder to fix it before you share", done["message"])
+        self.assertTrue(done["request"])
+        self.assertNotEqual(git(alice.folder, "rev-parse", "HEAD"), head)
+
+    def test_a_test_that_says_mine_is_the_last_is_corrected(self):
+        """Live, 2026-12-29: each of four students' tests said that their own tab was the last, and the agents could not touch that test."""
+        last = ("import unittest\nfrom engine.items import ITEMS\nclass T(unittest.TestCase):\n    def test_items(self):\n        self.assertEqual(ITEMS[-1].__name__, 'bob_part')\n"
+                "    def test_first(self):\n        self.assertEqual(ITEMS[0](), 1)\n")
+        mine_last = BOTH.replace("alice_part, bob_part]", "bob_part, alice_part]")
+        fair = last.replace("assertEqual(ITEMS[-1].__name__, 'bob_part')", "assertIn('bob_part', [i.__name__ for i in ITEMS])")
+        path = "tests/test_items.py"
+        alice, provider = self.clash(mine_last, {PATH: mine_last, path: fair}, extra={path: last})
+        done = alice.team("/resolve")["done"]
+        self.assertTrue(done["checks"]["passed"])
+        self.assertIn(last, provider.asked[1].messages[0]["content"])
+        self.assertEqual((alice.folder / path).read_text(), fair)
+        # A test that comes back without what it checked is put back as it was; the student gets the rest and the change to ask for.
+        for loose in (last.replace("        self.assertEqual(ITEMS[-1].__name__, 'bob_part')\n", "        pass\n"), fair.replace("ITEMS[0](), 1", "1, 1"), last[:last.index("    def test_items")] + "    pass\n"):
+            with self.subTest(loose=loose[-80:]):
+                self.setUp()
+                alice, _ = self.clash(mine_last, {PATH: mine_last, path: loose}, extra={path: last})
+                done = alice.team("/resolve")["done"]
+                self.assertEqual((alice.folder / path).read_text(), last)
+                self.assertIn("Ask the Builder to fix it before you share", done["message"])
 
     def test_nothing_to_resolve_or_unshared_work_is_said_plainly(self):
         alice, _ = self.clash(BOTH)

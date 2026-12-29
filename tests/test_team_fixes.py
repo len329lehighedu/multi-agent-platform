@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from module_platform.layout import find_entry
+from module_platform import team
+from module_platform.layout import CONTROLS_FAIL, find_entry
 from test_module_folders import git
 from test_resolve import ALICE, BOB, BOTH, PATH, START, Combining
 from test_team import TeamCase
@@ -184,16 +185,28 @@ class AgentsCombineOnARedMain(Merging):
         self.assertEqual(len(provider.asked), 1)
         self.assertIn("test_mine", done["message"])
 
-    def test_a_failure_the_combination_made_is_tried_again_and_then_refused(self):
+    def test_a_failure_the_combination_made_is_tried_again_and_then_left_for_the_builder(self):
         bad = BOTH + "\nassert len(ITEMS) == 2\n"
         items = {"tests/test_items.py": test_of("items", 1, "engine.items", "a()")}
         alice, provider = self.clash(bad, bad, **items)
-        refused = alice.team("/resolve", status=409)["error"]
+        done = alice.team("/resolve")["done"]
         self.assertEqual(len(provider.asked), 2)
-        self.assertIn("test_items", refused["message"].partition("Already failing")[0])
-        self.assertNotIn("test_ten", refused["message"].partition("Already failing")[0])
-        self.assertIn("Nothing was changed", refused["message"])
-        self.assertEqual((alice.folder / PATH).read_text(), ALICE)
+        self.assertRegex(done["message"], r"as they did before you combined: test_ten[^.]*\..*Together they fail the module's checks: test_items")
+        self.assertIn("Ask the Builder to fix it before you share", done["message"])
+        self.assertIn("test_items", done["request"])
+        self.assertEqual((alice.folder / PATH).read_text(), bad)
+        self.assertEqual(alice.share([], "Both", 409)["error"]["code"], "checks_failed")  # nothing of it reaches the team
+
+
+class WhatFails(unittest.TestCase):
+    def test_a_tab_that_stops_is_named_as_that(self):
+        """Eve was told that "the checks could not run to the end", when a tab stopped after another one's button (live, 2026-12-29)."""
+        said = lambda output: team.TeamService._failing(Path("nowhere"), {"passed": False, "output": output, "tests": [{"name": "test_a", "where": "T", "status": "ok"}]})
+        with mock.patch.object(team, "opens", return_value={"passed": True}):
+            stops, cut = said(f"{CONTROLS_FAIL}\n- Tab 'Predict', opened after 'Train'"), said("")
+        self.assertIn("going through the tabs", " ".join(stops))
+        self.assertIn("goes from tab to tab", team._repair(stops))
+        self.assertEqual(cut, {team.NOT_RUNNING})
 
 
 class OpenPoints(Merging):

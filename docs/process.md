@@ -138,6 +138,9 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
 - Rollback: before a feature or change writes a file, the platform copies its original into the run's
   records (copy on first write). A failed feature or change puts back exactly those files and removes
   files it created; nothing else is touched.
+- **Used like a person before anybody sees it** (`src/module_platform/layout.py`, the load check): the app is opened, each control is
+  set to another value, each tab's button is pressed and every other tab opened after it. An error on the way, a page that computes for
+  more than 8 seconds before it is there, or a slider that freezes the page fails the checks, with the line it comes from.
 - **Visual review after a build** (`src/module_platform/visual.py`): once the checks pass, a headless
   browser (Playwright with the installed Google Chrome) opens the preview and captures the page and each
   ui_spec tab. Code records what it can tell alone (the app did not render, a tab is missing, console

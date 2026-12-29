@@ -23,6 +23,8 @@ Map every case to criterion IDs: each case lists at least one (an edge case list
 
 **Going from one result to another.** A tab with a run picker gets one `ui_contract` case that fits runs of different kinds (another number of states, an uploaded file), chooses each in turn and presses the action twice with other settings: every time the plot shows the chosen run, and a run or input that fails leaves no old curve. A live tab drew each run correctly once, then kept the last run's curve for every Lorenz run.
 
+**Teammates add tabs at the same time.** A test checks its own part and never the whole module's make-up: `assertIn("Predict", titles)`, not that Predict is the last tab, that there are six tabs, or that the module has exactly these files. Write no criterion that says so either.
+
 **UI edge cases.** Test or predict with no trained model; double click on train; delete the selected run; switch tabs before any run; two sessions do not share state; upload then clear.
 
 A change to the display only needs no `oracle_checks`: leave the list empty rather than invent one. Where a drawn curve is compared with a formula's peak or end point, allow for the step between its points.

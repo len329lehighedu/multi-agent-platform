@@ -153,7 +153,7 @@ def _start_bokeh(page_port: int) -> str:
 def _open_when_ready(url: str, bokeh_url: str) -> None:
     for _ in range(120):
         try:
-            urllib.request.urlopen(bokeh_url, timeout=1)
+            urllib.request.urlopen(bokeh_url.rsplit("/", 1)[0] + "/static/js/bokeh.min.js", timeout=5)  # never the app: each look would build it again
             break
         except OSError:
             time.sleep(0.5)
@@ -215,10 +215,15 @@ COMMANDS_BOKEH_ONLY = _COMMANDS_INSTALL + '''2. Start it (opens your browser; Ct
 
 # The platform's flask_app.py starts the Bokeh server itself; older or hand-written ones do not.
 SELF_START_MARK = "def _start_bokeh("
+# The start script asked the app itself, with one second for the answer and 120 tries, and Bokeh builds the whole app for each: a module that needed seven
+# seconds to open stayed blank for minutes (live, 2026-12-29). The line is put right in modules that have it.
+ASKS_THE_APP = "            urllib.request.urlopen(bokeh_url, timeout=1)\n"
+ASKS_THE_SERVER = next(line for line in FLASK_APP.splitlines(keepends=True) if "/static/js/bokeh.min.js" in line)
 
 
 def scaffold(module: Path) -> list[str]:
-    """Write the boilerplate files a module is missing. Returns the paths written; existing files are never replaced.
+    """Write the boilerplate files a module is missing. Returns the paths written; existing files are never replaced (one faulty line of
+    an earlier start script is).
 
     A module with a page gets `flask_app.py` (which also starts the Bokeh server) and `command.txt`;
     a module without one gets only `command.txt`, so it is never given files it cannot use."""
@@ -233,6 +238,9 @@ def scaffold(module: Path) -> list[str]:
     if page and not (module / "flask_app.py").exists():
         (module / "flask_app.py").write_text(FLASK_APP.replace("{entry}", entry).replace("{stem}", Path(entry).stem), encoding="utf-8", newline="\n")
         written.append("flask_app.py")
+    elif (module / "flask_app.py").is_file() and ASKS_THE_APP in (text := (module / "flask_app.py").read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")):
+        (module / "flask_app.py").write_text(text.replace(ASKS_THE_APP, ASKS_THE_SERVER), encoding="utf-8", newline="\n")
+        written.append("flask_app.py")
     if not (module / "command.txt").exists():
         if not page:
             text = COMMANDS_BOKEH_ONLY.replace("{entry}", "." if entry == LEGACY_ENTRY else entry)
@@ -246,9 +254,10 @@ def scaffold(module: Path) -> list[str]:
 
 
 OPEN_SECONDS = 60.0  # Bokeh runs the app again for every visitor, and the preview waits this long for it
+WORK_SECONDS = 8.0  # of computing before the page is there; the time of the processor or of the clock, whichever is less, so a busy computer blames nobody
 OPENS_WITH_FAULTS = 3  # exit code of the check below: the app opens, but the printed controls do not work
-CONTROLS_STEP = "the controls"
-CONTROLS_FAIL = "The app opens, but using these controls raises an error, so nothing happens when a learner changes them:"
+CONTROLS_STEP = ("the controls", "the tabs one after another")
+CONTROLS_FAIL = "The app opens, but these controls do not work for a learner who changes them:"
 
 # Runs in a subprocess with the module folder as argv[1] and the entry file as argv[2]. The "[platform step]" lines say what
 # it was doing when it did not come back.
@@ -265,8 +274,29 @@ module, entry = Path(sys.argv[1]), sys.argv[2]
 def step(name):
     print("[platform step] " + name, file=sys.stderr, flush=True)
 
+seen, spent = {}, lambda: (time.monotonic(), time.process_time())
+
+def worked(since):
+    return min(now - then for now, then in zip(spent(), since))
+
+def look():  # where in the module's own files the time goes
+    while True:
+        time.sleep(0.2)
+        frame, own = sys._current_frames().get(threading.main_thread().ident), []
+        while frame is not None:
+            name = frame.f_code.co_filename
+            if name.startswith(str(module)) and Path(name).name not in ("module_tabs.py", "flask_app.py", entry):
+                own.append(f"{Path(name).relative_to(module).as_posix()}, line {frame.f_lineno}, in {frame.f_code.co_name}")
+            frame = frame.f_back
+        if own:
+            seen[tuple(own[:3])] = seen.get(tuple(own[:3]), 0) + 1
+
+def busiest():
+    return " Most of it goes to " + ", called from ".join(max(seen, key=seen.get)) + "." if seen else ""
+
+threading.Thread(target=look, daemon=True).start()
 step(entry)
-began = time.monotonic()
+began = spent()
 from bokeh.application import Application
 if entry == "main.py":
     from bokeh.application.handlers.directory import DirectoryHandler
@@ -279,10 +309,11 @@ if handler.failed:
     print(f"The module's {entry} failed to load as a Bokeh app: " + str(handler.error))
     print((handler.error_detail or "")[-1500:])
     sys.exit(1)
-took, most = time.monotonic() - began, float(os.environ.get("FOUNDRY_OPEN_SECONDS", "60"))
-if took > most:
-    print(f"The module's {entry} takes too long to open: a page must be there within {most:.0f} s, and Bokeh runs {entry} again for every visitor. "
-          f"Compute the default result once and keep it (a cached function), make it smaller, or compute it when a button is pressed. It took {took:.0f} s.")
+took, most, work = time.monotonic() - began[0], float(os.environ.get("FOUNDRY_OPEN_SECONDS", "60")), float(os.environ.get("FOUNDRY_WORK_SECONDS", "8"))
+if took > most or worked(began) > work:
+    print(f"The module's {entry} takes too long to open: a page must be there within {min(most, work):.0f} s, and Bokeh runs {entry} again for every visitor. It took {took:.0f} s."
+          f"{busiest()} A tab's layout function computes nothing: its `refresh` runs when the tab is opened, and draws the data with a small default result (fewer trees, epochs, "
+          "settings or a sample of the rows, named in the status line); the full computation runs when its button is pressed and is kept for the next time (a cached function).")
     sys.exit(1)
 
 # A colour read from a column of numbers (`color="density"`) passes every test, then BokehJS throws "invalid color
@@ -413,9 +444,16 @@ if (module / "flask_app.py").is_file():
 step("the controls")
 from bokeh.models import (Checkbox, CheckboxButtonGroup, CheckboxGroup, RadioButtonGroup, RadioGroup, RangeSlider, Select, Slider, Spinner, Switch, Widget)
 
-SECONDS, faults = 5, []
+SECONDS, faults, trying = 5, [], []
+
+def slow():
+    if trying and worked(trying[1]) > work / 2:
+        faults.append(f"- {trying[0]}: the page stands still for more than {worked(trying[1]):.0f} s at every change.{busiest()} Let it only set the value, with a status "
+                      "line that says so, and compute when a button is pressed; or draw from results that are there already.")
+    trying.clear()
 
 def leave():  # a slow callback, or a thread that one started, is not waited for
+    slow()
     if faults:
         print("CONTROLS_FAIL", *faults, sep=chr(10))
     sys.stdout.flush()
@@ -467,20 +505,63 @@ for w in [w for kind in kinds for w in doc.select({"type": kind})]:
         continue
     if value is None:
         continue
+    label = getattr(w, "title", "") or getattr(w, "label", "") or getattr(w, "name", "") or ", ".join(map(str, getattr(w, "labels", [])[:3])) or "without a title"
     try:
+        seen.clear()
+        trying[:] = [f"{type(w).__name__} '{label}' set to {value!r}", spent()]
         set_to(w, name, value)
+        slow()
         set_to(w, name, old)
     except Exception as error:
         own = [f for f in traceback.extract_tb(error.__traceback__) if not any(part in f.filename for part in ("site-packages", "/lib/python", os.sep + "Lib" + os.sep, "<"))]
         if not own:
             continue  # nothing of the module's own is in it
-        label = getattr(w, "title", "") or getattr(w, "label", "") or getattr(w, "name", "") or ", ".join(map(str, getattr(w, "labels", [])[:3])) or "without a title"
         place = f"{'/'.join(Path(own[-1].filename).parts[-2:])}, line {own[-1].lineno}, in {own[-1].name}: {own[-1].line}"
         faults.append(f"- {type(w).__name__} '{label}' set to {value!r}: {type(error).__name__}: {str(error)[:300]} ({place})")
         try:
             set_to(w, name, old)  # the next control is tried on the app as it was
         except Exception:
             pass
+
+# A learner goes from tab to tab: "Predict" opened alone, and crashed for everybody who had trained a model first, with every test passing (live,
+# 2026-12-29). Each tab's buttons are pressed once, and after each every other tab is opened, for a few seconds in all.
+trying.clear()
+watch.cancel()
+step("the tabs one after another")
+from bokeh.events import ButtonClick
+from bokeh.models import Button, Tabs
+watch = threading.Timer(3 * SECONDS, leave)
+watch.daemon = True
+watch.start()
+places = lambda error: [f for f in traceback.extract_tb(error.__traceback__) if f.filename.startswith(str(module))]
+tabs = next(iter(sorted(doc.select({"type": Tabs}), key=lambda t: -len(t.tabs))), None)
+told = set()
+
+def tell(what, error):
+    own = places(error)
+    where = own and f"{Path(own[-1].filename).relative_to(module).as_posix()}, line {own[-1].lineno}, in {own[-1].name}: {own[-1].line}"
+    if own and (where, type(error)) not in told and len(faults) < 6:
+        told.add((where, type(error)))
+        faults.append(f"- {what}: {type(error).__name__}: {str(error)[:300]} ({where})")
+
+for at, panel in enumerate(tabs.tabs if tabs else []):
+    for button in panel.child.select({"type": Button}):
+        if button.disabled or button.id in hidden or not button._event_callbacks.get("button_click"):
+            continue
+        try:
+            tabs.set_from_json("active", at)
+            button._trigger_event(ButtonClick(button))
+        except Exception as error:
+            tell(f"Button '{button.label}' in the tab '{panel.title}'", error)
+            continue
+        came = ""
+        for to, other_panel in enumerate(tabs.tabs):
+            try:
+                if to != at:
+                    tabs.set_from_json("active", to)
+            except Exception as error:
+                tell(f"Tab '{other_panel.title}', opened after '{button.label}' in the tab '{panel.title}'{came}", error)
+            came = f" and the tab '{other_panel.title}'" if to != at else came
 leave()
 """.replace("CONTROLS_FAIL", CONTROLS_FAIL)
 

@@ -59,6 +59,7 @@ class RemovedTests(unittest.TestCase):
             return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
 
         self.builder = build.ModuleBuilder.__new__(build.ModuleBuilder)
+        self.builder._fair = {}
         self.builder.store = SimpleNamespace(get=lambda _id: self.run_, save=lambda _run: None)
         self.builder.w = SimpleNamespace(providers={"p": SimpleNamespace(generate=generate)}, _provider_id=lambda run: "p", decisions=lambda run: [])
         self.builder._emit = lambda run_id, kind, data: self.run_.append_event(kind, data)

@@ -45,8 +45,12 @@ def wanted(reply: dict, asker: str) -> tuple[str, str] | None:
 
 
 def agreed(run) -> list[str]:
-    """What colleagues settled among themselves, for every later step."""
-    return [f"{e.data['to']} to {e.data['from']}: {e.data['decided']}" for e in run.events if e.type == "team.answered" and e.data.get("decided")]
+    """What colleagues settled among themselves, for every later step. What was said during a repair ("it blocks 11 tests", "it stays at 6 of 10") is
+    about the code of that moment and ends when the checks pass: the Project Manager sent repaired work back for it, twice in one run (live, 2026-12-29)."""
+    built = next((e.sequence for e in run.events if e.type == "plan.approved"), None)
+    passed = max((e.sequence for e in run.events if e.type == "build.checks" and e.data.get("passed")), default=-1)
+    return [f"{e.data['to']} to {e.data['from']}: {e.data['decided']}" for e in run.events if e.type == "team.answered" and e.data.get("decided")
+            and (e.sequence > passed or (built is not None and e.sequence < built))]
 
 
 def asked_so_far(run, asker: str | None = None, step=None) -> int:
@@ -142,6 +146,7 @@ def _correct(workflow, run_id: str, to: str, name: str, corrected: dict, asker: 
     new = {**known[name], **{key: value for key, value in corrected.items() if key in fields}}
     changed = [key for key in new if new[key] != known[name].get(key)]
     step = next(step for step in STEPS if step.artifact == name)
+    workflow.schemas.settle(name, new)
     checks.tidy_names(name, new)
     existing = workflow._existing(run)
     if not changed:

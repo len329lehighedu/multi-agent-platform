@@ -17,6 +17,7 @@ import textwrap
 from html.parser import HTMLParser
 from pathlib import Path
 
+from . import test_edits
 from .providers.base import ModelRequest
 from .workflow import parse_agent_reply
 
@@ -29,6 +30,9 @@ started from (START) and what each made of it (MINE and THEIRS).
 - Where they changed the very same thing in different ways, choose the version that fits the rest of the code and the purpose in the
   commit messages, and say so in `choices`, so the people can object. Never invent a third behaviour.
 - Update what depends on both, for example a count, a list or an import. Change nothing else.
+- After a failed check you may also get a test file, where START, MINE and THEIRS are the same. A test may have said something about the whole module that is no longer
+  so since the other's part came in (which tab is the last, how many there are): correct that line so that the test still checks its own part as strictly, and name it in
+  `choices`. Where the test is right, repair the code and return the test file as it is. Never remove a test.
 Reply with one JSON object and nothing else:
 {"message": "at most 40 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
   "files": [{"path": "as given", "content": "the complete combined file"}],
@@ -68,6 +72,14 @@ def lost(path: str, start: str, mine: str, theirs: str, combined: str) -> list[s
         if len(added) >= 4 and len(kept) < len(added) / 2:
             errors.append(f"{path}: most of what {who} added is missing (kept {len(kept)} of {len(added)} lines)")
     return errors
+
+
+def same_test(before: str, after: str, broken: set[str]) -> bool:
+    """A test file that came back may differ in the tests that fail, with no fewer assertions; everything else in it is as it was."""
+    changed = test_edits.changed_tests(before, after, None)
+    count = lambda text: len(re.findall(r"\bassert|\.fail\(", text))
+    return (all(c["test"] in broken and not c.get("broken") and not c["after"].startswith("(re") and count(c["after"]) >= count(c["before"]) for c in changed)
+            and test_edits.test_names(before) <= test_edits.test_names(after))
 
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
@@ -187,6 +199,7 @@ def ask(provider, project_id: str, files: list[dict], history: str, failure: str
         artifact = parse_agent_reply(response).get("artifact")
         artifact = artifact if isinstance(artifact, dict) else {}
         combined = {f["path"]: f["content"] for f in artifact.get("files", []) if isinstance(f, dict) and isinstance(f.get("content"), str) and "path" in f}
+        combined = {**{f["path"]: f["start"] for f in files if f["start"] == f["mine"] == f["theirs"]}, **combined}  # a test it left alone
         choices = [str(c)[:300] for c in artifact.get("choices", []) if str(c).strip()][:8]
         errors = [f"{f['path']}: the combined file is missing" for f in files if f["path"] not in combined]
         for f in files:

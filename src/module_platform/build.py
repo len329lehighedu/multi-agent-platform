@@ -182,6 +182,7 @@ for the code that does it, in every place the user named. It is delivered only w
 redraws, a button that starts something). Missing means: not in the code, only in a comment or a text, or done in one of two places asked for. Judge what was
 asked, not how you would have done it; a thing the module had already is delivered. Name everything that is missing now: a gap you see only the next
 time costs another round. The tests and their data are the Tester's: you get their result, not their files, and a test, a fixture or a limit in a test is never what is missing.
+The module loads and those tests ran on it, so an import or a name that a diff does not show is there: name what you see is absent, never what you would like confirmed.
 Reply with one JSON object and nothing else:
 {"message": "one short sentence", "question": null, "handoff_summary": "one short sentence", "artifact": {"missing": ["one line for each thing that is missing: what, and in which file it belongs; [] when all is delivered"]}}
 """
@@ -249,6 +250,7 @@ class ModuleBuilder:
         self._shown: dict[str, dict] = {}  # run -> the files as the Builder saw them, until its answer is written
         self._ends: dict[str, list] = {}  # run -> the module's loose ends before this work (see loose_ends)
         self._controls: dict[str, dict] = {}  # run -> the controls the module had before this work (see drawn.controls)
+        self._fair: dict[str, dict] = {}  # run -> the changes of tests that the Tester found fair, as they were then
         self._refused: dict[str, list[str]] = {}  # run -> what the Project Manager found missing at its last look
         self._left: dict[str, list[str]] = {}  # run -> what the Builder's last answer says is still missing
 
@@ -1746,6 +1748,14 @@ class ModuleBuilder:
                       "reason": f"{', '.join(paths)} would no longer parse", "advice": "Return the whole file as valid Python."}
             self._emit(run_id, "tests.judged", {"tests": ruling["unfair"], **ruling})
             return ruling
+        # The strong model ruled up to three times in one repair on tests it had found fair already, for half of what a feature cost (live, 2026-12-29).
+        found_fair, key = self._fair.setdefault(run_id, {}), lambda c: (c["path"], c["test"], c["before"], c["after"])
+        approved = {c["test"]: found_fair[key(c)] for c in changes if key(c) in found_fair}
+        everything, changes = changes, [c for c in changes if key(c) not in found_fair]
+        if not changes:
+            ruling = {"unfair": [], "paths": [], "reason": "found fair already", "advice": "", "fair": approved}
+            self._emit(run_id, "tests.judged", {"tests": list(approved), **ruling})
+            return ruling
         shown = {c["test"]: _shown_change(c) for c in changes}
         too_long = [name for name, text in shown.items() if len(text) > JUDGED_CHARS]  # never ruled on unseen
         # With one failing test there is no digest line, only its block: the referee once ruled "the measured gap is not given".
@@ -1831,8 +1841,10 @@ class ModuleBuilder:
                            for name in (unfair or names))
         ruling = {"unfair": unfair, "paths": sorted({c["path"] for c in changes if c["test"] in unfair}), "reason": reason,
                   "advice": str(artifact.get("advice") or "")[:500] if unfair else "",
-                  "fair": {name: str(verdicts[name].get("reason") or "")[:300] for name in names if name not in unfair}}
-        self._emit(run_id, "tests.judged", {"tests": names, **ruling})
+                  "fair": {**{name: why for name, why in approved.items() if name not in unfair},
+                           **{name: str(verdicts[name].get("reason") or "")[:300] for name in names if name not in unfair}}}
+        found_fair.update({key(c): ruling["fair"][c["test"]] for c in everything if c["test"] in ruling["fair"]})
+        self._emit(run_id, "tests.judged", {"tests": [*names, *approved], **ruling})
         if not unfair:
             self._correct_estimates(run_id, known, artifact.get("criteria"), reason)
         return ruling
@@ -2652,7 +2664,10 @@ class ModuleBuilder:
             files = {item["path"] for item in module_files(module) if item["path"].startswith(("tabs/", "engine/", "templates/fragment/"))}
             done = self._files_block(module, files)[:120_000] if files else ""
         agreed = brief.confirmed(run) if request.strip() == run.goal.strip() else None
-        request = "\n\n".join(dict.fromkeys(part for part in (request.strip(), brief.compact(agreed) if agreed else "", self._asked(run)) if part))
+        # What was settled while planning is in the module since the build, not in the diff of a later change: it was asked for once more (live, 2026-12-29).
+        start = delivery.work_start(run)
+        settled = delivery.asked(run) if start is not None and start.type == "revision.requested" else self._asked(run)
+        request = "\n\n".join(dict.fromkeys(part for part in (request.strip(), brief.compact(agreed) if agreed else "", settled) if part))
         if not request.strip() or not done.strip():
             return []
         self._emit(run_id, "agent.started", {"agent_id": MANAGER, "step": "acceptance", "skills": [], "references": [], "prompt_tokens_est": (len(ACCEPT_FORMAT) + len(done)) // 4})

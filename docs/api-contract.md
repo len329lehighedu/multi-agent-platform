@@ -332,8 +332,9 @@ member's own git identity and sign-in; it never asks for a password or token, ne
 - `POST .../team/resolve`: both changed the same lines (`actions.resolve.ok`). In a copy of the repository, files where both only
   added something whole (functions, imported names, parts of a page) are combined by code; for the others an agent on the strong model
   combines the versions of each conflicted file; code checks that nothing either side added is missing, and the module's checks run
-  there. Only when they fail nothing that the team's version and the member's own did not already fail does the member's folder take the merge over; `done.choices` says where one version had to win.
-  Otherwise 409 `cannot_resolve` and nothing changed.
+  there. When the two together fail a check that each passed alone, the agent tries once more and may then also correct the test that fails (a test that says "my tab is the last one").
+  The member's folder takes the merge over; `done.choices` says where one version had to win, `done.failing` and `done.request` what is left for the
+  Builder, as for `combine`. Otherwise 409 `cannot_resolve` and nothing changed.
 - `POST .../team/share` `{"message", "paths", "mode"?, "title"?, "description"?, "share_anyway"?}`: runs the module's checks (a failure the
   team's version does not have: 409 `checks_failed` with `failing`, nothing shared; points the last build handed over open: 409
   `open_points` with `open`, until sent again with `share_anyway: true`; both kinds of known failures are named in the commit message and the

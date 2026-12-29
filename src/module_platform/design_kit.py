@@ -180,8 +180,8 @@ import re
 
 from bokeh.core.properties import value
 from bokeh.layouts import column, row
-from bokeh.models import (CategoricalAxis, CheckboxButtonGroup, Column, ColumnDataSource, DataRange1d, DataTable, DatetimeAxis, Div, HoverTool, LayoutDOM, Legend,
-                          LegendItem, Plot, RadioButtonGroup, Range1d, Row, TableColumn)
+from bokeh.models import (AbstractSlider, CategoricalAxis, CheckboxButtonGroup, Column, ColumnDataSource, DataRange1d, DataTable, DatetimeAxis, Div, HoverTool,
+                          LayoutDOM, Legend, LegendItem, Plot, RadioButtonGroup, Range1d, Row, Scatter, Slope, TableColumn)
 from bokeh.themes import Theme
 
 CONTROL_WIDTH = 300       # the control panel at the left of every tab
@@ -462,10 +462,14 @@ def facts_table(values: dict, name: str = "", value: str = "Value") -> DataTable
         if not {"name", "value"} <= set(new) and len(new) >= 2:
             names, results = list(new.values())[:2]
             source.data = facts(dict(zip(map(str, names), results)))
+        elif table.height == tall(old):  # it grows with its rows, up to ten; a height that was set stays
+            table.height = tall(new)
 
+    tall = lambda data: 30 + 26 * min(max(len(data.get("name", [])), 1), max(len(values), 10))
+    table = DataTable(source=source, index_position=None, height=tall(source.data), sizing_mode="stretch_width",
+                      columns=[TableColumn(field="name", title=name), TableColumn(field="value", title=value)])
     source.on_change("data", named)
-    return DataTable(source=source, index_position=None, height=30 + 26 * max(len(values), 1), sizing_mode="stretch_width",
-                     columns=[TableColumn(field="name", title=name), TableColumn(field="value", title=value)])
+    return table
 
 
 # -- the tab as one control panel beside its plots --------------------------------
@@ -489,6 +493,8 @@ def control_panel(*groups) -> LayoutDOM:
             part.width = inner + (10 if isinstance(part, Row) else 0)  # the margins of the buttons in it
             if isinstance(part, DataTable) and part.height == 400:
                 part.height = 160
+            if isinstance(part, AbstractSlider):  # Bokeh keeps the title on one line, and a long one ran out of the panel
+                part.stylesheets = [*part.stylesheets, ".bk-slider-title { white-space: normal; }"]
             if isinstance(part, (RadioButtonGroup, CheckboxButtonGroup)):
                 part.stylesheets = [*part.stylesheets, ":host .bk-btn-group { flex-wrap: wrap; }"]
             for child in part.children if isinstance(part, Row) else []:  # buttons side by side share the width
@@ -503,6 +509,23 @@ def control_panel(*groups) -> LayoutDOM:
 
 
 ALONG = re.compile(r"\\b(time|date|day|days|hours?|minutes?|seconds?|months?|years?|epochs?|iterations?|steps?|t)\\b", re.I)
+
+
+PREDICTED, MEASURED = re.compile(r"predict|fitted", re.I), re.compile(r"measured|actual|observed|\\btrue\\b", re.I)
+
+
+def _parity(part) -> None:
+    """Predicted against measured is read against the line y = x, where a perfect prediction lies: added where the plot is only dots."""
+    if not isinstance(part, Plot):
+        return
+    labels = [" ".join(str(getattr(axis, "axis_label", None) or "") for axis in side) for side in (part.below, part.left)]
+    if not any(PREDICTED.search(a) and MEASURED.search(b) and not re.search("predict|fitted|residual|error", b, re.I) for a, b in (labels, labels[::-1])):
+        return
+    if any(isinstance(axis, CategoricalAxis) for axis in [*part.below, *part.left]) or not all(isinstance(getattr(r, "glyph", None), Scatter) for r in part.renderers):
+        return  # a table of classes, or a plot with a line of its own
+    if not part.renderers or any(isinstance(item, Slope) for item in part.center):
+        return
+    part.add_layout(Slope(gradient=1, y_intercept=0, line_color="#2c3e50", line_dash="dashed", line_width=2))
 
 
 def _series(part) -> bool:
@@ -598,6 +621,9 @@ def tab_layout(panel, main, *args, below=(), intro: str = "") -> LayoutDOM:
     panel = control_panel(panel) if isinstance(panel, (list, tuple, dict)) else panel
     parts = [part for part in (_flat(main) if isinstance(main, (list, tuple)) else _kids(main) if isinstance(main, Row) else [main]) if part is not None]
     plots = [part for part in parts if not isinstance(part, str) and _has_plot(part)]
+    for part in [*plots, *(part for part in _flat(after) if not isinstance(part, str))]:
+        for plot in part.select({"type": Plot}):
+            _parity(plot)
     texts = [part for part in parts if part not in plots and (isinstance(part, (str, Div)))]
     tables = [part for part in parts if part not in plots and part not in texts]
     tall = f"clamp({MAIN_HEIGHT}px, {'56vh' if after else '100vh - 170px'}, 760px)"
@@ -706,6 +732,7 @@ KIT_FILES = {"templates/base.html": BASE_HTML, "static/css/module.css": MODULE_C
 # Every module_theme.py this kit wrote before the present one (sha256 of the text with LF ends). When MODULE_THEME changes, add
 # the hash it had: tests/test_design_kit_versions.py says so and prints it.
 EARLIER_THEMES = {
+    "5ace20cceba593d1",
     "4200bb6844c25792", "8473830cc270cb38", "1adef48cfd2189a4", "9b78a4c85ee57bb8",
     "5b40862857c945b1", "b9a6f813760420ea",
 }

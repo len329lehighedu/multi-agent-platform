@@ -123,6 +123,21 @@ class Planning(Helpers):
             self.assertEqual(sum(e["type"] == "team.asked" for e in run["events"]), colleagues.PER_STEP)
             self.assertNotEqual(run["status"], "active")
 
+    def test_what_was_said_during_a_repair_ends_when_the_checks_pass(self):
+        """Live, 2026-12-29: "the error blocks 11 tests" stayed a settled decision, and the Project Manager sent repaired work back for it."""
+        from module_platform.domain import RunRecord
+        run = RunRecord.create("Add a tab")
+        said = lambda text: run.append_event("team.answered", {"from": "builder", "to": "tester", "decided": text})
+        said("one slider per flow")
+        run.append_event("plan.approved", {})
+        run.append_event("build.checks", {"passed": False})
+        said("the scatter error blocks 11 tests")
+        self.assertEqual(len(colleagues.agreed(run)), 2)
+        run.append_event("build.checks", {"passed": True})
+        self.assertEqual(colleagues.agreed(run), ["tester to builder: one slider per flow"])
+        said("the marks are grey")
+        self.assertEqual([line.split(": ")[1] for line in colleagues.agreed(run)], ["one slider per flow", "the marks are grey"])
+
     def test_who_can_be_asked(self):
         ask = lambda to, question="why?": colleagues.wanted({"ask_colleague": {"to": to, "question": question}}, "builder")
         self.assertEqual(ask("Project Manager"), ("project_manager", "why?"))

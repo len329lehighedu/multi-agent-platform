@@ -40,6 +40,13 @@ class ArtifactSchemas:
         _check(self._schemas[name], data, name, errors)
         return errors
 
+    def settle(self, name: str, data) -> list[str]:
+        """What a schema settles by itself: a required value that was left out and has a default, and a label outside a list that has `other`.
+        Four plans of four were written again for a tag such as "random_forest" (live, 2026-12-28). Returns what changed."""
+        changes: list[str] = []
+        _settle(self._schemas[name], data, name, changes)
+        return changes
+
     def describe(self, name: str, omit: tuple[str, ...] = ()) -> str:
         """Compact, token-cheap description of a schema for the prompt, without the top-level fields in `omit`."""
         lines: list[str] = []
@@ -52,6 +59,31 @@ def _matches(kind: str, value) -> bool:
     if kind in ("integer", "number") and isinstance(value, bool):
         return False
     return isinstance(value, _TYPES[kind])
+
+
+def _default(schema: dict):
+    """The value a schema gives by itself, None when it gives none."""
+    if schema.get("type") != "object":
+        return schema.get("default")
+    fields = {key: _default(schema.get("properties", {}).get(key, {})) for key in schema.get("required", [])}
+    return fields if fields and None not in fields.values() else None
+
+
+def _settle(schema: dict, value, path: str, changes: list[str]) -> None:
+    if isinstance(value, dict):
+        for key, sub in schema.get("properties", {}).items():
+            if value.get(key) is None and key in schema.get("required", []) and _default(sub) is not None:
+                value[key] = _default(sub)
+                changes.append(f"{path}.{key}: {value[key]}, as usual")
+            _settle(sub, value.get(key), f"{path}.{key}", changes)
+    elif isinstance(value, list):
+        labels = schema.get("items", {}).get("enum", [])
+        if "other" in labels and any(item not in labels for item in value):
+            known = [name for name in dict.fromkeys(re.sub(r"[\s-]+", "_", str(item).strip().lower()) for item in value) if name in labels]
+            changes.append(f"{path}: kept {', '.join(known) or 'other'} of {', '.join(map(str, value))[:200]}")
+            value[:] = known or ["other"]
+        for item in value:
+            _settle(schema.get("items", {}), item, f"{path}[]", changes)
 
 
 def _check(schema: dict, value, path: str, errors: list[str]) -> None:

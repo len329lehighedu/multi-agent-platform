@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from module_platform import healing
@@ -115,6 +116,23 @@ class HealingRules(unittest.TestCase):
         design = {"files": [{"path": "data/", "role": "data"}, {"path": "engine/model.py", "role": "engine"}]}
         checks.tidy_names("design_spec", design)
         self.assertEqual([f["path"] for f in design["files"]], ["engine/model.py"])
+
+    def test_what_a_schema_settles_by_itself_costs_no_second_answer(self):
+        """Live, 2026-12-28: the plans of four students of four were written again for a tag outside the list, one also for the repair budget."""
+        from module_platform import artifacts as checks
+        schemas = checks.ArtifactSchemas.load(Path(__file__).parents[1] / "config" / "schemas")
+        spec = {"tags": ["random_forest", "Regression", "time series", "regression"], "constraints": {}, "title": "Forest"}
+        self.assertIn("task_spec.tags: kept regression, time_series", " ".join(schemas.settle("task_spec", spec)))
+        self.assertEqual((spec["tags"], spec["budget"]), (["regression", "time_series"], {"max_repair_cycles": 2}))
+        errors = " ".join(schemas.validate("task_spec", spec))
+        self.assertNotIn("tags", errors)
+        self.assertNotIn("budget", errors)
+        self.assertIn("task_spec.learning_objectives: missing", errors)  # what only the agent can say is still asked for
+        spec = {"tags": ["random_forest"]}
+        schemas.settle("task_spec", spec)
+        self.assertEqual(spec["tags"], ["other"])
+        for odd in (None, [], "x", {"tags": "regression"}, {"tags": [["a"], None]}):
+            schemas.settle("task_spec", odd)
 
     def test_moving_a_failing_criterion_tests_seed_or_threshold_is_caught(self):
         from module_platform import artifacts as checks

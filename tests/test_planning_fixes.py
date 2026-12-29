@@ -291,7 +291,7 @@ class UsablePlans(PlanCase):
             return lambda data, call: change(data["artifact"])
 
         faults = {
-            "task_spec": lambda a: (a.pop("budget"), a.update(tags=["magic", "time_series"], learner_audience=None)),
+            "task_spec": lambda a: (a.pop("title"), a.update(tags=["magic", "time_series"], learner_audience=None)),
             "research_brief": lambda a: (a.pop("oracle"), a.update(covers=[])),
             "ui_spec": lambda a: a["sections"][0].update(outline=["only one"], purpose=""),
             "design_spec": lambda a: (a["criteria_map"].pop(), a["files"].append({"path": "../x.py", "role": "engine", "responsibility": "outside"})),
@@ -305,7 +305,7 @@ class UsablePlans(PlanCase):
         for expected in ("The research brief names no independent check for AC1.",
                          "left out: ../x.py", "Algorithm: " + BRIEF["method"]["name"], "- AC5: "):
             self.assertIn(expected, text)
-        self.assertRegex(text, r"The task spec leaves these open: .*budget")
+        self.assertRegex(text, r"The task spec leaves these open: .*title")
         client.post(f"/api/v1/runs/{run_id}/approve")
         built = self.wait_settled(client, run_id)
         self.assertIn("build.completed", [e["type"] for e in built["events"]], built["events"][-1])

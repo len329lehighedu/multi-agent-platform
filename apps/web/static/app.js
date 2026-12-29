@@ -552,6 +552,11 @@ async function loadRun() {
 
 const STOPPED = { title: 'The agents stopped', reason: 'Your request and the work accepted so far are kept.', actions: [] };
 
+function setStopping(on) {
+  $('#stop-run').disabled = on;
+  $('#stop-run').textContent = on ? 'Stopping…' : 'Stop the agents';
+}
+
 function setPhase(phase, hint = '') {
   state.phase = phase;
   if (phase !== 'running') setWorking(null, false); // nobody works while the run waits, stops or is done
@@ -560,8 +565,8 @@ function setPhase(phase, hint = '') {
   state.pendingFailure = null;
   const locked = phase === 'running' || phase === 'plan' || phase === 'criterion';
   $('#criterion-box').hidden = phase !== 'criterion';
-  $('#stop-run').hidden = phase !== 'running' || !state.runId;
-  $('#stop-run').disabled = false;
+  $('#stop-run').hidden = phase !== 'running'; // a new request has no run id yet when it starts
+  setStopping(false);
   $('#prompt').disabled = locked;
   $('#send').disabled = locked;
   $('#plan-gate').hidden = phase !== 'plan';
@@ -1321,9 +1326,9 @@ function handle(event) {
       break;
     }
     case 'run.stopping':
-      $('#stop-run').disabled = true;
+      setStopping(true);
       setRunStatus('Stopping. The agents finish what they are in the middle of…');
-      addTimeline('You stopped the agents', 'amber');
+      addTimeline('Stopping: the agents finish the answer they are writing', 'amber');
       break;
     case 'run.interrupted':
       if (data.by === 'user') {
@@ -3561,12 +3566,13 @@ async function init() {
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#run-pick')) showRunMenu(false); });
   $('#run-pick').addEventListener('focusout', (e) => { if (e.relatedTarget && !e.relatedTarget.closest('#run-pick')) showRunMenu(false); });
   $('#stop-run').addEventListener('click', async () => {
+    if (!state.runId) return;
     if (!confirm('Stop the agents?\n\nThey stop after the step they are in. Your module goes back to how it was before this request, and you can keep going later.')) return;
-    $('#stop-run').disabled = true;
+    setStopping(true);
     try {
       await api(`/api/v1/runs/${state.runId}/stop`, { method: 'POST' });
     } catch (error) {
-      $('#stop-run').disabled = false;
+      setStopping(false);
       setRunStatus(error.message);
     }
   });

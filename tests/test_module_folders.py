@@ -232,6 +232,38 @@ class FlaskAppTests(unittest.TestCase):
         with self.assertRaises(OSError):
             urllib.request.urlopen(app_url.group(1), timeout=1)
 
+    def test_the_start_script_does_not_build_the_app_to_see_whether_it_is_there(self):
+        """Live, 2026-12-29: it asked up to 120 times with one second for the answer, and Bokeh builds the app for each; a module of seven seconds stayed blank."""
+        import os
+        import re
+        import signal
+        import sys
+        import urllib.request
+        from module_platform.layout import ASKS_THE_APP, ASKS_THE_SERVER, scaffold
+
+        module = Path(tempfile.mkdtemp()) / "Demo"
+        (module / "templates").mkdir(parents=True)
+        (module / "Demo.py").write_text("import time\nfrom bokeh.io import curdoc\nfrom bokeh.models import Div\nopen('built.txt', 'a').write('x')\ntime.sleep(2)\n"
+                                        "curdoc().add_root(Div(text='hi'))\n")
+        (module / "templates" / "index.html").write_text("<html><body>{{ script | safe }}</body></html>")
+        scaffold(module)
+        start = module / "flask_app.py"
+        now = start.read_text(encoding="utf-8")
+        start.write_text(now.replace(ASKS_THE_SERVER, ASKS_THE_APP), encoding="utf-8")  # as modules made before have it
+        self.assertEqual((scaffold(module), start.read_text(encoding="utf-8"), scaffold(module)), (["flask_app.py"], now, []))
+        port = _free_port()
+        env = {**os.environ, "PORT": str(port), "BROWSER": "true", "PYTHONUNBUFFERED": "1"}
+        env.pop("BOKEH_URL", None)
+        process = subprocess.Popen([sys.executable, "flask_app.py"], cwd=module, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(lambda: process.poll() is None and (os.killpg(process.pid, signal.SIGKILL) if hasattr(os, "killpg") else subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)))
+        self.assertTrue(any("Module running at" in line for line in iter(process.stdout.readline, "")))
+        self.assertFalse((module / "built.txt").exists())
+        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10).read().decode()
+        urllib.request.urlopen(re.search(r"bokeh-absolute-url=(http://127\.0\.0\.1:\d+/Demo)", page)[1], timeout=60).read()
+        self.assertEqual((module / "built.txt").read_text(), "x")
+
 
 def _free_port():
     import socket

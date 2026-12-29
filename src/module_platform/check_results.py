@@ -217,9 +217,11 @@ def slow_stack(output: str, limit: int = 10) -> str:
     dump = re.search(r"(?:Timeout \(\d.*?|^Current thread 0x[^\n]*)most recent call first\):", output, re.M | re.S)
     if not dump:
         return ""
-    thread = re.split(r"\n\s*\n|\n(?:Current t|T)hread 0x", output[dump.end():])[0]
     # `<module>`: code that runs on import. Python's import machinery and the platform's own runner are of no use here.
-    frames = [f for f in re.findall(r'File "([^"]+)", line (\d+) in (\S+)', thread) if not f[0].startswith("<") and "check_hooks" not in f[0]]
+    threads = [[f for f in re.findall(r'File "([^"]+)", line (\d+) in (\S+)', part) if not f[0].startswith("<") and "check_hooks" not in f[0]]
+               for part in re.split(r"\n(?:Current t|T)hread 0x", re.split(r"\n\s*\n(?!(?:Current t|T)hread 0x)", output[dump.end():])[0])]
+    own = lambda frames: any(not LIBRARY_PATH.search(f[0]) for f in frames)
+    frames = next(filter(own, threads), threads[0])  # a thread that runs none of the module's code only waits
     kept = [f for index, f in enumerate(frames) if index == 0 or not LIBRARY_PATH.search(f[0])]
     return "\n".join(f"  {'/'.join(path.replace(chr(92), '/').split('/')[-2:])}:{line} in {name}" for path, line, name in kept[:limit])
 
@@ -370,7 +372,7 @@ def opens(module: Path, python: str | None = None) -> dict | None:
     result = {"passed": True, "output": "", "faults": "",
               "shown": f" + load {entry} as a Bokeh app" + (" + render the Flask pages" if (module / "flask_app.py").is_file() else "")}
     # FLASK_RUN_FROM_CLI: a page that calls app.run() without `if __name__ == "__main__"` works, but would never come back from the import.
-    env = _check_env(module, FOUNDRY_OPEN_SECONDS=str(layout.OPEN_SECONDS), FLASK_RUN_FROM_CLI="true")
+    env = _check_env(module, FOUNDRY_OPEN_SECONDS=str(layout.OPEN_SECONDS), FOUNDRY_WORK_SECONDS=str(layout.WORK_SECONDS), FLASK_RUN_FROM_CLI="true")
     try:
         loaded = subprocess.run([python, "-c", layout.APP_LOAD_CHECK, str(module), entry], cwd=module, env=env,
                                 capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
@@ -380,7 +382,7 @@ def opens(module: Path, python: str | None = None) -> dict | None:
     steps = re.findall(r"^\[platform step\] (.*)", output, re.M)
     step, stack = steps[-1] if steps else entry, slow_stack(output)
     output = re.sub(r"^\[platform step\] .*\n?", "", output, flags=re.M).strip()
-    if step == layout.CONTROLS_STEP and code not in (0, layout.OPENS_WITH_FAULTS):
+    if step in layout.CONTROLS_STEP and code not in (0, layout.OPENS_WITH_FAULTS):
         return result  # the app and its pages were drawn before; trying the controls is an extra and never a reason to fail
     if code is None or _crash(code):
         said = f"{step} did not finish loading within {CHECK_TIMEOUT} s" if code is None else f"Python crashed ({_crash(code)}) while loading {step}"

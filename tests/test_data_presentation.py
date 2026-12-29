@@ -150,6 +150,47 @@ class Kit(unittest.TestCase):
         self.assertGreaterEqual(len(set(self.kit["PALETTE"])), 10)
 
 
+    def test_predicted_against_measured_gets_its_diagonal(self):
+        """A live forest module drew a dashed line at zero there, although the plot skill asks for y = x (2026-12-28)."""
+        from bokeh.models import Slope, Span
+        k = kit()
+
+        def slopes(x, y, line=False, **more):
+            plot = figure(x_axis_label=x, y_axis_label=y, **more)
+            plot.scatter(["a"] if more else [1, 2], ["b"] if more else [1, 3])
+            plot.add_layout(Span(location=0, dimension="width"))
+            if line:
+                plot.line([0, 3], [0, 3])
+            for _ in range(2):  # a tab that is laid out twice gets one
+                k["tab_layout"](k["control_panel"](("View", [])), plot)
+            return [s.gradient for s in plot.center if isinstance(s, Slope)]
+
+        self.assertEqual(slopes("measured C2y (%)", "predicted C2y (%)"), [1])
+        self.assertEqual(slopes("Predicted price", "Actual price"), [1])
+        for other in (("predicted C2y", "residual (measured minus predicted)"), ("time (s)", "measured x"), ("temperature", "predicted C2y")):
+            self.assertEqual(slopes(*other), [], other)
+        self.assertEqual(slopes("measured", "predicted", line=True), [])
+        self.assertEqual(slopes("Predicted class", "Actual class", x_range=["a"], y_range=["b"]), [])
+
+    def test_a_table_grows_with_its_results(self):
+        """Made before the results were there, a table of 59 catalysts showed one of them (live, 2026-12-28)."""
+        table = self.kit["facts_table"]({"catalyst": "not computed"})
+        for rows, height in ((4, 134), (59, 290), (1, 56)):
+            table.source.data = self.kit["facts"]({f"c{n}": n for n in range(rows)})
+            self.assertEqual(table.height, height)
+        table.source.data = {"measure": ["a", "b"], "result": [1, 2]}
+        self.assertEqual((table.height, table.source.data["name"]), (82, ["a", "b"]))
+        table.height = 400
+        table.source.data = self.kit["facts"]({"a": 1})
+        self.assertEqual(table.height, 400)
+
+    def test_a_long_slider_title_stays_in_the_panel(self):
+        from bokeh.models import RangeSlider
+        k, slider = kit(), RangeSlider(title="Temperature window, lower bound (deg C), view only", start=0, end=1, value=(0, 1))
+        k["control_panel"](("Data", [slider]))
+        self.assertIn("white-space: normal", str(slider.stylesheets))
+
+
 class ExistingModules(unittest.TestCase):
     def setUp(self):
         self.module = Path(tempfile.mkdtemp()) / "App"
@@ -276,6 +317,7 @@ class WholeChanges(Helpers):
         asked = [r for r in provider.requests if r.metadata.get("key") == "acceptance"]
         self.assertEqual(len(asked), 2)
         self.assertIn("+slider = 1", asked[0].messages[0]["content"])
+        self.assertNotIn("Settled while planning", asked[0].messages[0]["content"])  # it is in the module since the build, not in this diff
         self.assertRegex(asked[0].messages[0]["content"], r"The Tester's tests now: \d+ ok")  # it asked for a repair of a test that passed (live, 2026-12-28)
 
         # Still something missing after that: one more round, then what is left is named to the person.
