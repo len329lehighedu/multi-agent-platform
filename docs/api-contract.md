@@ -412,7 +412,7 @@ repair is told what is wrong. Event `limits.checked`: `tests`, `corrected` (test
 ## Tests about the whole module
 
 At the end of a build or change that wrote tests, the tests that look at the whole app run once more on a copy with an empty tab. Event
-`tests.whole_module` names those that then fail; the Builder corrects them, or they stay and the summary says so (`left`).
+`tests.whole_module` names those that then fail; the Builder corrects them and they are run with that tab again, or they stay and the summary says so (`left`).
 
 ## Changes to failing tests
 

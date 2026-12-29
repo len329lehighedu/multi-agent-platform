@@ -18,6 +18,15 @@ ORDER = re.compile(rf"{_NUMBER} not (less|greater) than (?:or equal to )?{_NUMBE
 APART = re.compile(rf"{_NUMBER} != {_NUMBER} within (?:(\d+) places|{_NUMBER} delta) \({_NUMBER} difference\)")
 ORDERED = {"assertLess": "less", "assertLessEqual": "less", "assertGreater": "greater", "assertGreaterEqual": "greater"}
 
+WORDED = {word: str(number) for number, word in enumerate("one two three four five six seven eight nine ten".split(), 1)} | {"half a": "0.5", "a": "1"}
+RAISED = str.maketrans("\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207b", "0123456789-")
+
+
+def _in_digits(words: str) -> str:
+    """"One percent" and "10^-3" as 1% and 1e-3: a limit the user gave in such a way is not ours to correct."""
+    words = re.sub(rf"\b({'|'.join(WORDED)})[ -]+(?=per ?cent)", lambda m: WORDED[m[1].lower()] + " ", words or "", flags=re.I)
+    return re.sub(r"\b10\s*(?:\^|\*\*)?\s*[({]?(-\d+)[)}]?", r"1e\1", words.translate(RAISED))
+
 
 def _constant(node) -> float | None:
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
@@ -30,8 +39,8 @@ def _place(source: str, test: str, kind: str, limit: float) -> tuple[ast.Call, a
     """The one assertion of the test that writes this limit out, and where in it. A limit that is worked out, comes from a constant
     other tests share, or stands there twice is left to a repair."""
     try:
-        function = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == test)
-    except (SyntaxError, ValueError, StopIteration):
+        function, = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == test]
+    except (SyntaxError, ValueError):  # not one such test: two classes may each have a test of this name
         return None
     found = []
     for call in [n for n in ast.walk(function) if isinstance(n, ast.Call)]:
@@ -50,7 +59,7 @@ def _place(source: str, test: str, kind: str, limit: float) -> tuple[ast.Call, a
 def near(tests: list[dict], sources: dict[str, str], spec: dict, plan: dict, words: str) -> list[dict]:
     """The failing `tests` (records of run_checks) that miss an estimated limit by less than NEAR times: {"test", "path", "kind", "measured",
     "limit"}. `sources`: the test files that may be corrected. `words`: all the user wrote; a number they gave is never an estimate."""
-    given, found = said_numbers(words), []
+    given, found = said_numbers(_in_digits(words)), []
     cases, criteria = plan.get("cases", []), {c["id"]: c for c in spec.get("acceptance_criteria", [])}
     for test in tests:
         path = next((p for p in sources if p.removesuffix(".py").split("/")[-1] == str(test.get("where", "")).split(".")[0]), None)
@@ -59,7 +68,7 @@ def near(tests: list[dict], sources: dict[str, str], spec: dict, plan: dict, wor
         of = tests_of_cases(cases, {test["name"]: test.get("doc", "")})
         ids = {i for case in cases if of[case["id"]] for i in case.get("criterion_ids", [])} | {
             i for i in criteria if re.search(rf"(?<![A-Za-z0-9]){re.escape(i)}(?![A-Za-z0-9])", f"{test['name'].replace('_', ' ')} {test.get('doc', '')}", re.I)}
-        if any(binding_numbers(criteria[i]) for i in ids if i in criteria):
+        if any(binding_numbers({**criteria[i], **{key: _in_digits(criteria[i].get(key, "")) for key in ("statement", "quote")}}) for i in ids if i in criteria):
             continue
         order, apart = ORDER.search(str(test.get("error", ""))), APART.search(str(test.get("error", "")))
         if order:
@@ -82,6 +91,7 @@ def moved(source: str, miss: dict, right) -> str | None:
     """The test file with the limit the Tester worked out; None when that one is no number, no wider, still missed, or not near the old one."""
     if isinstance(right, bool) or not isinstance(right, (int, float)) or not math.isfinite(right):
         return None
+    right = float(f"{right:g}")  # as it is written below
     greater = miss["kind"] == "greater"
     if not (right < miss["limit"] and right <= miss["measured"] if greater else right > miss["limit"] and right >= miss["measured"]) or not 1 / NEAR / 2 <= right / miss["limit"] <= NEAR * 2:
         return None

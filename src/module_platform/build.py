@@ -1247,6 +1247,12 @@ class ModuleBuilder:
                                                 result={**result, **found, "passed": False, "output": f"{why}\n\n{found['output']}"})
         except Exception as error:  # the work itself passes: whatever goes wrong here, it stands
             after, fix = {"passed": False, "output": str(error)}, {"files": []}
+        try:  # the module's own tests pass without the tab whatever was done: only a second look with it shows that they are corrected
+            again = another_tab(module, after.get("tests") or [], written | {f["path"] for f in fix["files"]}) if after["passed"] else {}
+        except Exception:
+            again = {}
+        if again:
+            after = {"passed": False, "output": again["output"]}
         if self.store.get(run_id).stage == RunStage.REPAIR:
             self._stage(run_id, RunStage.QA, "tests about the whole module checked")
         if not after["passed"]:
@@ -1833,7 +1839,7 @@ class ModuleBuilder:
         cases = (known.get("test_plan") or {}).get("cases", [])
         named = checks.tests_of_cases(cases, dict.fromkeys((c["test"] for c in changes), ""))
         planned = [f"- {case['id']}: {case.get('description', '')}" for case in cases if named[case["id"]]]
-        planned += filter(None, [checks.worked_out(known.get("test_plan"), {c["test"] for c in changes})])
+        planned += filter(None, [self._worked_out(run, module, known, {c["test"] for c in changes})])
         # Three refusals in a row of the same right correction (live, 2026-12-27): the plan had asked for agreement to 1e-6
         # of two estimators that differ by definition, and the referee was not told where the number came from.
         rulings = [e.data for e in run.events if e.type == "tests.judged" and {c["test"] for c in changes} & set(e.data.get("unfair") or [])]
@@ -2248,7 +2254,7 @@ class ModuleBuilder:
                        + self._repair_files(module, existing, result["output"] + "\n" + " ".join(f"tests/{str(t.get('where', '')).split('.')[0]}.py" for t in result.get("tests") or []
                                                                                                   if t.get("status") in ("FAIL", "ERROR", "timeout")), {f["path"] for f in file_set["files"]})
                        + self._same_failure_note(run_id, result["output"])
-                       + (f"\n\nWhat the plan expects in these tests, worked out by code:\n{numbers}" if (numbers := checks.worked_out(known.get("test_plan"), set().union(*failing_names(result)))) else "")
+                       + (f"\n\nWhat the plan expects in these tests, worked out by code:\n{numbers}" if (numbers := self._worked_out(self.store.get(run_id), module, known, set().union(*failing_names(result)))) else "")
                        + (f"\n\n{hint}" if hint else "")
                        + (f"\n\nA stronger reader checked whether the criterion can be met as written, and says it can: {advice}"
                           if (advice := self._criterion_advice(run_id)[0]) else "")
@@ -2307,6 +2313,18 @@ class ModuleBuilder:
             file_set = {"files": file_set["files"] + fix["files"], "notes": fix["notes"]}
         return result, file_set
 
+    def _worked_out(self, run: RunRecord, module: Path, known: dict, names: set[str]) -> str:
+        """The numbers the plan expects in these tests. Only in tests this build or feature wrote: a feature's case T1 is not the T1 of the module
+        it extends, and after a change in chat the plan's number may be the old one."""
+        start = self._work_start(run)
+        if start is not None and start.type == "revision.requested":
+            return ""
+        written = {path for e in run.events if e.type == "build.files_written" for path in e.data.get("files") or [] if path.startswith("tests/") and (module / path).is_file()}
+        own = names & set().union(*(test_edits.test_names((module / path).read_text(encoding="utf-8", errors="replace")) for path in written))
+        if own and (before := self._change_snapshot(run)).active:
+            own -= test_edits.module_tests(before.folder / "files")
+        return checks.worked_out(known.get("test_plan"), own)
+
     def _limits_first(self, run_id: str, module: Path, known: dict, file_set: dict, result: dict, label: str) -> tuple[bool, str]:
         """Before anything is repaired: new tests that miss a limit by a little, where the limit is our own guess, go to the Tester. Where no
         correct implementation meets it, the limit is corrected in test and criterion in one step; where one does, the repair is told what
@@ -2349,6 +2367,10 @@ class ModuleBuilder:
                 now[miss["path"]], corrected[miss["test"]] = new, f"{miss['limit']:g} was our guess; {right:g} is right here. {reason}"
             elif reason:
                 reachable.append(f"- {miss['test']}: {'the limit can be met' if verdict.get('holds') is not False else 'the limit cannot be met as it is'}. {reason}")
+        # A person may have changed a test file while the Tester was asked: theirs stays, and the repair reads it.
+        moved = {path for path, text in sources.items() if not (module / path).is_file() or (module / path).read_text(encoding="utf-8", errors="replace") != text}
+        now = {path: text for path, text in now.items() if path not in moved}
+        corrected = {test: why for test, why in corrected.items() if next(m["path"] for m in missed if m["test"] == test) not in moved}
         self._emit(run_id, "limits.checked", {"tests": [m["test"] for m in missed], "corrected": corrected})
         if corrected:
             fix = {"files": [{"path": path, "content": text} for path, text in now.items() if text != sources[path]], "notes": "Limits that were guessed too tight are corrected."}
@@ -2831,7 +2853,13 @@ class ModuleBuilder:
     def _read_drawn(module: Path) -> Thread:
         """What the module draws now, read twice while the Builder writes its fix: what differs by itself is no change."""
         found: list[dict] = []
-        thread = Thread(target=lambda: found.extend(drawn_numbers(module) for _ in range(2)), daemon=True)
+
+        def read():
+            found.append(drawn_numbers(module))
+            if found[0]:  # one that does not open in time is not tried again
+                found.append(drawn_numbers(module))
+
+        thread = Thread(target=read, daemon=True)
         thread.found = found
         thread.start()
         return thread
@@ -2841,7 +2869,7 @@ class ModuleBuilder:
         """The plots that show other numbers with this fix, tried on a copy. Read from the running app: 0.6 added to every bar was written in
         nine ways, and the source showed one of them (2026-12-29)."""
         look.join()
-        if not all(look.found) or not any(f["path"].endswith(".py") for f in fix.get("files", [])):
+        if len(look.found) != 2 or not all(look.found) or not any(f["path"].endswith(".py") for f in fix.get("files", [])):
             return []
         with tempfile.TemporaryDirectory(prefix="foundry-look-", ignore_cleanup_errors=True) as folder:
             copy = shutil.copytree(module, Path(folder) / module.name, ignore=lambda _, names: [n for n in names if n in SKIPPED])
@@ -3359,7 +3387,7 @@ class ModuleBuilder:
 
 def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:
     """The test_plan cases as the Builder needs them: id, layer, criteria and what to check."""
-    with_test = {c["id"] for c in checks.testable_cases(test_plan)}
+    with_test = {c["id"] for c in checks.testable_cases(test_plan)} | {c["id"] for c in test_plan.get("cases", []) if c["layer"] == "smoke"}
     lines = [f"- {c['id']} [{c['layer']}{', edge' if c.get('edge_case') else ''}] ({','.join(c.get('criterion_ids', []))}): {c['description']}"
              + (f" Expects {c['expected']}, worked out from {c['expression']}." if c.get("expression") and c.get("expected") is not None else "")
              + (f" -> {case_test_name(c['id'])}_<what>" if c["id"] in with_test else "")

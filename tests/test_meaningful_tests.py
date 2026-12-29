@@ -54,6 +54,20 @@ class PlannedCases(unittest.TestCase):
         beside = {"cases": [case("T-AC8-size"), case("T-AC8-seed")]}  # both begin with 8: the number alone does not say which
         self.assertIn("T-AC8-seed", checks.untested_cases(written(method("test_t_ac8_size", "pass")), beside)[0])
 
+    def test_a_number_or_a_variable_in_a_test_is_no_case_of_that_name(self):
+        plan = {"cases": [case("T1"), case("T2")]}
+        said, = checks.untested_cases(written(method("test_2d_heat", "T1 = 300\n        self.assertGreater(T1, 0)")), plan)
+        self.assertIn("T1 (test_t1_<what>), T2 (test_t2_<what>)", said)
+        named = {"files": [{"path": "tests/test_x.py", "content": HEAD + "    # T1: the mean\n" + method("test_mean", "pass", "The spread.\n\n        Checks T2.")}]}
+        self.assertEqual(checks.untested_cases(named, plan), [])
+
+    def test_a_case_named_below_the_first_line_of_a_docstring_is_known_after_the_run_too(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "tests" / "test_x.py").write_text(HEAD + method("test_both", "pass", "The spread.\n\n        Checks AC1 and T-SCI-04."), encoding="utf-8")
+            record, = check_results.run_checks(Path(folder))["tests"]
+        self.assertEqual(record["doc"], "The spread. (AC1, T-SCI-04)")
+
     def test_what_a_feature_leaves_as_it_was_is_checked_by_the_tests_that_are_there(self):
         plan = {"cases": [case("T9_existing_tabs_unchanged"), case("T-REG-01", description="The other tabs still work")]}
         self.assertEqual(checks.untested_cases(written(), plan, extends=True), [])
@@ -90,9 +104,11 @@ class ExpectedNumbers(unittest.TestCase):
     def test_a_test_with_another_number_is_named(self):
         plan = json.loads(json.dumps(self.PLAN))
         checks.tidy_names("test_plan", plan)
-        for wrong in ("self.assertAlmostEqual(speed(1), 0.31, delta=0.5)", "self.assertLess(abs(speed(1) - 0.31), 0.01)", "self.assertTrue(math.isclose(speed(1), 0.31))"):
+        for wrong in ("self.assertAlmostEqual(speed(1), 0.31, delta=0.5)", "self.assertLess(abs(speed(1) - 0.31), 0.01)", "self.assertTrue(math.isclose(speed(1), 0.31))",
+                      "assert abs(speed(1) - 0.31) < 0.01", "want = 0.31\n        self.assertAlmostEqual(speed(1), want, places=2)"):
             said, = checks.wrong_numbers(written(method("test_t_1_speed", wrong)), plan)
-            self.assertIn("tests/test_x.py, line 7: test_t_1_speed expects 0.31, but case T-1 works out 3.856", said)
+            self.assertIn("test_t_1_speed expects 0.31, but case T-1 works out 3.856", said)
+            self.assertRegex(said, r"tests/test_x\.py, line [78]: ")
 
     def test_a_right_or_a_computed_number_is_left_alone(self):
         plan = json.loads(json.dumps(self.PLAN))
@@ -102,6 +118,28 @@ class ExpectedNumbers(unittest.TestCase):
                       "self.assertAlmostEqual(speed(0), 0.0)\n        self.assertAlmostEqual(speed(1), reference(1))"):
             self.assertEqual(checks.wrong_numbers(written(method("test_t_1_speed", right)), plan), [], right)
         self.assertEqual(checks.wrong_numbers(written(method("test_t_1_speed", "self.assertAlmostEqual(speed(1), 0.31)")), {"cases": [case("T-1")]}), [])  # no formula
+
+    def test_a_rounded_number_another_unit_and_a_count_are_not_wrong(self):
+        plan = json.loads(json.dumps(self.PLAN))
+        checks.tidy_names("test_plan", plan)
+        for right in ("self.assertAlmostEqual(speed(1), 3.9, delta=0.1)", "self.assertAlmostEqual(speed(1), 4, places=0)", "self.assertLess(abs(speed(1) - 3.8), 0.1)", "assert abs(speed(1) - 3.8) < 0.1",
+                      "self.assertTrue(math.isclose(speed(1), 3.8, rel_tol=0.05))", "self.assertAlmostEqual(speed_cm(1), 385.6, delta=0.5)", "self.assertEqual(run.steps, 50)", "self.assertAlmostEqual(g(), 9.8)"):
+            self.assertEqual(checks.wrong_numbers(written(method("test_t_1_speed", right)), plan), [], right)
+
+    def test_the_plans_number_is_given_only_for_a_test_this_build_wrote(self):
+        """A feature numbers its cases from T1 as the module did, and a change in chat may replace the number."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            module, plan = Path(folder), {"test_plan": {"cases": [case("T-1", expression="2*3", expected=6.0)]}}
+            (module / "tests").mkdir()
+            for path, name in (("tests/test_old.py", "test_t_1_old"), ("tests/test_new.py", "test_t_1_new")):
+                (module / path).write_text(HEAD + method(name, "pass"), encoding="utf-8")
+            events = [SimpleNamespace(type="plan.approved", sequence=1, data={}), SimpleNamespace(type="build.files_written", sequence=2, data={"files": ["tests/test_new.py"]})]
+            builder = build.ModuleBuilder.__new__(build.ModuleBuilder)
+            builder._change_snapshot = lambda _run: SimpleNamespace(active=False)
+            given = lambda: builder._worked_out(SimpleNamespace(events=events), module, plan, {"test_t_1_old", "test_t_1_new"})
+            self.assertEqual(given(), "- test_t_1_new: 6.0, worked out from 2*3")
+            events.append(SimpleNamespace(type="revision.requested", sequence=3, data={}))
+            self.assertEqual(given(), "")
 
 
 class FirstAnswer(StoppedHelpers):
@@ -185,6 +223,10 @@ class Limits(StoppedHelpers):
         body, error = "self.assertLess(err(100), 0.01)", "0.0123 not less than 0.01"
         self.assertEqual(self.near(body, error, "test_ac2_error")[1], [])
         self.assertEqual(self.near(body, error, words="I want less than 1% error")[1], [])
+        for words in ("less than one percent error", "an error under 10^-2", "below 10\u207b\u00b2", "one per cent is fine"):
+            self.assertEqual(self.near(body, error, words=words)[1], [], words)
+        self.assertEqual(self.near(body, error, "test_ac3_error", {"acceptance_criteria": [{"id": "AC3", "statement": "The error stays below 1%.", "source": "user", "quote": "one percent"}]})[1], [])
+        self.assertEqual(len(self.near(body, error, words="two waves in one plot")[1]), 1)
         self.assertEqual(self.near(body, error, "test_t_1_error", plan={"cases": [case("T-1", criterion_ids=["AC2"])]})[1], [])
         self.assertEqual(self.near(body, error, "test_ac1_error", {"acceptance_criteria": [{"id": "AC1", "statement": "below 0.01"}]})[1], [])  # a plan from before `source`
         self.assertEqual(self.near(body, "0.9 not less than 0.01")[1], [])
@@ -192,13 +234,19 @@ class Limits(StoppedHelpers):
         self.assertEqual(self.near("self.assertLess(err(100), 0.05 * scale)", "0.0123 not less than 0.01")[1], [])  # worked out in the test: a repair's work
         self.assertEqual(self.near("self.assertLess(a, 0.01)\n        self.assertLess(b, 0.01)", error)[1], [])
 
-    def tried(self, verdict):
+    def test_two_tests_of_one_name_are_left_to_a_repair(self):
+        source = HEAD + method("test_a", "self.assertLess(err(1), 0.01)") + "\nclass U(unittest.TestCase):\n" + method("test_a", "self.assertLess(other(1), 0.01)")
+        failing = [{"name": "test_a", "where": "test_x.U", "status": "FAIL", "error": "AssertionError: 0.0123 not less than 0.01"}]
+        self.assertEqual(limits.near(failing, {"tests/test_x.py": source}, self.SPEC, {}, ""), [])
+
+    def tried(self, verdict, meanwhile=lambda: None):
         asked = []
 
         class Tester(Scripted):
             def generate(inner, request):
                 if request.metadata.get("key") == "limit_judgement":
                     asked.append(request)
+                    meanwhile()
                     return answer({"verdicts": [{"test": "test_grid_error", "reason": "The grid has 100 points, so the error is about h.", **verdict}], "criteria": []})
                 return super().generate(request)
 
@@ -216,6 +264,22 @@ class Limits(StoppedHelpers):
         self.assertIn("assertLess(measured, 0.02)", self.text(client, run_id, "tests/test_grid.py"))
         self.assertTrue(next(e["data"] for e in run["events"] if e["type"] == "build.completed")["checks_passed"])
         self.assertIn("test_grid_error: `self.assertLess(measured, 0.01)` -> `self.assertLess(measured, 0.02)` (approved by the Tester: 0.01 was our guess", run["messages"][-1]["content"])
+
+    def test_what_a_person_wrote_while_the_tester_was_asked_stays(self):
+        changed, real = [], build.ModuleBuilder._limits_first
+
+        def first(builder, run_id, module, *rest):
+            changed.append(module / "tests" / "test_grid.py")
+            return real(builder, run_id, module, *rest)
+
+        def meanwhile():
+            changed[-1].write_text(changed[-1].read_text(encoding="utf-8") + "\n# a teammate's line\n", encoding="utf-8")
+
+        with mock.patch.object(build.ModuleBuilder, "_limits_first", first):
+            provider, _, (client, run_id, run) = self.tried({"holds": False, "right_limit": 0.02}, meanwhile)
+        self.assertEqual(next(e["data"]["corrected"] for e in run["events"] if e["type"] == "limits.checked"), {})
+        self.assertFalse([e for e in run["events"] if e["type"] == "build.files_written" and e["data"]["label"].endswith(": limits")])
+        self.assertIn("build.completed", self.types(run))
 
     def test_a_limit_that_can_be_met_goes_to_the_repair_with_the_reason(self):
         provider, asked, (client, run_id, run) = self.tried({"holds": True, "right_limit": None})
@@ -281,6 +345,16 @@ class AnotherTab(SmallModule):
         self.assertEqual(self.tried(own), {})
         self.assertEqual(self.tried(self.COUNTS, ("tests/test_other.py",)), {})  # not written by this work
 
+    def test_a_list_made_in_setup_is_seen_and_what_every_tab_has_or_the_copy_breaks_is_not(self):
+        tests = {"test_names": "self.assertEqual(self.names, ['Bars'])", "test_each": "for tab in build_app().tabs:\n            self.assertTrue(list(tab.child.select({'type': Plot})) and list(tab.child.select({'type': Button})))",
+                 "test_place": "self.assertEqual(bool(build_app().tabs), 'foundry-tab-' not in os.getcwd())"}
+        setup = "    def setUp(self):\n        self.names = [tab.title for tab in build_app().tabs]\n\n"
+        module = self.module(setup + "".join(method(name, body) for name, body in tests.items()))
+        path = module / "tests" / "test_app.py"
+        path.write_text("import os\nfrom bokeh.models import Button, Plot\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+        found = check_results.another_tab(module, [{"name": name, "where": "test_app.T", "status": "ok"} for name in tests], {"tests/test_app.py"})
+        self.assertEqual([t["name"] for t in found["tests"]], ["test_names"])
+
     def corrected(self, on_repair):
         """`_with_another_tab` with a scripted repair round."""
         module, events = self.module(method("test_count", self.COUNTS["test_count"])), []
@@ -295,12 +369,19 @@ class AnotherTab(SmallModule):
         return builder, before, builder._with_another_tab("r", module, {}, before, "build"), dict(events)
 
     def test_the_builder_corrects_it_or_the_work_stands_with_a_note(self):
-        good = {"passed": True, "output": "", "tests": []}
-        builder, _, (result, files), events = self.corrected(lambda *a, **k: (good, {"files": [{"path": "tests/test_app.py", "content": "x"}]}))
+        good = {"passed": True, "output": "", "tests": [{"name": "test_count", "where": "test_app.T", "status": "ok"}]}
+
+        def fixed(_run_id, module, *_rest, **_more):
+            path = module / "tests" / "test_app.py"
+            path.write_text(path.read_text(encoding="utf-8").replace("assertEqual(len(build_app().tabs), 1)", "assertGreaterEqual(len(build_app().tabs), 1)"), encoding="utf-8")
+            return good, {"files": [{"path": "tests/test_app.py", "content": "x"}]}
+
+        builder, _, (result, files), events = self.corrected(fixed)
         self.assertIs(result, good)
         self.assertEqual([f["path"] for f in files], ["tests/test_app.py"])
         self.assertIn("one more tab", builder._check_and_repair.call_args.kwargs["hint"])
-        for failure in (lambda *a, **k: ({**good, "passed": False}, {"files": []}), RuntimeError("the budget is spent")):
+        nothing_done = lambda *a, **k: (good, {"files": []})  # the module's own tests pass as before: that shows nothing
+        for failure in (lambda *a, **k: ({**good, "passed": False}, {"files": []}), nothing_done, RuntimeError("the budget is spent")):
             builder, before, (result, files), events = self.corrected(failure)
             self.assertIs(result, before)  # what would have been handed over still is
             builder._restore.assert_called_once()
@@ -329,6 +410,18 @@ class DrawnNumbers(SmallModule):
         for old, new in (('BAR = "navy"', 'BAR = "teal"'), ('title="Bars"', 'title="How many of each"'), ("width=0.8", "width=0.5"), ("x=[1, 2, 3], top=heights()", "x=[3, 2, 1], top=heights()[::-1]"),
                          ('    q = figure(', '    p.line([1, 2, 3], [1, 2, 3], legend_label="a guide")\n    q = figure(')):
             self.assertEqual(self.changes("tabs/bars_tab.py", old, new), [], new)
+
+    def test_a_guide_drawn_first_a_new_name_and_a_moved_label_are_none(self):
+        guide = [["Line", {"x": [0.0, 1.0], "y": [0.0, 1.0]}], ["now called so", {"x": [1.0, 2.0], "y": [3.0, 4.0]}]]
+        plot = lambda series: {"T, as it opens": [{"title": "P", "series": series}]}
+        self.assertEqual(drawn.moved_numbers([plot([["Line", {"x": [1.0, 2.0], "y": [3.0, 4.0]}]])] * 2, plot(guide)), [])
+        module = self.module()
+        path = module / "tabs" / "bars_tab.py"
+        path.write_text(TAB.replace("    q = figure(", '    p.text([1], [2.0], text=["the highest"])\n    q = figure('), encoding="utf-8")
+        look = build.ModuleBuilder._read_drawn(module)
+        fix = {"files": [{"path": "tabs/bars_tab.py", "content": path.read_text(encoding="utf-8").replace("[2.0]", "[2.8]")}]}
+        self.assertEqual(build.ModuleBuilder._numbers_moved(module, fix, look), [])
+        self.assertEqual([len(look.found), all(look.found)], [2, True])
 
     def test_numbers_that_change_by_themselves_and_empty_plots_are_none(self):
         plot = lambda *values: {"T, as it opens": [{"title": "P", "series": [["s", {"y": list(values)}]]}]}

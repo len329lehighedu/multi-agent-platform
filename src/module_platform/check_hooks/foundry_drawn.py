@@ -68,6 +68,8 @@ def plots_of(box):
                   for legend in plot.select({"type": Legend}) for item in legend.items for r in item.renderers}
         series = []
         for part in [*plot.renderers, *(p for side in ("center", "above", "below", "left", "right") for p in getattr(plot, side))]:
+            if isinstance(part, GlyphRenderer) and hasattr(part.glyph, "text"):
+                continue  # words in the plot: a fix may move them out of the way
             if isinstance(part, GlyphRenderer):
                 series.append([labels.get(part.id) or part.name or type(part.glyph).__name__, columns(part.glyph, part.data_source)])
             elif isinstance(part, Span):
