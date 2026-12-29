@@ -173,6 +173,15 @@ Reply with one JSON object and nothing else:
 """
 
 
+ACCEPT_FORMAT = """
+You are the Project Manager and you accept or refuse work. A user asked for a change; the Builder says it is done. Do not take anybody's word: the diff of
+the module is the only evidence. Split the request into the separate things it asks for (each control, picture, behaviour, fix). For each, look in the diff
+for the code that does it, in every place the user named. It is delivered only when that code is there and is connected (a slider with a callback that
+redraws, a button that starts something). Missing means: not in the diff, only in a comment or a text, or done in one of two places asked for. Judge what was
+asked, not how you would have done it; a thing the module had already is delivered.
+Reply with one JSON object and nothing else:
+{"message": "one short sentence", "question": null, "handoff_summary": "one short sentence", "artifact": {"missing": ["one line for each thing that is missing: what, and in which file it belongs; [] when all is delivered"]}}
+"""
 REVIEW_FORMAT = """
 Visual review: you see screenshots of the module just built, as a learner sees it, and the ui_spec it implements. Report only
 problems a learner would notice: the app or a plot missing or empty, text overlapping or cut off, axes without labels or units,
@@ -200,6 +209,7 @@ NATIVE_TEXT = re.compile(r"(file input|file picker|file upload|choose file|uploa
 # Builder reads the whole module: picking files misses callers and helpers. Above it, it picks from a file map.
 READ_ALL_LIMIT = 100_000
 READ_PICK_LIMIT = 90_000
+NOT_DONE = "(the change was not made)"
 LOOK = ("\nWhen the user asks for another look of the page (dark, other colours, larger text), put a <style> with the rules in "
         "`{% block head %}` of templates/index.html, which comes after the kit's stylesheet; the colours and text sizes of plots are in module_theme.py.")
 SHOWN_AS_TEXT = checks.WRITABLE_SUFFIXES | {".xml", ".yaml", ".yml", ".svg", ".tex", ".log", ".ipynb"}
@@ -1175,6 +1185,8 @@ class ModuleBuilder:
         dropped = lambda: [f"the module had the control {line} before this change, and it is gone" for line in
                            (drawn.gone(self._controls.get(run_id, {}), module) if gone else []) if line not in wanted_gone]
         found, said = still_open() + dropped(), self._left.pop(run_id, [])
+        accepts = label.startswith("revision")  # a feature has its criteria, each with its own evidence
+        said += [text for text in (self._unmet(run_id, module, request) if accepts else []) if text not in said]
         if not found and not said:
             self._ends.pop(run_id, None)
             return result, [], []
@@ -1208,6 +1220,7 @@ class ModuleBuilder:
         if after["passed"]:
             snapshot.clear()
             left = still_open() + self._left.pop(run_id, [])
+            left += [text for text in (self._unmet(run_id, module, request) if accepts else []) if text not in left]
             result, files = after, step["files"]
         else:
             self._restore(self.store.get(run_id), "the unfinished parts could not be connected", step=True)
@@ -1320,7 +1333,10 @@ class ModuleBuilder:
             return
         self._note_before(run_id, look)
         if not file_set["files"] and not file_set.get("delete"):
-            self._answered(run_id, number)
+            if file_set.get("notes") == NOT_DONE:
+                self._revision_failed(run_id, number, "the Builder wrote no file for it, asked three times")
+            else:
+                self._answered(run_id, number)
             return
         self._undo_snapshot(run).clear()  # from here on this change is the one that can be undone
         try:
@@ -1877,12 +1893,12 @@ class ModuleBuilder:
         usage: dict = {}
         started = time.monotonic()
         kept: dict | None = None  # the first answer's files, when the repair only has to add what was missing
-        attempt, limit, asked, good = 0, 2, [], None  # `good`: an answer that passed, kept while its form is asked for
+        attempt, limit, asked, wordy, good = 0, 2, [], 0, None  # `good`: an answer that passed, kept while its form is asked for
         while True:
             attempt += 1
             try:
                 response = self.w.providers[self.w._provider_id(run)].generate(
-                    ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, **({"purpose": repair_purpose(label)} if kind in ("repair", "visual") else {}), "key": f"file_set:{kind}", "project_id": run.project_id}))
+                    ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": "strong" if wordy == 2 else agent.tier, **({"think": True} if wordy else {}), **({"purpose": repair_purpose(label)} if kind in ("repair", "visual") else {}), "key": f"file_set:{kind}", "project_id": run.project_id}))
             except ProviderError as error:
                 if good:
                     reply = good
@@ -1919,7 +1935,19 @@ class ModuleBuilder:
                 if dropped:
                     self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: the platform's own file, left as it is" for path in dropped]})
             if kind == "revision" and (reply["message"] or "").strip() and not (reply["artifact"] or {}).get("files") and not (reply["artifact"] or {}).get("delete"):
-                reply["artifact"] = {"files": [], "notes": "(answered)"}  # a question: the message is the answer
+                only_asked = "answer only" in str((reply["artifact"] or {}).get("notes", "")).lower()
+                if wordy < 2 and not only_asked:
+                    # "I added a day slider and a Play button", with no file at all, was taken for the answer to a question: the person read that it was
+                    # done, then that nothing had changed. Asked again, it promised to write the files "next" (live, 2026-12-28). Only the Builder knows
+                    # which of the two it was; the second time the stronger model does it.
+                    wordy, limit = wordy + 1, max(limit, attempt + 1)
+                    msgs = msgs + [{"role": "assistant", "content": response.text}, {"role": "user", "content": "Your answer holds no files, so nothing in the module "
+                                   "changes, and there is no later turn. If the user asked for any change, make it now: return the JSON object with the complete content of "
+                                   "every file that changes. Only if they asked a question and nothing else: return your answer with `files` empty and `notes` \"answer only\"."}]
+                    continue
+                if not only_asked:  # said, not done: the person never reads the claim
+                    reply["message"] = "I did not make this change: nothing in the module is different."
+                reply["artifact"] = {"files": [], "notes": "(answered)" if only_asked else NOT_DONE}
                 break
             errors = self._validate_file_set(reply["artifact"], design, existing)
             if not errors and run.kind == "module":
@@ -2551,6 +2579,27 @@ class ModuleBuilder:
         self._emit(run_id, "visual.fixed", {"passed": True, "files": [f["path"] for f in fix["files"]]})
         return result
 
+    def _unmet(self, run_id: str, module: Path, request: str) -> list[str]:
+        """What the user asked for and the module's code does not show, as the Project Manager finds it. The Builder's own report is no evidence:
+        it said "I added a day slider and a Play button" and had written nothing (live, 2026-12-28)."""
+        run, started, usage, missing = self.store.get(run_id), time.monotonic(), {}, []
+        done = self._whole_change(run, module)
+        if not request.strip() or not done.strip():
+            return []
+        self._emit(run_id, "agent.started", {"agent_id": MANAGER, "step": "acceptance", "skills": [], "references": [], "prompt_tokens_est": (len(ACCEPT_FORMAT) + len(done)) // 4})
+        try:
+            response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
+                run_id, MANAGER, ACCEPT_FORMAT, ({"role": "user", "content": f"The user asked for:\n{request}\n\nWhat changed in the module's code:\n{done}\n\n"
+                                                  "Reply in English with the JSON object described in your instructions."},),
+                metadata={"json": True, "tier": self.w.orchestrator.agents.get(MANAGER).tier, "key": "acceptance", "think": True, "project_id": run.project_id}))
+            usage = response.usage
+            missing = [str(text)[:300] for text in (parse_agent_reply(response).get("artifact") or {}).get("missing") or [] if str(text).strip()][:6]
+        except Exception:  # a second look: whatever goes wrong with it, the change stands
+            pass
+        self._emit(run_id, "agent.completed", {"agent_id": MANAGER, "step": "acceptance", "usage": usage, "attempts": 1,
+                                               "latency_ms": int((time.monotonic() - started) * 1000), "missing": missing})
+        return missing
+
     def _wanted_gone(self, run_id: str, known: dict, request: str, gone: list[str]) -> set[str]:
         """Which of the controls that are gone the user wanted gone, as the Tester reads the request. A model reads it because people
         ask in any language and in their own words. Without a readable answer none: then the control comes back, as before."""
@@ -2908,6 +2957,17 @@ class ModuleBuilder:
 
     def _emit(self, run_id: str, event_type: str, data: dict) -> None:
         self.w._emit(run_id, event_type, data)
+
+    def _whole_change(self, run: RunRecord, module: Path, limit: int = 80_000) -> str:
+        """Everything this change did to the module except its tests: new files whole, changed and removed ones as a diff."""
+        kept, parts = self._change_snapshot(run), []
+        for path in kept.changed(module):
+            old, new = kept.folder / "files" / path, module / path
+            if path.startswith("tests/") or path in checks.PLATFORM_FILES or Path(path).suffix not in checks.ALLOWED_SUFFIXES:
+                continue
+            before, after = (file.read_text(encoding="utf-8", errors="replace").splitlines() if file.is_file() else [] for file in (old, new))
+            parts.append("\n".join(difflib.unified_diff(before, after, path, path, lineterm="", n=2))[:20_000])
+        return "\n".join(parts)[:limit]
 
     def _code_since(self, run: RunRecord, module: Path, limit: int = 6_000) -> str:
         """What this feature or change did to the module's own code so far, as a diff (empty for a new module)."""

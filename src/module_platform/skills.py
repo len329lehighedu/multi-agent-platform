@@ -53,7 +53,8 @@ def _parse(path: Path) -> Skill:
 
 # A Spanish request once gave a module with Spanish tabs that its own plan did not recognize (live, 2026-12-28).
 ENGLISH = ("People may write in any language. Everything you write, in the module, the plan and to them, is in English.\n"
-           "What the user asks for comes before every number, section, layout and style given below.")
+           "What the user asks for comes before every number, section, layout and style given below.\n"
+           "Never say that something is done, added or fixed unless this very answer contains it. There is no later turn to do it in.")
 
 
 class SkillLibrary:

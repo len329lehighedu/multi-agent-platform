@@ -341,6 +341,9 @@ def _above(plot) -> None:
             plot.center.remove(legend)
             legend.update(orientation="horizontal", location="left", border_line_color=None, padding=0, margin=4)
             plot.add_layout(legend, "above")
+    for legend in [part for part in plot.above if isinstance(part, Legend)]:  # put there by the tab itself, upright: it took a third of the plot
+        if "orientation" not in legend.properties_with_values(include_defaults=False):
+            legend.update(orientation="horizontal", border_line_color=None, padding=0, margin=4)
     if "legend wraps" not in plot.tags:
         plot.tags = [*plot.tags, "legend wraps"]
         plot.on_change("inner_width", lambda attr, old, new: _wrap(plot, new))
@@ -453,7 +456,15 @@ def facts(values: dict) -> dict:
 
 def facts_table(values: dict, name: str = "", value: str = "Value") -> DataTable:
     """Named results in two columns: `scores = facts_table({"training errors": 9, "accuracy": 0.918})`, later `scores.source.data = facts({...})`."""
-    return DataTable(source=ColumnDataSource(facts(values)), index_position=None, height=30 + 26 * max(len(values), 1), sizing_mode="stretch_width",
+    source = ColumnDataSource(facts(values))
+
+    def named(attr, old, new):  # columns of other names, such as "measure" and "result", showed rows without a name
+        if not {"name", "value"} <= set(new) and len(new) >= 2:
+            names, results = list(new.values())[:2]
+            source.data = facts(dict(zip(map(str, names), results)))
+
+    source.on_change("data", named)
+    return DataTable(source=source, index_position=None, height=30 + 26 * max(len(values), 1), sizing_mode="stretch_width",
                      columns=[TableColumn(field="name", title=name), TableColumn(field="value", title=value)])
 
 

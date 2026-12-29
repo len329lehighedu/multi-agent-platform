@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from module_platform import artifacts, design_kit, visual
 from module_platform.preview import PreviewManager
+from module_platform.providers.base import ModelResponse
 from test_build import Scripted, reply
 from test_workflow import Helpers
 
@@ -133,6 +134,16 @@ class Kit(unittest.TestCase):
     def test_results_are_written_as_counts_and_numbers(self):
         table = self.kit["facts_table"]({"errors": 9, "accuracy": 0.91823})
         self.assertEqual(table.source.data["value"], ["9", "0.9182"])
+        table.source.data = {"measure": ["beds used", "share"], "result": [12, 0.25]}
+        self.assertEqual(dict(table.source.data), {"name": ["beds used", "share"], "value": ["12", "0.25"]})
+
+    def test_a_legend_the_tab_puts_above_lies_flat(self):
+        self.plot.line([1, 2], [1, 2], legend_label="a")
+        legend = self.plot.legend[0]
+        self.plot.center.remove(legend)
+        self.plot.add_layout(legend, "above")
+        self.kit["tab_layout"](self.kit["control_panel"](Slider(start=0, end=1, value=0)), self.plot)
+        self.assertEqual(legend.orientation, "horizontal")
 
     def test_the_palette_is_not_read_as_a_split(self):
         self.assertFalse({self.kit["COLORS"][role] for role in ("train", "validation", "test")} & set(self.kit["PALETTE"] + self.kit["MODEL_COLORS"]))
@@ -203,6 +214,56 @@ class WholeChanges(Helpers):
         self.assertNotIn("module.changed_during_run", [e["type"] for e in run["events"]])
         self.assertTrue((module / "tabs" / "dots.py").is_file(), run["events"][-3:])
         self.assertEqual((module / "module_theme.py").read_text(encoding="utf-8"), design_kit.MODULE_THEME)
+
+    def test_a_change_that_is_only_claimed_is_asked_for(self):
+        answers = [reply({}, message="I added a day slider and a Play button."), reply({}, message="I can write these files next."), reply({"tabs/extra.py": "x = 1\n"})]
+        provider = Scripted(on_revision=lambda content: answers.pop(0))
+        client, run_id, module, _ = self.ready(provider)
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Add a day slider and a Play button"})
+        run = self.wait_settled(client, run_id)
+        self.assertTrue((module / "tabs" / "extra.py").is_file(), run["events"][-3:])
+        self.assertNotIn("revision.answered", [e["type"] for e in run["events"]])
+        self.assertEqual([r.metadata["tier"] for r in provider.requests if r.metadata.get("key") == "file_set:revision"], ["fast", "fast", "strong"])
+
+    def test_the_project_manager_sends_back_what_is_missing(self):
+        """The user: "if the agents do not do it, the PM must know, and remind them" (2026-12-28)."""
+        class Manager(Scripted):
+            verdicts = [["a Play button that starts the run, in tabs/extra.py"], []]
+
+            def generate(inner, request):
+                if request.metadata.get("key") == "acceptance":
+                    inner.requests.append(request)
+                    return ModelResponse(text="", structured_output={"message": "checked", "question": None, "handoff_summary": "checked", "artifact": {"missing": inner.verdicts.pop(0)}}, usage={})
+                return super().generate(request)
+
+        provider = Manager(on_revision=lambda content: reply({"tabs/extra.py": "slider = 1\n"}))
+        provider.handlers["finish"] = lambda content: reply({"tabs/extra.py": "slider = 1\nplay = 2\n"})
+        client, run_id, module, _ = self.ready(provider)
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Add a slider and a Play button"})
+        run = self.wait_settled(client, run_id)
+        self.assertIn("play = 2", (module / "tabs" / "extra.py").read_text(encoding="utf-8"), run["events"][-4:])
+        asked = [r for r in provider.requests if r.metadata.get("key") == "acceptance"]
+        self.assertEqual(len(asked), 2)
+        self.assertIn("+slider = 1", asked[0].messages[0]["content"])
+
+    def test_a_claim_without_files_never_reaches_the_person(self):
+        """The user: an agent that says it did what it did not do is forbidden (2026-12-28)."""
+        provider = Scripted(on_revision=lambda content: reply({}, message="I added a day slider and a Play button."))
+        client, run_id, module, _ = self.ready(provider)
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Add a day slider and a Play button"})
+        run = self.wait_settled(client, run_id)
+        said = " ".join(m["content"] for m in run["messages"] if m["role"] == "agent")
+        self.assertNotIn("I added a day slider", said)
+        self.assertIn("I did not make this change", said)
+        self.assertNotIn("revision.answered", [e["type"] for e in run["events"]])
+
+    def test_a_question_is_answered_without_the_stronger_model(self):
+        answers = [reply({}, message="It is the recovery rate."), reply({}, message="It is the recovery rate.", notes="answer only")]
+        provider = Scripted(on_revision=lambda content: answers.pop(0))
+        client, run_id, module, _ = self.ready(provider)
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "What is gamma?"})
+        run = self.wait_settled(client, run_id)
+        self.assertIn("revision.answered", [e["type"] for e in run["events"]])
 
     def test_an_answer_that_passed_is_kept_when_the_second_one_is_worse(self):
         for second in (reply({}, message="It is only used for the curve, so it stays."), reply({"tabs/extra.py": "def broken(:\n"})):

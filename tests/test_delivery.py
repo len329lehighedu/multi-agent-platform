@@ -102,7 +102,7 @@ class HandedOver(StoppedHelpers):
         self.assertTrue(self.last(run, "revision.completed")["checks_passed"])
 
     def test_a_question_is_answered_and_changes_nothing(self):
-        client, run_id, _ = self.built(Watched(on_revision=lambda _t: reply({}, "The slope is fitted with least squares.")))
+        client, run_id, _ = self.built(Watched(on_revision=lambda _t: reply({}, message="The slope is fitted with least squares.", notes="answer only")))
         run = self.change(client, run_id, "How is the slope found?")
         self.assertIn("revision.answered", self.types(run))
         self.assertEqual((run["status"], self.text(client, run_id), run["recovery"]), ("ready_for_review", ORIGINAL, None))
