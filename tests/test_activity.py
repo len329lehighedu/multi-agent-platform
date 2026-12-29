@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -9,10 +10,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
-from module_platform.activity import KEPT, Activity, tool_line
+from module_platform.activity import JUDGING, KEPT, PARTS, Activity, tool_line
+from module_platform.brief import ARTIFACT
 from module_platform.providers import AnthropicProvider, ModelRequest
 from module_platform.workbench import TOOLS
-from module_platform.workflow import Stoppable
+from module_platform.workflow import STEPS, Stoppable
 
 
 def request(key="", tools=()):
@@ -71,6 +73,11 @@ class LinesTests(unittest.TestCase):
         followed.metadata["progress"](None)  # not text: nothing is raised
         self.activity.say("r1", "tester", "Running all tests")
         self.assertEqual(self.texts(), ["Writing the page spec", "Running all tests"])
+
+    def test_every_kind_of_call_in_the_platform_has_words(self):
+        source = "".join(path.read_text(encoding="utf-8") for path in (Path(__file__).parents[1] / "src" / "module_platform").glob("*.py"))
+        kinds = {*re.findall(r'"key": "([a-z_]+)"', source), *(step.artifact for step in STEPS if step.artifact), ARTIFACT}
+        self.assertEqual(sorted(kinds - PARTS.keys() - JUDGING.keys()), [])
 
     def test_a_provider_that_knows_nothing_of_this_still_says_what_is_asked_of_it(self):
         class Plain:

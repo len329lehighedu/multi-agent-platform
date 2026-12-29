@@ -20,7 +20,7 @@ EVERY = 1.0  # seconds between two updates of one line
 PLATFORM = "platform"  # checks and browser: code, no agent
 
 PARTS = {"task_spec": "the task spec", "research_brief": "the research brief", "ui_spec": "the page spec", "design_spec": "the system spec",
-         "test_plan": "the test plan", "project_plan": "the project plan", "qa_report": "the test report", "brief": "the brief"}
+         "test_plan": "the test plan", "project_plan": "the project plan", "qa_report": "the test report", "setup_brief": "the brief"}
 JUDGING = {"colleague": "Answering a colleague", "acceptance": "Comparing the code with what you asked", "visual_review": "Looking at pictures of the page",
            "test_judgement": "Checking whether a changed test is fair", "diagnosis": "Finding out why it fails", "criterion_proposal": "Checking a success criterion against the results",
            "file_request": "Choosing which files to read", "plot_judgement": "Checking what the plots show", "gone_controls": "Checking which controls you wanted gone",
