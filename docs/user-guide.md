@@ -72,16 +72,21 @@ You get a plan: what each tab shows, the method, and how success is measured. No
 takes 5 to 15 minutes and costs about $0.10 to $0.50. You can leave the page open and do something else; a blue line runs around the
 agent that is working.
 
-The agents fix most of their own errors, so do not worry about red test results in between. Two things may need you:
+The agents fix most of their own errors, so do not worry about red test results in between. You always get something to open. Three things may need you:
 
 - **A question about a criterion**, when a number in the plan cannot be reached. They say what they measured and propose another.
 - **The finished module.** Open the **Module** tab and use it as a learner would. The summary lists each feature you chose and how it was
   checked, and the plots whose size no test confirmed: look at those numbers yourself. You are the expert; the agents are not.
 
+- **Something is not right yet.** A card lists it in plain words, and you can already use the module. Press **Fix these** (with a hint, if you
+  know the right value), or **Keep it as it is**. A new feature or a change can also be undone.
+
+The plan marks which numbers are our estimates. You can correct them before you approve it: **Change what counts as success**.
+
 ### Change it
 
 Write in the box below the conversation. **Change this module** is for small things ("make the title larger", "start the slider at
-0.5"). **New feature** plans first; use it for a new tab or a new idea. One thing at a time works best.
+0.5"). **New feature** plans first; use it for a new tab or a new idea. One thing at a time works best. You can also just ask something about the module.
 
 **Download .zip**, in the module library, gives you the module on its own. It runs anywhere with `python3 flask_app.py`.
 
@@ -112,6 +117,7 @@ The strip at the top of a shared module always shows where you are and the next 
 ![The team strip, with a teammate's work waiting for review](images/team-strip.jpg)
 
 1. **Get latest.** Start from what the others finished. The strip tells you when there is something new.
+   If two shared changes disagree, it says which checks fail. You can go on working, or press **Ask the Builder to fix it**.
 2. **Prompt.** Add a feature or a change, and try the result.
 3. **Open a pull request.** The title and the description are already written from what the agents did; read them, and untick files
    you do not want to send. GitHub opens with everything filled in: press **Create pull request** there.
@@ -153,7 +159,7 @@ Your work is kept. In this order:
 | GitHub did not let you in | Press **This computer** at the bottom left of the module library: it signs you in or says how. Check also that you accepted the invitation to the repo |
 | Git does not know your name yet | **This computer** shows the two lines to type |
 | "You have changes that are not shared yet" | Open a pull request with them first, then get latest |
-| The module's checks fail, so nothing was shared | Ask the agents: "the checks fail, fix them" |
+| The module's checks fail, so nothing was shared | Ask the agents: "the checks fail, fix them". Points a build left open can be shared after you confirm |
 | A plot is empty or a number looks wrong | Say so in the box, as precisely as you can: which tab, what you did, what you expected |
 
 ### When Windows blocks a file

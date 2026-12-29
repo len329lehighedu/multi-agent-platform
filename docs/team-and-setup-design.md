@@ -46,9 +46,9 @@ Errors use the usual envelope; a refusal is 409 with a plain `message`.
 | `POST /projects` `{"name", "module_path"}` and `POST /module-folder` `{"module_path"}` | link an existing folder (exists today) |
 | `GET /projects/{id}/team?fetch=1` | the team state below; `fetch=1` asks GitHub first |
 | `POST /projects/{id}/team/publish` `{"remote_url"}` | first share of a module that lives in the platform: copies it to the modules folder, adds `.gitignore`, first commit, pushes to the empty repo, links the project to that folder |
-| `POST /projects/{id}/team/pull` | Get latest, only onto a clean folder. On `main`: fast-forward. On a work branch that is merged: back to `main`, then fast-forward |
+| `POST /projects/{id}/team/pull` | Get latest, only onto a clean folder. On `main`: fast-forward. On a work branch that is merged: back to `main`, then fast-forward. Then the module's checks run and what fails is said |
 | `POST /projects/{id}/team/combine` | on a work branch not merged yet while `main` moved, or diverged: merge the newest `main` in when that is clean, run the module's checks |
-| `POST /projects/{id}/team/share` `{"message", "paths": [...], "mode"?, "title"?, "description"?}` | checks, then commit of exactly these paths. `mode` `pull_request` (default): on `main` first a new branch `<name>/<slug>`; push the branch; returns `pull_request`. On an open work branch it updates the same pull request. `mode` `direct`: push to the current branch |
+| `POST /projects/{id}/team/share` `{"message", "paths": [...], "mode"?, "title"?, "description"?, "share_anyway"?}` | checks, then commit of exactly these paths. `mode` `pull_request` (default): on `main` first a new branch `<name>/<slug>`; push the branch; returns `pull_request`. On an open work branch it updates the same pull request. `mode` `direct`: push to the current branch |
 | `GET /projects/{id}/team/share-draft` | `{"message", "title", "description", "paths"}` suggested by code from the finished runs and their checks |
 | `GET /projects/{id}/team/branches` | teammates' branches not merged yet: `[{"branch", "author", "subject", "when", "ahead", "files", "mergeable"}]` |
 | `POST /projects/{id}/team/review` `{"branch"}` | check out that branch in a separate folder under `var/` (a git worktree), run its checks, start its preview; the member's own folder is untouched. `DELETE` ends it |

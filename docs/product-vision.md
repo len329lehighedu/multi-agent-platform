@@ -15,7 +15,7 @@ The product is collaborative rather than a one-prompt generator. Users can ask w
 5. The Scientific Architect proposes the model, data contract, interactions, and verification plan.
 6. The Builder works inside an isolated workspace and streams progress and artifacts.
 7. The QA Reviewer independently checks science, runtime, browser behavior, and instructional coverage.
-8. Defects enter a bounded repair loop.
+8. Defects enter a bounded repair loop. It never costs the user the product: what opens is handed over, with what is not right yet listed and a way on for each point.
 9. The user receives a preview, source workspace, decision log, QA report, and explicit limitations.
 
 ## Interaction model

@@ -1,11 +1,11 @@
 """Build and revision phases that follow an approved plan.
 
-The Builder returns whole files as a schema-validated `file_set`; the orchestrator
-writes them into the run's module workspace, runs the module's own tests as a
-subprocess (deterministic, no model tokens) and feeds real failure output back for
-at most two repair rounds. The Tester then reports evidence per planned test case.
-After a successful build the user can request changes; each revision is applied
-and re-checked, and rolled back if it cannot be made to pass.
+The Builder answers a build, a feature or a change with whole files as a schema-validated
+`file_set`; the orchestrator writes them into the module, runs the module's own tests as a
+subprocess (deterministic, no model tokens; see check_results) and lets the Builder repair with
+tools on a copy (see workbench). The Tester rules on changed tests and reports evidence per planned
+case. Whatever opens is handed over, with what is not right yet listed (see delivery); a feature or
+change after which nothing opens is put back, and its attempt kept.
 """
 
 from __future__ import annotations

@@ -42,8 +42,15 @@ Every artifact must pass two deterministic checks before the next step begins:
    Researcher's algorithm exactly. Names are compared loosely (case, spacing, a
    trailing "(note)"); a rejection says what to add and what is there now.
 
-A failure triggers one targeted repair request that lists exactly what failed. A
-second failure fails the run. All of it is recorded as events.
+A failure triggers a targeted repair request that lists exactly what failed, then fresh
+attempts. An artifact that still fails is mended by code (`usable.py`) and accepted with open
+remarks in the plan (`artifact.accepted_with_notes`); only one that lacks what the next step
+cannot do without stops the run. All of it is recorded as events.
+
+Each criterion is marked by code as the user's or ours (`source`, with the user's words in
+`quote`). Only numbers the user gave bind a repair. Every other number is an estimate made
+before anything ran: the plan says so, and a wrong one is corrected (`criterion.changed`) and
+named in the build summary. The user can reword a criterion in the plan before approving it.
 
 ## The project plan the user sees
 
@@ -63,18 +70,23 @@ Nothing is built until the user approves the plan.
    no `..`, allowed file types, size) and that every file in the design exists, then writes them to
    `<workspace>/module/` and snapshots them with git.
 3. **Test.** The orchestrator runs the module's own `tests/` as a subprocess. No model tokens.
-   A failure sends the real output and only the relevant files back to the Builder: at most two
-   repair rounds. If it still fails the run ends in `needs_review` and never reports success.
-4. **Verify.** The Tester reads the real test output and reports one result per planned case
+   A failure goes back to the Builder, which repairs with tools on a private copy of the module
+   (`workbench.py`): it reads, edits, runs the tests, measures, and hands over when they pass. A
+   change to a failing test is ruled on by the Tester. Repairs stop at a spending ceiling per
+   press (`REPAIR_USD`), not when the user has nothing.
+4. **Hand over.** Whatever opens is handed over, with what is not right yet in plain words
+   (`delivery.py`) and a way on for each: fix it, fix it with a hint, keep it as it is, undo it,
+   write the part again. A try that leaves more open than before is undone. The run is a failure
+   (`needs_review`) only when the module does not open; then a feature or change is put back and
+   its attempt kept. A check that failed before the work began is said to be older than it.
+5. **Verify.** The Tester reads the real test output and reports one result per planned case
    (`qa_report`). Cases the automated run did not exercise must be `not_run` with a reason.
    Code rejects a report with missing cases or a `ready_for_review` verdict next to failures.
-5. **Summary.** Code renders the result for the user (per-case evidence, defects, what was not run).
-6. **Changes.** After a build the chat accepts change requests (`build.completed`/`build.failed`
-   open it). The Builder gets the current files and returns only the files it changes. Tests re-run
-   with the same repair budget. If they cannot pass, the module is restored from a backup and
-   `revision.failed` is recorded, so a bad edit never leaves a broken module.
-
-Not yet: browser and screenshot checks, plan feedback before approval, and undo of an applied revision.
+6. **Summary.** Code renders the result for the user (per-case evidence, defects, what was not run).
+7. **Changes.** After a build the chat accepts change requests. The Builder gets the current files
+   and what the message before was about, and returns only the files it changes, or an answer when
+   the message is a question. Tests re-run with the same repairs, and the change is handed over the
+   same way. A module without tests is judged by opening it.
 
 ## Module folders and the page layout
 
@@ -145,8 +157,8 @@ own artifacts and chat under the data root.
   the addition. Code skips the "engine/ must exist" rule for features but still requires tests.
 - The Builder receives the existing files (all of them, or the ones it chooses from the file map
   when the module is large), and the whole test suite runs, so a feature cannot silently break
-  earlier work. If it cannot pass after repairs, the module is restored and the run ends with
-  `build.failed` (`rolled_back: true`).
+  earlier work. A feature that opens is handed over, also with open points, and can be undone. When
+  the module no longer opens it is restored and the run ends with `build.failed` (`rolled_back: true`).
 - Small edits after a build (layout, labels, colours) remain "changes" on the same run, with no new
   plan. The composer offers an explicit choice: change this module, or new feature (plans first).
 - Only one run per project may write to the module at a time. Agents only receive their project's
@@ -192,10 +204,10 @@ before adding a rule to a skill: skill text is sent with every call, so only rec
   `main.py` directory app still preview as Bokeh-only.
 - Tests use `unittest`. After they pass, the platform loads the entry as a Bokeh app and renders every
   page; a callback with the wrong signature, a removed Bokeh class, a template error or a page that
-  does not embed the app fails the build and goes to the repair loop.
+  does not embed the app goes to the repair loop.
 - The Builder must not loosen a test to make it pass. Tests are named after the criterion they check
   (`test_ac1_...`); when only such assertions fail after a repair, the user is asked once whether to
   accept a measured, reachable threshold, keep it, or stop (see api-contract.md, Criterion questions).
 - A build that stops while the Builder is writing can be retried from the approved plan
   (`POST /runs/{id}/retry`) without planning again. A build that wrote files but failed its tests
-  is kept, and the developer sends a change request.
+  goes on from there with one press, or is written again from the plan.

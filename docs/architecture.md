@@ -47,7 +47,9 @@ intake → planning → architecture → building → qa → review
                          └── repair ←───┘
 ```
 
-Any active stage can become `awaiting_user`. Terminal outcomes are `ready_for_review`, `needs_review`, `failed`, or `cancelled`.
+Any active stage can become `awaiting_user`. Terminal outcomes are `ready_for_review` (the module opens; `build.completed` may list open points), `needs_review` (it does not open), `failed`, or `cancelled`. Every one of them has a way on.
+
+The Builder answers a first build or change with whole files, and repairs with tools on a copy (`workbench.py`, `ModelProvider.work`). A provider without `work` repairs with whole files. `check_results.py` runs a module's checks and reads their output; `build.py` decides what follows from them.
 
 ## Next implementation slices
 
