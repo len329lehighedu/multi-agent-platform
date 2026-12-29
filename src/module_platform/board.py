@@ -125,6 +125,8 @@ def project_state(runs: list[RunRecord], files: int, spent: float | None) -> dic
     latest = runs[-1] if runs else None
     column, reason = column_of(latest, files > 0)
     first = runs[0] if runs else None
+    # A module opened from a folder starts with a feature: that feature's title and goal are not the module's.
+    built_here = first is not None and first.kind not in ("feature", "change")
     specs = {}
     for run in runs:
         for event in run.events:
@@ -140,7 +142,7 @@ def project_state(runs: list[RunRecord], files: int, spent: float | None) -> dic
         "reason": reason,
         "strip": strip(latest, column),
         "summary": short_goal(first.goal) if first else "",
-        "title": _title(first) if first else None,
+        "title": _title(first) if built_here else None,
         "versions": sum(has_module(r) for r in runs),
         # An existing module opened in the platform is usable before any run (its first run is a feature).
         "has_module": files > 0 and (any(has_module(r) for r in runs) or not runs or runs[0].kind in ("feature", "change")),

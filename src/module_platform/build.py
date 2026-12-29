@@ -43,7 +43,7 @@ from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_env, module_environment_note
 from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
 from .shared_files import ModuleChanged
-from .visual import layout_problems
+from .visual import layout_problems, raw_formulas
 from .workbench import TOOLS, Workbench
 from .workspaces import (Baseline, Snapshot, file_index, fingerprint, importers, module_files, provided_files, provided_files_note,
                          related_files)
@@ -2350,6 +2350,7 @@ class ModuleBuilder:
         for error in shots.get("server_errors", []):
             found.append({"where": "app callback", "problem": f"Using the app raised an error on the server: {error}",
                           "fix": "Fix the callback or engine function named in the error so the button works with the default settings."})
+        found += raw_formulas(module)
         found += layout_problems(shots.get("layout") or {})
         return found
 

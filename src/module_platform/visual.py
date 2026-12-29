@@ -268,6 +268,26 @@ OFF_CENTER = 0.2  # left and right space differing by more than this share of th
 WIDTHS = {"wide": " on a large screen", "narrow": " in a narrow window"}
 
 
+NOT_TEXT = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]|\$\$.*?\$\$|\$[^$\n]+\$|\\begin\{(\w+\*?)\}.*?\\end\{\1\}|{#.*?#}|<!--.*?-->"
+                      r"|<(script|style|code|pre)\b.*?</\2>", re.S)
+TEX = re.compile(r"[^\s<>]*\\[a-zA-Z]{2,}[^\s<>]*")
+
+
+def raw_formulas(module: Path) -> list[dict]:
+    """LaTeX a learner would read as typed, because it stands outside the marks MathJax looks for. The heading of a live pendulum
+    module said "How accurate is T = 2\\pi\\sqrt{L/g} at large swings?" and neither the tests nor the Designer saw it (2026-12-28)."""
+    found = []
+    for path in sorted((Path(module) / "templates").rglob("*.html")):
+        if path.name == "base.html":
+            continue
+        shown = [m.group(0)[:60] for m in TEX.finditer(NOT_TEXT.sub(" ", path.read_text(encoding="utf-8", errors="replace")))]
+        if shown:
+            where = path.relative_to(module).as_posix()
+            found.append({"where": where, "problem": f"The page shows LaTeX as typed: {', '.join(dict.fromkeys(shown[:3]))}.",
+                          "fix": f"{where}: put the whole formula between \\( and \\), also inside a heading, a card or an answer."})
+    return found
+
+
 def layout_problems(measured: dict) -> list[dict]:
     """Layout faults the browser measured (visual.capture's `layout`): plots squeezed into a sliver of the page or pushed
     past its right edge, an empty side, controls cut off. A Designer may miss them; code does not. Each kind of

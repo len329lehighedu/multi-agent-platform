@@ -2,7 +2,7 @@
 
 import unittest
 
-from module_platform.board import run_names, short_goal
+from module_platform.board import project_state, run_names, short_goal
 from module_platform.domain import RunRecord
 from test_workflow import Helpers, Tweaked
 
@@ -49,6 +49,15 @@ class ShortGoalTests(unittest.TestCase):
     def test_drops_boilerplate_and_keeps_the_first_sentence(self):
         self.assertEqual(short_goal("Build a module where learners explore kNN. Train tab: sliders."), "Explore kNN.")
         self.assertTrue(short_goal("x" * 300).endswith("…"))
+
+
+class ModuleTitle(unittest.TestCase):
+    def test_an_opened_module_is_not_named_after_its_first_feature(self):
+        """Live (2026-12-28): the library called a projectile module "Fix the Compare tab display when Mars is selected"."""
+        for kind, title in (("feature", None), ("module", "Mars on the Compare tab")):
+            run = RunRecord(id="1", goal="g", created_by="t", created_at="2026-12-01", updated_at="2026-12-01", kind=kind)
+            run.append_event("artifact.accepted", {"name": "task_spec", "artifact": {"title": "Mars on the Compare tab"}})
+            self.assertEqual(title, project_state([run], 3, None)["title"])
 
 
 class RunNameTests(unittest.TestCase):

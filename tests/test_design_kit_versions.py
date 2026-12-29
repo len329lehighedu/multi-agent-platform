@@ -1,10 +1,12 @@
 """A module keeps the plot style file it was built with; one nobody edited is brought up to date when its layout does not fit."""
 
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from module_platform import design_kit
+from module_platform.visual import raw_formulas
 from test_build import Scripted, reply
 from test_workflow import Helpers
 
@@ -65,6 +67,20 @@ class BroughtUpToDate(Helpers):
         provider, run, path = self.built("Edited", mine, [shot(PAST), shot(FITS)])
         self.assertEqual(mine, path.read_text(encoding="utf-8"))
         self.assertTrue([r for r in provider.requests if r.metadata.get("key") == "file_set:visual"])
+
+
+class FormulasOnThePage(unittest.TestCase):
+    def test_latex_outside_its_marks_is_found_and_the_rest_is_not(self):
+        """Live (2026-12-28): the heading of a delivered pendulum module showed its formula as typed."""
+        with tempfile.TemporaryDirectory() as folder:
+            pages = Path(folder) / "templates" / "fragment"
+            pages.mkdir(parents=True)
+            (pages / "storyline.html").write_text(r"<h2>How accurate is T = 2\pi\sqrt{L/g} at large swings?</h2>", encoding="utf-8")
+            (pages / "method.html").write_text(r"""{# \theta #}<p>\(T = 2\pi\sqrt{L/g}\) and $\theta$, \[ \frac{a}{b}
+                \] $$\alpha$$ \begin{align} \beta \end{align} <code>\gamma</code> C:\n</p>""", encoding="utf-8")
+            found = raw_formulas(Path(folder))
+            self.assertEqual(["templates/fragment/storyline.html"], [f["where"] for f in found])
+            self.assertIn(r"2\pi\sqrt{L/g}", found[0]["problem"])
 
 
 if __name__ == "__main__":
