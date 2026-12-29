@@ -384,7 +384,14 @@ function renderFailure() {
   // A card always leads somewhere.
   if (!actions.length && !wait) actions.push({ action: 'new_run', hint: 'The agents plan it again from the same request. You can change the text first.', prefill: state.asked });
   const defaultHint = wait ? [wait.label, wait.hint].filter(Boolean).join('. ') : actions[0]?.hint || '';
-  $('#failure-hint').textContent = defaultHint;
+  // Room for the longest hint: with a shorter one under the pointer the card shrank, the buttons moved, and the click missed.
+  const hint = $('#failure-hint');
+  hint.style.minHeight = '';
+  hint.style.minHeight = `${Math.max(...[defaultHint, ...actions.map((a) => a.hint || defaultHint)].map((text) => {
+    hint.textContent = text;
+    return hint.offsetHeight;
+  }))}px`;
+  hint.textContent = defaultHint;
   $('#failure-actions').replaceChildren(...actions.map((action, index) => {
     // The first action is the recommended one.
     const button = el('button', index ? 'ghost' : 'primary', action.label || ACTION_LABEL[action.action]);
@@ -1204,7 +1211,7 @@ async function loadUsage() {
     }
     const summary = await api(`/api/v1/reports${state.projectId ? `?project_id=${state.projectId}` : ''}`);
     $('#usage-project-summary').textContent = summary.runs
-      ? `${summary.runs} runs · ${money(summary.cost_usd)}${summary.avg_cost_per_built_run ? ` · ${money(summary.avg_cost_per_built_run)} per built run` : ''}`
+      ? `${summary.runs} run${summary.runs === 1 ? '' : 's'} · ${money(summary.cost_usd)}${summary.avg_cost_per_built_run ? ` · ${money(summary.avg_cost_per_built_run)} per built run` : ''}`
       : 'No runs with real cost yet.';
     const top = Math.max(...summary.by_agent.map((a) => a.cost_usd), 1e-9);
     $('#usage-bars').replaceChildren(...summary.by_agent.map((a) => usageBar(a, top)));
@@ -2529,7 +2536,7 @@ function chooseFolder(item) {
   document.querySelectorAll('.browser-row.is-module').forEach((row) => row.setAttribute('aria-pressed', String(row.dataset.path === item.path)));
   const hint = $('#folder-hint');
   hint.classList.toggle('warn', !!(item.entry && item.blocked));
-  if (item.linked_project_id) hint.textContent = 'This module is already in the library. Open takes you to it.';
+  if (item.linked_project_id) hint.textContent = 'This module is already in your list. Open takes you to it.';
   else if (item.entry && item.blocked) hint.textContent = `This folder cannot be used: ${item.blocked}.`;
   else if (item.entry) hint.textContent = `${item.name} is ready to open.`;
   else if (item.blocked) hint.textContent = 'Click a folder to look inside, until you see your module.';
@@ -2645,7 +2652,7 @@ function emptyState() {
     node.querySelector('p').textContent = 'Change this module: the Builder edits the files directly and the tests run. New feature: the agents research and plan it first. '
       + (state.project.external
         ? 'Edits happen in this module\'s folder on your computer; your team sees them once you open a pull request.'
-        : 'Edits happen in the platform\'s copy; Download .zip in the module library takes them home.');
+        : 'Edits happen in the platform\'s copy; Download .zip under Modules takes them home.');
   } else if (state.project?.versions > 0) {
     plain();
     node.querySelector('h2').textContent = 'Describe a feature to add';
@@ -2699,122 +2706,6 @@ function newFeature(goal = '') {
 
 /* ---------- home and projects ---------- */
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-// Illustrative covers, one drawing per kind of method. They are computed, not measured project data; the
-// project id seeds the noise. Drawn on a 240 x 128 sheet and sized by the page.
-function coverKind(project) {
-  const text = [project.name, project.title, project.method_name].join(' ');
-  if (/sindy|dynamical|lorenz|phase|attractor|limit cycle/i.test(text)) return 'cycle';
-  if (/pendulum/i.test(text)) return 'pendulum';
-  if (/logistic map|chaos|bifurcat|lyapunov/i.test(text)) return 'chaos';
-  if (/knn|neighbo|classif|cluster|svm|tree/i.test(text)) return 'clusters';
-  if (/pinn|oscillat|\bode\b|damped/i.test(text)) return 'wave';
-  if (/polynom|overfit|cross-valid|regulari/i.test(text)) return 'poly';
-  if (/reinforcement|\brl\b|q-learn|bandit|policy/i.test(text)) return 'grid';
-  return 'line';
-}
-
-function seeded(text) {
-  let seed = [...String(text)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
-  return () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
-}
-
-const COVERS = {
-  // A Van der Pol trajectory winding onto its limit cycle, with noisy samples.
-  cycle({ line, dots, noise }) {
-    const path = [];
-    let [x, y] = [0.4, 0];
-    const slope = (a, b) => [b, 1.2 * (1 - a * a) * b - a];
-    for (let i = 0; i < 2400; i++) {
-      const [dx, dy] = slope(x, y);
-      const [mx, my] = slope(x + dx * 0.005, y + dy * 0.005);
-      x += mx * 0.01;
-      y += my * 0.01;
-      if (i % 6 === 0) path.push([120 + 42 * x, 64 - 17 * y]);
-    }
-    line(path);
-    dots(path.filter((_, i) => i % 9 === 0).map(([a, b]) => [a + 2.5 * noise(), b + 2.5 * noise()]));
-  },
-  // The same release with and without the small-angle approximation.
-  pendulum({ line }) {
-    [true, false].forEach((linear) => {
-      const path = [];
-      let [angle, speed] = [2.2, 0];
-      for (let i = 0; i < 1500; i++) {
-        speed -= 0.01 * (linear ? angle : Math.sin(angle));
-        angle += 0.01 * speed;
-        if (i % 12 === 0) path.push([14 + 0.142 * i, 64 - 21 * angle]);
-      }
-      if (linear) line(path, '#8fa3bd', 2, '5 4');
-      else line(path);
-    });
-  },
-  // Where the logistic map settles, for growing r.
-  chaos({ dots }) {
-    const points = new Map();
-    for (let i = 0; i < 110; i++) {
-      const rate = 2.85 + (1.15 * i) / 109;
-      let x = 0.5;
-      for (let k = 0; k < 311; k++) {
-        x = rate * x * (1 - x);
-        if (k >= 300) points.set(`${i} ${x.toFixed(2)}`, [12 + (216 * i) / 109, 120 - 112 * x]);
-      }
-    }
-    dots([...points.values()], '#2b5a96', 1.8);
-  },
-  clusters({ dots, noise }) {
-    [[64, 82, '#0b7a4f'], [122, 40, '#1d6fd1'], [182, 78, '#b0671a']].forEach(([x, y, color]) => {
-      dots(Array.from({ length: 26 }, () => [x + 28 * noise(), y + 20 * noise()]), color);
-    });
-  },
-  // A damped oscillation with a few observations, and the points where the equation is checked.
-  wave({ line, dots }) {
-    const at = (i) => [12 + (216 * i) / 160, 64 - 50 * Math.exp(-i / 62) * Math.cos(i / 11.5)];
-    line(Array.from({ length: 161 }, (_, i) => at(i)));
-    dots(Array.from({ length: 7 }, (_, i) => at(i * 10)), '#123f7a', 6);
-    dots(Array.from({ length: 27 }, (_, i) => [12 + (216 * i) / 26, 118]), '#8fa3bd', 3);
-  },
-  // An overfitted curve through noisy samples, and the truth it misses.
-  poly({ line, dots, noise }) {
-    const truth = (x) => 64 - 36 * Math.sin((x - 12) / 36);
-    const xs = Array.from({ length: 109 }, (_, i) => 12 + 2 * i);
-    dots(Array.from({ length: 20 }, (_, i) => [16 + 11 * i, truth(16 + 11 * i) + 12 * noise()]), '#7fa3d1');
-    line(xs.map((x) => [x, truth(x)]), '#8fa3bd', 2, '5 4');
-    line(xs.map((x) => [x, truth(x) + 9 * Math.sin(x / 4.2) * Math.sin(x / 26)]));
-  },
-  // A value map with the learned path to the goal.
-  grid({ add, line, dots, rand }) {
-    for (let row = 0; row < 5; row++) {
-      for (let col = 0; col < 10; col++) {
-        const value = Math.max(0, 1 - (Math.abs(col - 8) + Math.abs(row - 1)) / 11) * (0.7 + 0.3 * rand());
-        add('rect', { x: 11 + 22 * col, y: 10 + 22 * row, width: 20, height: 20, rx: 3, fill: '#1d6fd1', opacity: (0.07 + 0.5 * value).toFixed(2) });
-      }
-    }
-    line([[0, 3], [2, 3], [2, 2], [5, 2], [5, 1], [8, 1]].map(([col, row]) => [21 + 22 * col, 20 + 22 * row]), '#b0671a', 2.5);
-    dots([[197, 42]], '#b0671a', 9);
-  },
-  line({ line, dots, noise, rand }) {
-    const slope = 0.25 + 0.2 * rand();
-    const at = (x) => 98 - slope * (x - 12);
-    dots(Array.from({ length: 48 }, (_, i) => [14 + 4.5 * i, at(14 + 4.5 * i) + 15 * noise()]), '#7fa3d1', 4);
-    line([[12, at(12)], [228, at(228)]]);
-  },
-};
-
-function moduleCover(project) {
-  const sheet = svg('svg', { viewBox: '0 0 240 128', 'aria-hidden': 'true', fill: 'none' });
-  const rand = seeded(project.id || project.name);
-  const place = (points) => points.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`);
-  const add = (tag, attributes) => svg(tag, attributes, sheet);
-  COVERS[coverKind(project)]({
-    rand,
-    add,
-    noise: () => rand() + rand() - 1,
-    line: (points, color = '#1d6fd1', width = 2.2, dash = 'none') => add('path', { d: `M${place(points).join('L')}`, stroke: color, 'stroke-width': width, 'stroke-dasharray': dash, 'stroke-linejoin': 'round' }),
-    dots: (points, color = '#123f7a', size = 4.5) => add('path', { d: place(points).map((p) => `M${p}h.01`).join(''), stroke: color, 'stroke-width': size, 'stroke-linecap': 'round' }),
-  });
-  return sheet;
-}
 
 const COLUMN_LABEL = { planning: 'Planning', needs_you: 'Needs you', building: 'Building', ready: 'Ready', failed: 'Failed' };
 // A run's state in a list: the tone of its dot, and the word for it.
@@ -2935,7 +2826,7 @@ function renderSide(items, last) {
 
 const ROW_RUNS = 4;
 
-// One module in the library: a quiet row that opens in place.
+// One module in the list: a quiet row that opens in place.
 function libraryRow(project, open) {
   const item = el('article', 'shelf-item');
   const heading = el('h2');
@@ -2947,17 +2838,14 @@ function libraryRow(project, open) {
   body.id = `module-${project.id}`;
   head.type = 'button';
   head.setAttribute('aria-controls', body.id);
-  const cover = el('span', 'shelf-thumb');
-  cover.append(moduleCover(project));
   const text = el('span', 'shelf-text');
-  text.append(el('span', 'shelf-title', name), el('span', 'shelf-project', project.name));
+  text.append(el('span', 'shelf-title', name));
+  if (name !== project.name) text.append(el('span', 'shelf-project', project.name));
   const facts = [project.versions ? `v${project.versions}` : project.has_module ? 'uploaded' : 'not built', project.last_activity && ago(project.last_activity)];
-  head.append(cover, text, el('span', `pill ${project.column}`, COLUMN_LABEL[project.column] || 'Planning'),
+  head.append(text, el('span', `pill ${project.column}`, COLUMN_LABEL[project.column] || 'Planning'),
     el('span', 'shelf-facts', facts.filter(Boolean).join(', ')), icon('down'));
   heading.append(head);
 
-  const figure = el('div', `shelf-figure ${coverKind(project)}`);
-  figure.append(moduleCover(project));
   const about = el('div', 'shelf-about');
   about.append(el('p', 'shelf-goal', project.learning_objective || project.summary || 'Open the module and describe what it should teach.'));
   if (['needs_you', 'failed'].includes(project.column)) about.append(el('p', `shelf-reason ${project.column}`, project.reason));
@@ -2999,7 +2887,7 @@ function libraryRow(project, open) {
   remove.addEventListener('click', () => askDelete(project.id));
   actions.append(remove);
   about.append(actions);
-  body.append(figure, about);
+  body.append(about);
 
   item.append(heading, body);
   const show = (on) => {
@@ -3026,7 +2914,7 @@ function renderLab(items, spend) {
   const waiting = items.filter((p) => p.column === 'needs_you').length;
   const stats = $('#lab-stats');
   stats.replaceChildren();
-  if (items.length) stats.append(`${plural(items.length, 'module')}, `, el('span', waiting ? 'alert' : '', `${waiting || 'none'} ${waiting > 1 ? 'need' : 'needs'} you`));
+  if (waiting) stats.append(el('span', 'alert', `${waiting} ${waiting > 1 ? 'need' : 'needs'} you`));
   $('#lab-budget').hidden = !spend;
   if (spend) {
     // Everything spent with the key: this platform's own runs, and test rounds written down in spend-elsewhere.json.
@@ -3127,7 +3015,7 @@ async function showHome() {
   team.state = null;
   renderTeam();
   setCrumb('');
-  document.title = 'Module library · STEM VISUALIZATION';
+  document.title = 'Modules · STEM VISUALIZATION';
   history.replaceState(null, '', location.pathname);
   const [{ items }, { spend }] = await Promise.all([api('/api/v1/projects'), api('/api/v1/spend').catch(() => ({ spend: null }))]);
   items.sort((a, b) => (b.last_activity || '').localeCompare(a.last_activity || ''));

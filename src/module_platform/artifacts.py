@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .formula import evaluate
 
-MAX_PLOTS_PER_TAB = 5
+MAX_PLOTS_PER_TAB = 9  # the skill says five; more only when somebody asks for them (six countries side by side)
 _TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
 
 
@@ -146,6 +146,11 @@ def _hyperparameter_errors(brief: dict, tabs: list[dict], where: str) -> list[st
             for param in brief["hyperparameters"] if param["ui_control"] != "none" and name_key(param["name"]) not in controls]
 
 
+def no_questions(ui: dict) -> bool:
+    """The Designer says the user wants no questions page, in one word or a sentence (a live plan was sent back four times for the sentence)."""
+    return bool(re.search(r"question|quiz", " ".join(map(str, ui.get("left_out") or [])), re.I))
+
+
 def check_ui(task_spec: dict, brief: dict, ui: dict, existing: set[str] | None = None) -> list[str]:
     """The Designer's ui_spec. `existing` (the module's files) means it only describes an addition."""
     errors: list[str] = []
@@ -158,17 +163,15 @@ def check_ui(task_spec: dict, brief: dict, ui: dict, existing: set[str] | None =
     if existing is None:
         if len(names) < 2 or names[0] != "storyline":
             errors.append("sections: a new module starts with 'storyline' and has at least two sections")
-        if "questions" not in names:
-            errors.append("sections: a new module ends with 'questions' (check your understanding)")
+        if "questions" not in names and not no_questions(ui):
+            errors.append("sections: a new module ends with 'questions' (check your understanding); only when the user asked for none, "
+                          "name it in `left_out`")
     ids = [tab["id"] for tab in ui["tabs"]]
     if len(set(ids)) != len(ids):
         errors.append("tabs: ids must be unique")
     for tab in ui["tabs"]:
         if not IDENTIFIER.match(tab["id"]):
             errors.append(f"tabs: id '{tab['id']}' must be a lowercase identifier such as 'train' (it becomes tabs/<id>_tab.py)")
-        mains = [p["id"] for p in tab["plots"] if p["role"] == "main"]
-        if tab["plots"] and len(mains) != 1:
-            errors.append(f"tab '{tab['id']}': exactly one plot has role 'main' (now: {', '.join(mains) or 'none'}); the others are 'diagnostic'")
         if len(tab["plots"]) > MAX_PLOTS_PER_TAB:
             errors.append(f"tab '{tab['id']}' has {len(tab['plots'])} plots; maximum is {MAX_PLOTS_PER_TAB}")
     return errors + _hyperparameter_errors(brief, ui["tabs"], "ui_spec")
@@ -191,8 +194,8 @@ def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] 
     for path in sorted(paths):
         if not safe_relative_path(path):
             errors.append(f"files: {path} is not allowed: no hidden files (such as .gitkeep), absolute paths or '..'; a folder needs no placeholder file")
-        elif Path(path).suffix not in ALLOWED_SUFFIXES:
-            errors.append(f"files: {path} has a file type the Builder cannot write (allowed: {', '.join(sorted(ALLOWED_SUFFIXES))})")
+        elif Path(path).suffix not in WRITABLE_SUFFIXES and path not in (existing or set()):
+            errors.append(f"files: {path} has a file type the Builder cannot write (allowed: {', '.join(sorted(WRITABLE_SUFFIXES))})")
     known = paths | (existing or set())
     nested = sorted(p for p in paths if re.search(r"^[^/]+/(tabs|engine|templates|tests)/", p))
     if nested:
@@ -402,8 +405,10 @@ def render_plan(task_spec: dict, plan: dict, unchecked: list[str] = (), remarks:
 # -- build phase ------------------------------------------------------------
 
 ALLOWED_SUFFIXES = {".py", ".html", ".css", ".js", ".txt", ".md", ".json", ".sh", ".cfg", ".toml"}
+WRITABLE_SUFFIXES = ALLOWED_SUFFIXES | {".csv", ".tsv"}  # a small table to learn from can be written; it is data, never read as code
 # Boilerplate the platform writes when a module lacks it (see layout.py); never part of a design.
 PLATFORM_FILES = {"flask_app.py", "command.txt", "templates/base.html", "static/css/module.css", "module_theme.py", "module_tabs.py"}
+LOOKS = {"module_theme.py", "static/css/module.css"}  # what a person may ask to look different
 MAX_FILE_CHARS = 200_000
 MAX_SET_CHARS = 600_000
 
@@ -464,6 +469,11 @@ def tidy_names(name: str, artifact) -> list[str]:
         rename(artifact.get("hyperparameters"), HYPERPARAMETER_NAME, "hyperparameter")
     elif name == "ui_spec":
         rename(artifact.get("sections"), IDENTIFIER, "section")
+        for tab in artifact.get("tabs") if isinstance(artifact.get("tabs"), list) else []:
+            plots = [p for p in tab.get("plots") or [] if isinstance(p, dict)] if isinstance(tab, dict) and isinstance(tab.get("plots"), list) else []
+            if plots and not any(p.get("role") == "main" for p in plots):
+                plots[0]["role"] = "main"
+                changes.append(f"tab '{tab.get('id')}': its first plot is the main one")
     elif name == "design_spec" and isinstance(artifact.get("files"), list):
         folders = [f for f in artifact["files"] if isinstance(f, dict) and str(f.get("path", "")).endswith("/")]
         if folders:
@@ -561,8 +571,8 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
         if not safe_relative_path(path):
             errors.append(f"{path}: path must be relative, inside the module, with no '..' or hidden folders")
             continue
-        if Path(path).suffix not in ALLOWED_SUFFIXES:
-            errors.append(f"{path}: file type not allowed (use {', '.join(sorted(ALLOWED_SUFFIXES))})")
+        if Path(path).suffix not in WRITABLE_SUFFIXES:
+            errors.append(f"{path}: file type not allowed (use {', '.join(sorted(WRITABLE_SUFFIXES))})")
         if path in seen:
             errors.append(f"{path}: listed twice")
         seen.add(path)
@@ -586,7 +596,7 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
     if design is not None:
         for entry in design["files"]:
             # A design entry that could never be written (a hidden placeholder, a data file type) is not required.
-            writable = safe_relative_path(entry["path"]) and Path(entry["path"]).suffix in ALLOWED_SUFFIXES
+            writable = safe_relative_path(entry["path"]) and Path(entry["path"]).suffix in WRITABLE_SUFFIXES
             # In a feature the design also lists existing files it builds on; only new ones must be written.
             if writable and entry["path"] not in seen and entry["path"] not in (existing or set()):
                 errors.append(f"design file not written: {entry['path']}")
@@ -614,14 +624,44 @@ def check_kit_usage(file_set: dict) -> list[str]:
     return errors
 
 
-def drop_kit_files(file_set: dict, module: Path) -> list[str]:
+def _names(text: str) -> set[str]:
+    """What a Python file defines at its top level."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return set()
+    names = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    return names | {target.id for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
+                    for target in (node.targets if isinstance(node, ast.Assign) else [node.target]) if isinstance(target, ast.Name)}
+
+
+def drop_kit_files(file_set: dict, module: Path, new: bool = False, look: bool = False) -> list[str]:
     """Take the platform's own files (the kit every module shares) out of what the Builder wrote: a feature once returned
-    `module_tabs.py`, and two teammates with different copies of it would conflict in a file neither of them needs to know."""
-    ours = [f["path"] for f in file_set.get("files", []) if isinstance(f, dict) and f.get("path") in PLATFORM_FILES
-            and (Path(module) / f["path"]).is_file() and "Module Foundry" in (Path(module) / f["path"]).read_text(encoding="utf-8", errors="replace")[:4_000]]
-    if ours:
-        file_set["files"] = [f for f in file_set["files"] if f["path"] not in ours]
-    return ours
+    `module_tabs.py`, and two teammates with different copies of it would conflict in a file neither of them needs to know.
+    In a `new` module the kit is not there yet, and what the Builder writes in its place would stay: a "placeholder" of
+    `module_theme.py` left a k-means module with plots past the edge of a narrow window, and no fix could reach the cause (live, 2026-12-28).
+    The theme of a module that exists may be extended: asked for larger axis labels, the Builder put the sizes there as planned, the file was
+    dropped, and it spent four minutes on the ImportError in its tabs (live, 2026-12-28). It must keep every name it had.
+    `look`: the person or the plan asks for another look, so the page's stylesheet may change too."""
+    module = Path(module)
+
+    def ours(item) -> bool:
+        path = item.get("path") if isinstance(item, dict) else None
+        if path not in PLATFORM_FILES:
+            return False
+        now = (module / path).read_text(encoding="utf-8", errors="replace") if (module / path).is_file() else None
+        if now is None:
+            return new
+        if "Module Foundry" not in now[:4_000]:  # the developer's own file
+            return False
+        if path == "module_theme.py":
+            return not _names(now) <= _names(item.get("content") or "")
+        return not (look and path in LOOKS)
+
+    dropped = [f["path"] for f in file_set.get("files", []) if ours(f)]
+    if dropped:
+        file_set["files"] = [f for f in file_set["files"] if f["path"] not in dropped]
+    return dropped
 
 
 TAB_LINE = re.compile(r"^TAB\s*=\s*\{", re.M)
@@ -659,6 +699,11 @@ def register_parts(file_set: dict, ui: dict | None, module: Path) -> list[str]:
                 line = f'TAB = {{"title": {json.dumps(tab["title"], ensure_ascii=False)}, "order": {order}}}'
                 files[path]["content"] = current(path).rstrip("\n") + f"\n\n\n{line}\n"
                 changed.append(f"{path}: registered as tab '{tab['title']}'")
+            elif path in files and (line := TAB_LINE.search(current(path))) and not re.search(r"""["']order["']""", current(path)[line.end():].split("}")[0]):
+                # Without its place the app sorts tabs by name: "Growth" stood before "Stepping", the tab to start with (live, 2026-12-28).
+                old = re.search(r"""["']order["']\s*:\s*(\d+)""", (module / path).read_text(encoding="utf-8", errors="replace")) if (module / path).is_file() else None
+                files[path]["content"] = current(path)[:line.end()] + f'"order": {old.group(1) if old else order}, ' + current(path)[line.end():]
+                changed.append(f"{path}: takes its place in the plan's order")
     index = "templates/index.html"
     listed = SECTION_LIST.search(current(index))
     folder = module / "templates" / "fragment"
@@ -698,6 +743,44 @@ def register_parts(file_set: dict, ui: dict | None, module: Path) -> list[str]:
     return changed
 
 
+MARKUP = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]|\\begin\{(\w+\*?)\}.*?\\end\{\1\}|{%.*?%}|{{.*?}}|{#.*?#}|<!--.*?-->|<(script|style|code|pre)\b.*?</\2>|<[^>]*>", re.S)
+POWER = re.compile(r"(?<=[A-Za-z0-9)])\^(\d{1,3}|[A-Za-z])\b")
+MONEY = '<span class="tex2jax_ignore">$</span>'
+
+
+def _plain_text(text: str) -> str:
+    """Text of a page as a learner should read it: n^2 with its power raised, and `$` that stands for money, kept away from MathJax. As in Pandoc, `$` opens a formula only when no space follows it, and closes
+    one only when no space stands before it and no digit follows."""
+    out, at = [], 0
+    while (start := text.find("$", at)) >= 0:
+        double = text.startswith("$$", start)
+        end = text.find("$$" if double else "$", start + (2 if double else 1))
+        formula = end > 0 and (double or (text[start + 1:end].strip() == text[start + 1:end] != "" and "\n\n" not in text[start:end]
+                                          and not text[end + 1:end + 2].isdigit()))
+        out.append(POWER.sub(r"<sup>\1</sup>", text[at:start]) + (text[start:end + (2 if double else 1)] if formula else "$$" if double else MONEY))
+        at = end + (2 if double else 1) if formula else start + (2 if double else 1)
+    return "".join(out) + POWER.sub(r"<sup>\1</sup>", text[at:])
+
+
+def tidy_pages(file_set: dict) -> list[str]:
+    """What a page would show as typed or typeset by mistake: "the gap between n^2 and n log n" (live, 2026-12-28), and two prices in one
+    sentence ("from $1,000 to $1,629"), which MathJax reads as one formula. Returns the pages changed."""
+    changed = []
+    for item in file_set.get("files", []):
+        text = item.get("content") or ""
+        if not (item["path"].startswith("templates/") and item["path"].endswith(".html") and re.search(r"[$^]", text)) or item["path"] in PLATFORM_FILES:
+            continue
+        parts, at = [], 0
+        for tag in MARKUP.finditer(text):
+            parts += [_plain_text(text[at:tag.start()]), tag[0]]
+            at = tag.end()
+        new = "".join(parts) + _plain_text(text[at:])
+        if new != text:
+            item["content"] = new
+            changed.append(item["path"])
+    return changed
+
+
 SMALL_PLOT = 450  # px: a plot this narrow (a square lattice, an image) keeps the size the Builder chose
 
 
@@ -724,7 +807,7 @@ def stretch_layout(file_set: dict) -> list[str]:
             name, keywords = getattr(call.func, "id", getattr(call.func, "attr", "")), {k.arg: k for k in call.keywords}
             if "sizing_mode" in keywords:
                 continue
-            if name == "figure" and "width" in keywords:
+            if name == "figure" and "width" in keywords and not {"match_aspect", "aspect_ratio"} & set(keywords):  # a board or a map keeps its shape
                 width = keywords["width"]
                 if not (isinstance(width.value, ast.Constant) and isinstance(width.value.value, int) and width.value.value <= SMALL_PLOT):
                     edits.append((starts[width.lineno - 1] + width.col_offset, starts[width.end_lineno - 1] + width.end_col_offset, b'sizing_mode="stretch_width"'))
@@ -846,9 +929,12 @@ def _number_forms(text: str) -> list[set[float]]:
     return [{float(m[1]), round(float(m[1]) / 100, 10)} if m[2] else {float(m[1])} for m in NUMBER.finditer(text or "") if m[1]]
 
 
+GROUPED = re.compile(r"(?<![\d.,(\[])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])")  # 10,000 steps; (1,100) is an interval
+
+
 def statement_numbers(statement: str) -> set[float]:
     """The numbers a criterion states."""
-    return set().union(*_number_forms(statement))
+    return set().union(*_number_forms(GROUPED.sub(lambda m: m[0].replace(",", ""), statement or "")))
 
 
 def said_numbers(words: str) -> set[float]:

@@ -1,9 +1,11 @@
 """A change is finished only when its parts are connected (live, 2026-12-27: E-SINDy failed for every uploaded file)."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from module_platform import loose_ends
+from module_platform.providers.base import ModelResponse
 import test_build  # as a module: its own tests must not run again here
 from test_build import ENGINE, Scripted, reply
 
@@ -149,7 +151,7 @@ class Finishing(test_build.BuildTests):
     KEEP = "tabs/keep_tab.py"
     BUTTON = 'from bokeh.models import Button\n\n\ndef layout():\n    return Button(label="%s")\n'
 
-    def feature(self, finish):
+    def feature(self, finish, request="let them choose a planet", wanted_gone=()):
         """A feature that rewrites a tab and drops its button; `finish` answers the step that asks for it back."""
         from unittest import mock
         client, run_id, _ = self.change(provider := self.scripted(lambda _t: reply({self.KEEP: self.BUTTON % "Swap the throws", "tests/test_extra.py": TEST}), finish))
@@ -161,11 +163,26 @@ class Finishing(test_build.BuildTests):
         (module / self.KEEP).write_text(self.BUTTON % "Choose a planet", encoding="utf-8")
         run.kind = "feature"
         builder.store.save(run)
-        with mock.patch.object(builder, "_stage"), mock.patch.object(builder, "_handoff"):
-            result, left, _ = builder._tie_ends(run_id, module, builder.w.artifacts(run), {"passed": True, "output": ""}, "feature", "let them choose a planet")
+        whole = provider.generate
+
+        def generate(request):  # the Tester's reading of which controls the user wanted gone
+            if request.metadata.get("key") == "gone_controls":
+                data = {"message": "Read.", "question": None, "handoff_summary": "read", "artifact": {"wanted_gone": list(wanted_gone)}}
+                return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+            return whole(request)
+
+        with mock.patch.object(builder, "_stage"), mock.patch.object(builder, "_handoff"), mock.patch.object(provider, "generate", generate):
+            result, left, _ = builder._tie_ends(run_id, module, builder.w.artifacts(run), {"passed": True, "output": ""}, "feature", request)
         self.assertTrue(result["passed"] and project)
         asked = [r.messages[0]["content"] for r in provider.requests if r.metadata.get("key") == "file_set:finish"]
         return asked, left, builder._gone_controls(run_id, module)
+
+    def test_a_button_the_user_wanted_gone_is_not_put_back(self):
+        """Live, 2026-12-28: "Remove the ... button" as a feature; the button was taken out, put back by this step, and taken out again.
+        The Tester reads the request: people write in any language and in their own words."""
+        asked, _, told = self.feature(lambda _t: reply({}), "Quita el botón de intercambio, confunde a mis alumnos. Añade un botón de planeta.", wanted_gone=[1])
+        self.assertEqual(asked, [])
+        self.assertIn('Button "Swap the throws"', told)
 
     def test_a_button_a_feature_dropped_comes_back_or_is_named(self):
         both = (self.BUTTON % "Swap the throws") + (self.BUTTON % "Choose a planet").replace("def layout", "def planets")

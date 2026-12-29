@@ -296,6 +296,36 @@ class ButtonsInTheBrowser(Module):
         shots = visual.capture(previews.start("p", module, module.parent / "logs")["url"], module.parent / "shots", [""])
         self.assertEqual(shots.get("pressed"), {"": [f"Run {i}" for i in range(1, 7)]}, shots)
 
+    WIDE = """from bokeh.io import curdoc
+from bokeh.layouts import column, row
+from bokeh.models import Div, TabPanel, Tabs
+from bokeh.plotting import figure
+from module_theme import THEME
+p = figure(sizing_mode="stretch_width", height=200)
+p.line([1, 2], [1, 2])
+curdoc().theme = THEME
+curdoc().add_root(Tabs(tabs=[TabPanel(title="Waves", child=row(column(Div(text="controls"), width=340), p, sizing_mode="stretch_width")),
+                             TabPanel(title="Questions", child=row(column(Div(text="controls"), width=340), %s, sizing_mode="stretch_width"))]))
+"""
+
+    def layout(self, wide_box):
+        from module_platform.design_kit import MODULE_THEME
+        module = self.module(App=self.WIDE % wide_box, module_theme=MODULE_THEME)
+        previews = PreviewManager()
+        self.addCleanup(previews.stop_all)
+        shots = visual.capture(previews.start("p", module, module.parent / "logs")["url"], module.parent / "shots", ["Waves"])
+        return shots["layout"]
+
+    def test_a_wide_text_in_one_tab_leaves_the_others_on_the_page(self):
+        """Live Fourier module (2026-12-28): a 960 px text in the last tab pushed the plots of all the others off the page."""
+        found = self.layout('Div(text="answer", width=960)')["Waves"]
+        self.assertEqual([found[at]["past_right_edge"] for at in ("wide", "narrow")] + [found["past_right_edge"]], [0, 0, 0], found)
+
+    def test_the_box_that_is_too_wide_is_named(self):
+        found = self.layout('*[column(Div(text=str(i)), width=500) for i in range(4)]')["Waves"]
+        self.assertEqual(found["narrow"]["too_wide"], ["Column of 500px in tab Questions"], found)
+        self.assertEqual(found["narrow"]["past_right_edge"], 0, found)
+
 
 if __name__ == "__main__":
     unittest.main()

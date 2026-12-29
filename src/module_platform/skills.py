@@ -51,6 +51,11 @@ def _parse(path: Path) -> Skill:
     return Skill(meta["name"], meta["description"], meta["owner"], body.strip())
 
 
+# A Spanish request once gave a module with Spanish tabs that its own plan did not recognize (live, 2026-12-28).
+ENGLISH = ("People may write in any language. Everything you write, in the module, the plan and to them, is in English.\n"
+           "What the user asks for comes before every number, section, layout and style given below.")
+
+
 class SkillLibrary:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -79,7 +84,7 @@ class SkillLibrary:
 
     def compose(self, agent: AgentDefinition, tags: tuple[str, ...] = (), only: tuple[str, ...] | None = None) -> ComposedPrompt:
         skill_ids = tuple(s for s in agent.skills if only is None or s in only)
-        parts = [agent.prompt.strip()]
+        parts = [agent.prompt.strip(), ENGLISH]
         if skill_ids:
             parts.append("# Skills\n\n" + "\n\n".join(self.get(s).body for s in skill_ids))
         refs = tuple(r.path for r in agent.references if only is None and (r.when_tag == "*" or r.when_tag in tags))

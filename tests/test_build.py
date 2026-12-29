@@ -1,9 +1,11 @@
 import json
+import tempfile
 import time
 import unittest
 from pathlib import Path
 
 from module_platform import artifacts as checks
+from module_platform.build import ModuleBuilder
 from module_platform.providers.base import ModelResponse
 from test_workflow import FIXTURE, Helpers, Tweaked
 
@@ -235,6 +237,19 @@ class BuildTests(Helpers):
 
 
 class FileSetChecks(unittest.TestCase):
+    def test_a_data_file_shows_only_how_it_begins(self):
+        with tempfile.TemporaryDirectory() as folder:
+            module = Path(folder)
+            (module / "data").mkdir()
+            (module / "data" / "table.csv").write_text("Name,C2\n" + "Mn-Na2WO4,20.5\n" * 100_000)
+            (module / "data" / "model.bin").write_bytes(bytes(range(256)) * 50)
+            (module / "app.py").write_text("x = 1\n")
+            text = ModuleBuilder._files_block(module, {"data/table.csv", "data/model.bin", "app.py"})
+            self.assertLess(len(text), 3_000)
+            self.assertIn("Name,C2", text)
+            self.assertIn("x = 1", text)
+            self.assertIn("data/model.bin (12800 B, not text)", text)
+
     def test_rejects_unsafe_paths_and_types(self):
         bad = {"files": [{"path": "../x.py", "content": "x"}, {"path": "/etc/a.py", "content": "x"}, {"path": "run.exe", "content": "x"},
                          {"path": ".git/config", "content": "x"}], "notes": "n"}
@@ -450,6 +465,44 @@ class AppLoadCheckTests(unittest.TestCase):
                                 "s = Slider(start=0, end=1, value=0)\ns.on_change('value', update)\ncurdoc().add_root(s)\n")
         self.assertFalse(result["passed"])
         self.assertIn("signature", result["output"])
+
+    def test_a_label_placed_at_a_name_fails_the_build_check(self):
+        """Live twice (pendulum and random walk, 2026-12-28): Python accepts it, BokehJS leaves the app blank."""
+        app = ("from bokeh.io import curdoc\nfrom bokeh.models import Label\nfrom bokeh.plotting import figure\n"
+               "p = figure(x_range=['a', 'b'])\np.vbar(x=['a', 'b'], top=[1, 2])\np.add_layout(Label(x=%s, y=1, text='1.4'))\ncurdoc().add_root(p)\n")
+        result = self.run_check(app % "'a'")
+        self.assertFalse(result["passed"])
+        self.assertIn("Label has x='a'", result["output"])
+        self.assertTrue(self.run_check(app % "0.5")["passed"])
+
+    def test_a_line_that_draws_nothing_fails_the_build_check(self):
+        """Live Fourier module (2026-12-28): the even harmonics of a square wave are 0, so on a log axis its line was not there."""
+        app = ("from bokeh.io import curdoc\nfrom bokeh.models import ColumnDataSource\nfrom bokeh.plotting import figure\n"
+               "p = figure(title='Decay', y_axis_type='%s')\ns = ColumnDataSource({'n': list(range(1, 9)), 'square': [1, 0, .3, 0, .2, 0, .1, 0]})\n"
+               "p.line('n', 'square', source=s)\n%scurdoc().add_root(p)\n")
+        result = self.run_check(app % ("log", ""))
+        self.assertFalse(result["passed"])
+        self.assertIn("the line 'square' in the plot 'Decay' draws nothing", result["output"])
+        self.assertTrue(self.run_check(app % ("linear", ""))["passed"])
+        self.assertTrue(self.run_check(app % ("log", "p.scatter('n', 'square', source=s)\n"))["passed"])  # the points show it
+
+    def test_what_bokeh_itself_cannot_draw_fails_the_build_check(self):
+        """Live kinetics module (2026-12-28): of three lines filtered from one source only the first was there."""
+        app = ("from bokeh.io import curdoc\nfrom bokeh.models import CDSView, ColumnDataSource, GroupFilter\nfrom bokeh.plotting import figure\n"
+               "s = ColumnDataSource({'x': [1, 2, 1, 2], 'y': [1, 2, 3, 4], 'o': ['a', 'a', 'b', 'b']})\np = figure()\n"
+               "p.%s('x', 'y', source=s, view=CDSView(filter=GroupFilter(column_name='o', group='b')))\ncurdoc().add_root(p)\n")
+        result = self.run_check(app % "line")
+        self.assertFalse(result["passed"])
+        self.assertIn("Give each line a source of its own", result["output"])
+        self.assertTrue(self.run_check(app % "scatter")["passed"])
+
+    def test_a_formula_in_a_legend_fails_the_build_check(self):
+        app = ("from bokeh.io import curdoc\nfrom bokeh.plotting import figure\np = figure(title=r'\\(n^2\\)')\n"
+               "p.line([1, 2], [1, 4], legend_label=%s)\ncurdoc().add_root(p)\n")
+        result = self.run_check(app % r"r'\(n^2/2\)'")
+        self.assertFalse(result["passed"])
+        self.assertIn("draws no formulas in a legend", result["output"])
+        self.assertTrue(self.run_check(app % "'n log n'")["passed"])
 
     def test_valid_app_passes(self):
         result = self.run_check("from bokeh.io import curdoc\nfrom bokeh.models import Slider\n"

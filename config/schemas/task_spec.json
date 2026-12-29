@@ -5,9 +5,9 @@
     "title": {"type": "string", "minLength": 3},
     "learner_audience": {"type": "string", "minLength": 3},
     "learning_objectives": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 5}},
-    "tags": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["equation_discovery", "time_series", "classification", "regression", "neural_network", "optimization", "tabular"]}},
+    "tags": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["equation_discovery", "time_series", "classification", "regression", "neural_network", "optimization", "tabular", "clustering", "simulation", "physics", "chemistry", "probability", "other"]}},
     "data": {"type": "object", "required": ["source", "description"], "properties": {
-      "source": {"type": "string", "enum": ["builtin_simulated", "user_upload", "both"]},
+      "source": {"type": "string", "enum": ["builtin_simulated", "builtin_real", "user_upload", "both"]},
       "description": {"type": "string", "minLength": 3}}},
     "capabilities": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["train", "test", "predict", "analyze"]}},
     "constraints": {"type": "object", "required": ["max_train_seconds"], "properties": {

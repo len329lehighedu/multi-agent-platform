@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from .artifacts import ALLOWED_SUFFIXES, safe_relative_path
+from .artifacts import ALLOWED_SUFFIXES, WRITABLE_SUFFIXES, safe_relative_path
 from .environment import UTF8_TEXT
 
 SKIPPED = {".git", ".venv", "venv", "env", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache"}
@@ -56,6 +56,7 @@ class Workbench:
         shutil.copytree(module, self.dir, ignore=lambda _, names: [n for n in names if n in SKIPPED])
         self.before: dict[str, str | None] = {}  # what each file the Builder touched held at the start (None: it was not there)
         self.used: list[dict] = []
+        self.roots = {p.as_posix() for folder in (self.dir, Path(module)) for p in (folder, folder.absolute(), folder.resolve())}
 
     def close(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -73,6 +74,8 @@ class Workbench:
 
     def call(self, name: str, given: dict) -> str:
         """The answer to one tool call, always as text: a mistake in a call is something the Builder reads and corrects."""
+        if isinstance(given.get("path"), str):
+            given = {**given, "path": self._inside(given["path"])}
         try:
             answer = self._call(name, given)
         except subprocess.TimeoutExpired:
@@ -126,6 +129,14 @@ class Workbench:
         """tests/test_x.py::Case::test_y, tests.test_x.Case.test_y -> test_x.Case.test_y"""
         return re.sub(r"^tests\.", "", re.sub(r"\.py(?=\.|$)", "", str(text).strip().replace("\\", "/").replace("::", ".").replace("/", ".")))
 
+    def _inside(self, path: str) -> str:
+        """A full path into the module, as test output shows them, is as good as the path inside it."""
+        path = path.strip().replace("\\", "/").removeprefix("./")
+        for root in self.roots:
+            if path.lower().startswith(root.lower() + "/"):
+                return path[len(root) + 1:]
+        return path
+
     def _file(self, path: str) -> Path:
         path = str(path).replace("\\", "/").removeprefix("./")
         if not safe_relative_path(path):
@@ -147,8 +158,8 @@ class Workbench:
         file = self._file(path)
         if not isinstance(content, str):
             raise ValueError("the content must be text")
-        if file.suffix not in ALLOWED_SUFFIXES:
-            raise ValueError(f"{path}: only {', '.join(sorted(ALLOWED_SUFFIXES))} files can be written")
+        if file.suffix not in WRITABLE_SUFFIXES:
+            raise ValueError(f"{path}: only {', '.join(sorted(WRITABLE_SUFFIXES))} files can be written")
         self._remember(path)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8", newline="\n")

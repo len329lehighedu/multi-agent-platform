@@ -179,7 +179,7 @@ def ask(provider, project_id: str, files: list[dict], history: str, failure: str
     text = "\n\n".join([f"What the two did, from their commits:\n{history}",
                         *(f"=== {f['path']}\n--- START\n{f['start']}\n--- MINE\n{f['mine']}\n--- THEIRS\n{f['theirs']}" for f in files),
                         *([f"An earlier combination failed the module's checks. Combine again so that both parts work together:\n{failure}"] if failure else []),
-                        "Reply with the JSON object described in your instructions."])
+                        "Reply in English with the JSON object described in your instructions."])
     messages, errors, combined, choices = [{"role": "user", "content": text}], [], {}, []
     for _ in range(2):
         response = provider.generate(ModelRequest("team", "builder", FORMAT, tuple(messages),

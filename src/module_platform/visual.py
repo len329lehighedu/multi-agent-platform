@@ -16,23 +16,25 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT
+from .environment import LIBRARY_PATH, UTF8_ENV
 from .native import refused
 
 TIMEOUT = 420
 MAX_TABS = 6
 
 CAPTURE = r"""
-import json, re, sys, time
+import json, os, re, sys, threading, time
 from pathlib import Path
+CLOSING = 5  # seconds the browser gets to close; the result is out by then
 FIRST_REPLY, QUIET, MAX_BUTTONS, PRESSING = 45, 1.5, 8, 200  # after PRESSING seconds no more buttons: the screenshots still have to be made
 SKIP = re.compile(r"reset|clear|delete|remove|download|export|upload", re.I)
 WIDE, NARROW = 1720, 860
 # One call in the page, through Bokeh's shadow roots: asking for thirty boxes one by one took seconds, and waited half a
 # minute for each control that had gone in the meantime.
-MEASURE = '''() => {
+MEASURE = r'''() => {
   const all = [], walk = (root) => root.querySelectorAll('*').forEach((e) => { all.push(e); if (e.shadowRoot) walk(e.shadowRoot); });
   const app = document.querySelector('#module-app') || document.body, box = app.getBoundingClientRect();
   walk(app);
@@ -48,7 +50,24 @@ MEASURE = '''() => {
     return plots.some((p) => r.left < p.left && p.left < r.right - 2 && p.top < r.bottom && r.top < p.bottom);
   };
   const root = all.find((e) => e.matches('.bk-Tabs')), parts = plots.concat(controls.map((e) => e.getBoundingClientRect()));
+  // A width written in the code, on a box that ends past the right edge. Hidden tabs too: all tabs share one column, and a 960px text in
+  // the last tab once pushed the plots of every other tab off the page, which were blamed for it.
+  const fixed = (e) => {
+    let w = 0;
+    for (const s of e.shadowRoot ? e.shadowRoot.querySelectorAll('style') : [])
+      for (const m of s.textContent.matchAll(/:host\s*\{[^}]*?[\s;{](min-)?width:\s*(\d+)px/g)) w = Math.max(w, +m[2]);
+    return w;
+  };
+  const names = root ? [...root.shadowRoot.querySelectorAll('.bk-tab')].map((t) => t.innerText.trim()) : [];
+  const panels = root ? [...root.shadowRoot.children].filter((e) => !e.matches('style, link, .bk-header')) : [];
+  const tabOf = (e) => {
+    for (let n = e; n; n = n.parentElement || n.getRootNode().host) if (panels.includes(n)) return names[panels.indexOf(n)] || '';
+    return '';
+  };
+  const wide = all.filter((e) => e.matches('.bk-Figure, .bk-Div, .bk-DataTable, .bk-Column, .bk-Row, .bk-GridBox') && fixed(e)
+                                 && e.getBoundingClientRect().right > box.right + 8);
   return {
+    too_wide: [...new Set(wide.map((e) => `${e.className.match(/bk-(\w+)/)[1]} of ${fixed(e)}px in tab ${tabOf(e)}`))].slice(0, 4),
     app_width: Math.round(box.width), root_width: root ? Math.round(root.getBoundingClientRect().width) : null, plots: plots.length,
     widest_plot: Math.round(Math.max(0, ...plots.map((r) => r.width))),
     past_right_edge: plots.filter((r) => r.right > box.right + 8).length,
@@ -154,8 +173,13 @@ with sync_playwright() as p:
         after = f", after pressing {', '.join(pressed)}" if pressed else ""
         result["shots"].append({"name": f"tab {title}", "what": f"the app with the '{title}' tab open{after}", "path": str(out / name)})
         result.setdefault("pressed", {})[title] = pressed
+    # The result first: with every screenshot made, closing the browser once took more than five minutes, in three
+    # processes at the same time (2026-12-28), and the build waited for it.
+    print(json.dumps(result), flush=True)
+    last = threading.Timer(CLOSING, os._exit, (0,))
+    last.daemon = True
+    last.start()
     browser.close()
-print(json.dumps(result))
 """
 
 
@@ -231,6 +255,16 @@ def server_errors(log_text: str, limit: int = 4) -> list[str]:
     return found
 
 
+def lost_server(result: dict) -> bool:
+    """The module's server went away while the browser used it: that says nothing about the module's code."""
+    return any("ERR_CONNECTION_REFUSED" in str(e) for e in [result.get("error", ""), *result.get("console_errors", [])])
+
+
+def _whole(stream) -> str:
+    stream.seek(0)
+    return stream.read().decode("utf-8", errors="replace")
+
+
 def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
     """Screenshots of the page and each tab, after pressing each tab's action buttons.
 
@@ -238,15 +272,19 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
     per tab: app_width, root_width (the Tabs), plots, widest_plot, past_right_edge, cut_controls, left_gap, right_gap (pixels
     and counts), and the same again under `wide` (a large screen) and `narrow` (the preview beside the chat)."""
     titles = list(tab_titles[:MAX_TABS]) or [""]
+    # Into files, not pipes: a browser that does not close keeps a pipe open, and reading it to its end would wait for that
+    # browser, even after the time limit.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            code = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles), json.dumps(installed_browsers())],
+                                  stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=TIMEOUT, env={**os.environ, **UTF8_ENV}).returncode
+        except subprocess.TimeoutExpired:
+            return {"error": f"the screenshots took longer than {TIMEOUT}s"}
+        said, wrong = (_whole(stream) for stream in (out, err))
+    if code != 0:
+        return {"error": (wrong or said).strip()[-600:] or f"the screenshot tool stopped with code {code}"}
     try:
-        done = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles), json.dumps(installed_browsers())],
-                              capture_output=True, timeout=TIMEOUT, env={**os.environ, **UTF8_ENV}, **UTF8_TEXT)
-    except subprocess.TimeoutExpired:
-        return {"error": f"the screenshots took longer than {TIMEOUT}s"}
-    if done.returncode != 0:
-        return {"error": (done.stderr or done.stdout).strip()[-600:]}
-    try:
-        return json.loads(done.stdout.strip().splitlines()[-1])
+        return json.loads(said.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"error": "the screenshot tool returned no result"}
 
@@ -320,11 +358,15 @@ def _layout_at(title: str, m: dict, key: str) -> list[tuple[str, dict]]:
             side = "left" if left < right else "right"
             found.append(("side", {"where": where, "problem": f"The content sits against the {side} edge{at}: {left}px of space on the left, {right}px on the right.",
                           "fix": "Center it and use the page width: the root Tabs, the tab's row and its plot column get "
-                                 "sizing_mode=\"stretch_width\" so the plots fill the space beside the controls column."}))
+                                 "sizing_mode=\"stretch_width\" so the plots fill the space beside the controls column. A picture that must keep its shape "
+                                 "(a board, a map) keeps its size and gets align=\"center\"."}))
         if m.get("past_right_edge"):
+            wide = m.get("too_wide") or []
+            own = [w for w in wide if w.endswith(f"in tab {title}")] or wide
+            culprit = f" Too wide: {'; '.join(own)}." if own else ""
             found.append(("edge", {"where": where, "problem": f"{m['past_right_edge']} plot(s) run past the right edge of the app{at}.",
                           "fix": "Fixed widths add up to more than the page: give plots sizing_mode=\"stretch_width\" instead of width=..., "
-                                 "or put diagnostics in a column instead of a row."}))
+                                 "or put diagnostics in a column instead of a row." + culprit}))
         if m.get("cut_controls"):
             found.append(("cut", {"where": where, "problem": f"{m['cut_controls']} control(s) lose their right end{at}: the column is narrower than its widgets with their margins.",
                           "fix": "Give the controls column width=CONTROL_WIDTH + 20 for widgets of width=CONTROL_WIDTH, "

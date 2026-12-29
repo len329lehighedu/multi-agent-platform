@@ -55,6 +55,14 @@ class WorkbenchTests(unittest.TestCase):
         self.bench.close()
         self.assertFalse(self.bench.dir.exists())
 
+    def test_a_full_path_into_the_module_is_understood(self):
+        """Test output shows full paths, and the Builder used them: every such call was refused and cost a turn (live, 2026-12-28)."""
+        for root in (self.module, self.bench.dir, self.bench.dir.resolve()):
+            self.assertIn("X = 1", self.bench.call("read_file", {"path": str(root / "engine.py")}))
+        self.bench.call("write_file", {"path": str(self.module / "engine" / "new.py"), "content": "N = 1\n"})
+        self.assertEqual([f["path"] for f in self.bench.file_set("n")["files"]], ["engine/new.py"])
+        self.assertFalse((self.module / "engine" / "new.py").exists())
+
     def test_a_mistake_is_answered_in_words_and_nothing_leaves_the_copy(self):
         call = self.bench.call
         self.assertIn("occurs 2 times", call("edit_file", {"path": "engine.py", "old": "= 1", "new": "= 3"}))

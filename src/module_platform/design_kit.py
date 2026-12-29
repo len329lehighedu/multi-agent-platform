@@ -177,14 +177,23 @@ DIAGNOSTIC_HEIGHT = 280   # up to three diagnostic plots in one row below the ma
 PALETTE = list(Category10[10])
 
 # One meaning, one colour, in every tab.
-COLORS = {
+class _Colors(dict):
+    """A name of the module's own, such as COLORS["supply"], gets a colour of the palette and keeps it in every tab."""
+
+    def __missing__(self, name):
+        free = [colour for colour in PALETTE if colour not in self.values()]
+        self[name] = free[0] if free else PALETTE[len(self) % len(PALETTE)]
+        return self[name]
+
+
+COLORS = _Colors({
     "train": "#1f77b4",       # training data / fitted on
     "validation": "#ff7f0e",  # held-out data
     "truth": "#2c3e50",       # exact or reference solution
     "prediction": "#d62728",  # model output
     "accent": "#2ca02c",
     "muted": "#8a94a0",
-}
+})
 FOCUS_WIDTH, CONTEXT_WIDTH = 2.8, 1.3   # line widths: the selected series and the others
 
 THEME = Theme(json={
@@ -202,9 +211,9 @@ THEME = Theme(json={
         # A long row of tab titles wraps: ten tabs in one line once made the whole page wider than the screen.
         # Its tabs share one grid column: one tab that cannot shrink (three 320 px readouts in a row) made every tab run past
         # the right edge of a narrower window.
-        "Row": {"stylesheets": [":host { min-width: 0; } .bk-Div { flex-shrink: 1; min-width: 0; }"]},
+        "Row": {"stylesheets": [":host { min-width: 0; } .bk-Div, .bk-Figure, .bk-DataTable { flex-shrink: 1; min-width: 0; }"]},
         "Tabs": {"sizing_mode": "stretch_width",
-                 "stylesheets": [":host { min-width: 0; grid-template-columns: minmax(0, 1fr); } .bk-header { flex-wrap: wrap; overflow: visible; max-width: 100%; }"]},
+                 "stylesheets": [":host { min-width: 0; } :host(.bk-above), :host(.bk-below) { grid-template-columns: minmax(0, 1fr); } .bk-header { flex-wrap: wrap; overflow: visible; max-width: 100%; }"]},
     }
 })
 
@@ -293,6 +302,7 @@ KIT_FILES = {"templates/base.html": BASE_HTML, "static/css/module.css": MODULE_C
 # the hash it had: tests/test_design_kit_versions.py says so and prints it.
 EARLIER_THEMES = {
     "4200bb6844c25792", "8473830cc270cb38", "1adef48cfd2189a4", "9b78a4c85ee57bb8",
+    "5b40862857c945b1",
 }
 
 

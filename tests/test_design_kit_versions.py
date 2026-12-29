@@ -10,7 +10,7 @@ from module_platform.visual import raw_formulas
 from test_build import Scripted, reply
 from test_workflow import Helpers
 
-PRESENT = "5b40862857c945b1"
+PRESENT = "b9a6f813760420ea"
 OLD = design_kit.MODULE_THEME.replace("grid-template-columns: minmax(0, 1fr); ", "")
 FITS = {"app_width": 1280, "root_width": 1240, "plots": 3, "widest_plot": 880, "past_right_edge": 0}
 PAST = {**FITS, "past_right_edge": 4}
@@ -25,6 +25,19 @@ class Versions(unittest.TestCase):
         self.assertEqual(PRESENT, design_kit.fingerprint(design_kit.MODULE_THEME),
                          f"MODULE_THEME changed: add {PRESENT} to EARLIER_THEMES and set PRESENT here to the new value")
         self.assertNotIn(PRESENT, design_kit.EARLIER_THEMES)
+
+
+class Colours(unittest.TestCase):
+    def test_any_name_has_a_colour_and_keeps_it(self):
+        """The kit named only machine learning's colours: six of eight new modules failed their first tests on COLORS["wave1"] (live, 2026-12-28)."""
+        made = {}
+        exec(design_kit.MODULE_THEME, made)
+        colors = made["COLORS"]
+        self.assertEqual("#1f77b4", colors["train"])
+        own = {name: colors[name] for name in ("supply", "demand", "tax")}
+        self.assertEqual(3, len(set(own.values()) - {colors["train"], colors["truth"], colors["prediction"], colors["validation"]}))
+        self.assertEqual(own, {name: colors[name] for name in ("tax", "demand", "supply")})
+        self.assertTrue(all(colors[f"n{i}"].startswith("#") for i in range(20)))
 
 
 class BroughtUpToDate(Helpers):

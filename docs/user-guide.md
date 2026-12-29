@@ -35,7 +35,7 @@ your key after `CLAUDE_API_KEY=`, save, stop the platform with Ctrl+C, and start
 
 An amber line at the top that says there is no API key means the agents are not live: you would see a recorded demo, whatever you ask.
 
-**This computer**, at the bottom left of the module library, lists what is ready and what is missing, for building modules and for working
+**This computer**, at the bottom left of the Modules page, lists what is ready and what is missing, for building modules and for working
 with a team, and says how to get each thing. It opens by itself the first time something is missing. Go through it before you start, so that
 nothing stops you halfway. `./run.sh --check` says the same in the terminal, also when the platform does not start.
 
@@ -88,7 +88,7 @@ The plan marks which numbers are our estimates. You can correct them before you 
 Write in the box below the conversation. **Change this module** is for small things ("make the title larger", "start the slider at
 0.5"). **New feature** plans first; use it for a new tab or a new idea. One thing at a time works best. You can also just ask something about the module.
 
-**Download .zip**, in the module library, gives you the module on its own. It runs anywhere with `python3 flask_app.py`.
+**Download .zip**, under Modules, gives you the module on its own. It runs anywhere with `python3 flask_app.py`.
 
 ## 3. Work on one module together
 
@@ -156,7 +156,7 @@ Your work is kept. In this order:
 | No credit left, or the spending limit was reached | Ask your lead. After it is raised, start the platform again and press Keep going |
 | The platform was closed while the agents were working | Press Keep going |
 | "Port in use" | The platform may already be running in another window. Or start it with `./run.sh --port 8090` |
-| GitHub did not let you in | Press **This computer** at the bottom left of the module library: it signs you in or says how. Check also that you accepted the invitation to the repo |
+| GitHub did not let you in | Press **This computer** at the bottom left of the Modules page: it signs you in or says how. Check also that you accepted the invitation to the repo |
 | Git does not know your name yet | **This computer** shows the two lines to type |
 | "You have changes that are not shared yet" | Open a pull request with them first, then get latest |
 | The module's checks fail, so nothing was shared | Ask the agents: "the checks fail, fix them". Points a build left open can be shared after you confirm |

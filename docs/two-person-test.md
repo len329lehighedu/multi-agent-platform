@@ -13,7 +13,7 @@ Buttons and pictures are explained in the [user guide](user-guide.md).
 | both | an API key. Without one you can still open, try and review a module, but the agents only replay a recorded demo |
 | both | `git clone https://github.com/len329lehighedu/multi-agent-platform.git`, `cd multi-agent-platform`, `./run.sh` (Windows: `run.bat`) |
 | both | paste the key into `.env`, stop with Ctrl+C, `./run.sh` again, open <http://127.0.0.1:8080> |
-| both | **This computer**, at the bottom left of the module library, says "ready" |
+| both | **This computer**, at the bottom left of the Modules page, says "ready" |
 | A | an **empty** repository on GitHub for the module (no README, no .gitignore, no license), with B added under Settings > Collaborators |
 
 ## The short version: a small module, then one tab each

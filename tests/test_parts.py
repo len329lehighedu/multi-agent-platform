@@ -115,6 +115,15 @@ class PartsTests(unittest.TestCase):
         two = {"files": [{"path": "tabs/alpha_tab.py"}, {"path": "tabs/beta_tab.py"}]}
         self.assertEqual(artifacts.match_part_names(two, ui([("gamma", "G"), ("delta", "D")]), set()), [])  # nothing says which is which
 
+    def test_a_tab_without_its_place_follows_the_plan(self):
+        """Live (2026-12-28): two tabs came with a title and no order, and the app sorted them by name."""
+        made = files(items={"Sorting.py": "build_tabs(Engine(), {})", "tabs/stepping_tab.py": tab("stepping") + '\nTAB = {"title": "Stepping"}\n',
+                            "tabs/growth_tab.py": tab("growth") + "\nTAB = {'title': 'Growth', 'order': 70}\n"})
+        artifacts.register_parts(made, ui([("stepping", "Stepping"), ("growth", "Growth")]), self.module)
+        by_path = {f["path"]: f["content"] for f in made["files"]}
+        self.assertIn('TAB = {"order": 10, "title": "Stepping"}', by_path["tabs/stepping_tab.py"])
+        self.assertIn("TAB = {'title': 'Growth', 'order': 70}", by_path["tabs/growth_tab.py"])
+
     def test_the_kit_is_nobodys_to_change(self):
         self.first_version()
         made = files(items={"module_tabs.py": "changed", "tabs/cv_tab.py": tab("cv"), "module_theme.py": "changed"})
@@ -122,6 +131,23 @@ class PartsTests(unittest.TestCase):
         self.assertEqual([f["path"] for f in made["files"]], ["tabs/cv_tab.py"])
         (self.module / "module_theme.py").write_text("# the developer's own theme\n")
         self.assertEqual(artifacts.drop_kit_files(files(items={"module_theme.py": "changed", "a.py": ""}), self.module), [])
+        # A theme that keeps every name is a real edit (larger axis labels), and a person who asks for another look gets it.
+        (self.module / "module_theme.py").write_text("# Module Foundry\nCONTROL_WIDTH = 320\nAXIS = '13px'\n")
+        made = files(items={"module_theme.py": "CONTROL_WIDTH = 320\nAXIS = '16px'\ndef banner(): pass\n", "module_tabs.py": "", "a.py": ""})
+        self.assertEqual(artifacts.drop_kit_files(made, self.module), ["module_tabs.py"])
+        self.assertEqual(artifacts.drop_kit_files(files(items={"module_theme.py": "AXIS = '16px'\n", "a.py": ""}), self.module), ["module_theme.py"])
+        (self.module / "static" / "css").mkdir(parents=True, exist_ok=True)
+        (self.module / "static" / "css" / "module.css").write_text("/* Module Foundry */")
+        style = {"static/css/module.css": "body { background: black }", "a.py": ""}
+        self.assertEqual(artifacts.drop_kit_files(files(items=style), self.module), ["static/css/module.css"])
+        self.assertEqual(artifacts.drop_kit_files(files(items=style), self.module, look=True), [])
+
+    def test_a_new_module_gets_the_kit_and_not_the_builders_stand_in(self):
+        """Live, 2026-12-28: the Builder wrote a "placeholder" module_theme.py, and the module's plots ran past the edge of a narrow window."""
+        with tempfile.TemporaryDirectory() as folder:
+            made = files(items={"module_theme.py": "# placeholder", "tabs/a_tab.py": "import module_theme\n"})
+            self.assertEqual(artifacts.drop_kit_files(made, Path(folder), new=True), ["module_theme.py"])
+            self.assertEqual([f["path"] for f in made["files"]], ["tabs/a_tab.py"])
 
     def test_a_long_row_of_tab_titles_wraps(self):
         """Live PCA module (2026-12-27): ten titles in one row made the page wider than the screen; two visual fixes changed the plots."""

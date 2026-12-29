@@ -107,6 +107,13 @@ class AnthropicProviderTests(unittest.TestCase):
         self.assertEqual(client.calls[0]["thinking"], {"type": "disabled"})
         self.assertNotIn("thinking", client.calls[1])
 
+    def test_the_fast_model_thinks_when_it_looks_at_pictures(self):
+        """Without thinking the Designer repeated its old notes about pictures that no longer showed them (live, 2026-12-28)."""
+        client = FakeClient()
+        self.provider(client).generate(ModelRequest("r1", "designer", "s", ({"role": "user", "content": "hi"},),
+                                                    metadata={"json": True, "tier": "fast", "key": "visual_review", "think": True}))
+        self.assertNotIn("thinking", client.calls[0])
+
     def test_repairs_can_use_their_own_model_and_effort(self):
         def repair(purpose="repair"):
             return ModelRequest("r1", "builder", "system", ({"role": "user", "content": "hi"},),
@@ -139,6 +146,25 @@ class AnthropicProviderTests(unittest.TestCase):
         saved = list(debug.glob("*truncated.txt"))
         self.assertEqual(len(saved), 1)
         self.assertIn("partial {", saved[0].read_text())
+
+    def test_a_request_that_is_too_long_is_shortened_once(self):
+        """Refused with "prompt is too long", the same request was sent again at every Keep going (2026-12-28)."""
+        client = FakeClient("ok")
+        real, sizes = client.messages.stream, []
+
+        def stream(**params):
+            sizes.append(len(params["messages"][0]["content"]))
+            if sizes[-1] > 500_000:
+                raise RuntimeError("Error code: 400 - prompt is too long: 1480405 tokens > 1000000 maximum")
+            return real(**params)
+
+        client.messages.stream = stream
+        with tempfile.TemporaryDirectory() as folder:
+            provider = AnthropicProvider(api_key="test", client=client, ledger_path=Path(folder) / "ledger.json")
+            text = "Goal: a tab" + "1,2,3\n" * 200_000 + "Your task: build it"
+            provider.generate(ModelRequest("r", "builder", "system", ({"role": "user", "content": text},), metadata={"tier": "fast"}))
+        self.assertEqual(len(sizes), 2)
+        self.assertLess(sizes[1], 201_000)
 
     def test_missing_key_is_a_clear_error(self):
         with self.assertRaises(ProviderError):

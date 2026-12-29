@@ -72,13 +72,13 @@ class Step:
 
 
 STEPS = (
-    Step(MANAGER, RunStage.PLANNING, "Turn the user's request into a task_spec for an interactive data-science module (train, test, predict).", artifact="task_spec", may_ask=True,
+    Step(MANAGER, RunStage.PLANNING, "Turn the user's request into a task_spec for an interactive teaching module (machine learning, or the physics, chemistry or mathematics of the request; train, test and predict only when something is learned from data).", artifact="task_spec", may_ask=True,
          ask_about="the request is ambiguous about the goal or scope (what the module is for, who uses it); leave scientific and technical choices to the specialists"),
     Step("researcher", RunStage.ARCHITECTURE, "Decide the model, inputs, hyperparameters, algorithm, packages and the independent scientific oracle.", artifact="research_brief", needs=("task_spec",), may_ask=True,
          ask_about="the depth of the science changes the module: how advanced the method should be, which advanced hyperparameters learners should control, or a number in the task spec that the method cannot reach for this data"),
     Step("designer", RunStage.ARCHITECTURE, "Design what the learner sees: the page sections that teach around the app (an outline for each), and each tab's controls, plots and reading order. Write the ui_spec only, no code.", artifact="ui_spec", needs=("task_spec", "research_brief"), may_ask=True,
          ask_about="a presentation choice that is the user's: how much theory the page should carry, or which comparison or plot matters most to the lesson"),
-    Step("builder", RunStage.BUILDING, "Design the system that implements the ui_spec: files, engine API, train/test/predict separation, performance. The ui_spec already fixes tabs, controls, plots and page sections; do not repeat them. Design only.", artifact="design_spec", needs=("task_spec", "research_brief", "ui_spec"), may_ask=True,
+    Step("builder", RunStage.BUILDING, "Design the system that implements the ui_spec: files, engine API, train/test/predict separation (when something is learned from data), performance. The ui_spec already fixes tabs, controls, plots and page sections; do not repeat them. Design only.", artifact="design_spec", needs=("task_spec", "research_brief", "ui_spec"), may_ask=True,
          ask_about="a code or system design choice the user must make: how tabs share state, what runs on a button versus live on a slider, or a performance trade-off (speed against accuracy)"),
     Step("tester", RunStage.QA, "Create the test plan: cases per layer, edge cases, and oracle checks. Nothing has been run yet.", artifact="test_plan", needs=("task_spec", "research_brief", "ui_spec", "design_spec"), digest=True),
     Step(MANAGER, RunStage.REVIEW, "Synthesize the specialists' accepted artifacts into the project_plan the user will approve before any build: what the module does, the algorithm, how success is defined, and what the user can do with the MVP.",
@@ -682,5 +682,5 @@ class PlanningWorkflow:
                          else f"Ask the user exactly one question (and set artifact to null) only if {step.ask_about or 'one decision would materially change the data source, required output or an acceptance criterion'}. Give the reason and your recommended answer in the question. Otherwise set question to null and return the artifact.")
         else:
             parts.append("Set question to null.")
-        parts.append("Reply with the JSON object described in your instructions.")
+        parts.append("Reply in English with the JSON object described in your instructions.")
         return "\n\n".join(parts)

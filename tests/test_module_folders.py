@@ -472,7 +472,7 @@ class VisualReviewTests(Helpers):
             def generate(inner, request):
                 if request.metadata.get("key") == "visual_review":
                     content = request.messages[0]["content"]
-                    if "after the Builder fixed" in content[0]["text"]:  # the look after the fix: it is gone
+                    if "after your last look" in content[0]["text"]:  # the look after the fix: it is gone
                         inner.relook = content[0]["text"]
                         data = {"message": "Fixed.", "question": None, "handoff_summary": "fixed", "artifact": {"verdict": "looks_right", "issues": []}}
                         return ModelResponse(text=_json.dumps(data), structured_output=data, usage={})
@@ -540,10 +540,11 @@ class VisualReviewTests(Helpers):
         doc.add_root(tabs)
         self.assertEqual(tabs.sizing_mode, "stretch_width")
         # One tab with three fixed readouts in a row made every tab run past the right edge below 1400 px (live, 2026-12-28).
-        self.assertIn("minmax(0, 1fr)", tabs.stylesheets[0])
+        # Bokeh's own rule is `:host(.bk-above)`: a plain `:host` never won against it (test_browser_close measures it).
+        self.assertIn(":host(.bk-above), :host(.bk-below) { grid-template-columns: minmax(0, 1fr); }", tabs.stylesheets[0])
         readouts = Row(Div(text="a", width=320), Div(text="b", width=320))
         doc.add_root(readouts)
-        self.assertIn(".bk-Div { flex-shrink: 1; min-width: 0; }", readouts.stylesheets[0])
+        self.assertIn(".bk-Div, .bk-Figure, .bk-DataTable { flex-shrink: 1; min-width: 0; }", readouts.stylesheets[0])
 
     def test_an_app_that_does_not_draw_is_fixed_and_looked_at_again(self):
         provider = Scripted()
@@ -651,7 +652,7 @@ class VisualReviewTests(Helpers):
         if not visual.available():
             self.skipTest("needs a browser")
         from playwright.sync_api import sync_playwright
-        measure = re.search(r"MEASURE = '''(.+?)'''", visual.CAPTURE, re.S)[1]
+        measure = re.search(r"MEASURE = r'''(.+?)'''", visual.CAPTURE, re.S)[1]
         part = lambda tag, kind, left, width, top=0: f"<{tag} class='{kind}' style='position:absolute;display:block;left:{left}px;top:{top}px;width:{width}px;height:100px'></{tag}>"
         page_of = lambda *parts: "<body style='margin:0'><div id='module-app' style='position:relative;width:1200px;height:400px'>" + "".join(parts) + "</div>"
         with sync_playwright() as p:

@@ -58,7 +58,7 @@ Thumbs.db
 .ipynb_checkpoints/
 logs/
 """
-SETUP = "Open \u201cThis computer\u201d at the bottom left of the module library: it says how, step by step."
+SETUP = "Open \u201cThis computer\u201d at the bottom left of the Modules page: it says how, step by step."
 NO_GIT = f"Git is not installed on this computer, and working with a team needs it. {SETUP}"
 NO_NAME = f"Git does not know your name yet, and all shared work carries one. {SETUP}"
 SIGN_IN = f"{SETUP} Check also that you have access to the repository. The platform never asks for a password or token."

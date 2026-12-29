@@ -307,6 +307,62 @@ for renderer in doc.select({"type": GlyphRenderer}):
                   f"`color=linear_cmap('{value.field}', palette, low, high)` from bokeh.transform.")
             sys.exit(1)
 
+# A name where a number belongs passes in Python too: `Label(x="theory")` on an axis of names left two live modules blank.
+from bokeh.models import Label, Span
+for mark in [m for kind in (Label, Span) for m in doc.select({"type": kind})]:
+    for name in ("x", "y") if isinstance(mark, Label) else ("location",):
+        if isinstance(getattr(mark, name), (str, tuple)):
+            print(f"The module's {entry} failed to load as a Bokeh app: a {type(mark).__name__} has {name}={getattr(mark, name)!r}; BokehJS takes only a "
+                  f"number there and the app does not draw. On an axis of names draw it with a glyph: `p.text(x=['name'], y=[value], text=['...'])`.")
+            sys.exit(1)
+
+# Bokeh knows more parts that will not draw and only logs them: lines filtered by group (`view=CDSView(...)`) showed one of the three
+# reaction orders in a live kinetics module, with all tests passing (2026-12-28).
+from bokeh.core.validation.check import check_integrity
+problems = [f"- {issue.name}: {issue.text}" + (f" ({str(issue.extra)[:300]})" if issue.extra else "")
+            + (" Give each line a source of its own." if issue.name == "CDSVIEW_FILTERS_WITH_CONNECTED" else "")
+            for issue in check_integrity(doc.models).error]
+if problems:
+    print(f"The module's {entry} failed to load as a Bokeh app: Bokeh reports parts that it cannot draw:", *list(dict.fromkeys(problems))[:6], sep=chr(10))
+    sys.exit(1)
+
+# Bokeh typesets formulas in titles, axis labels and Divs, not in a legend: a live sorting module showed "\\\\(n^2/2\\\\)" there.
+from bokeh.models import Legend
+for legend in doc.select({"type": Legend}):
+    for item in legend.items:
+        label = getattr(item.label, "value", item.label)
+        if isinstance(label, str) and any(mark in label for mark in (chr(92) + "(", chr(92) + "[", "$$")):
+            print(f"The module's {entry} failed to load as a Bokeh app: the legend shows {label!r} as typed, since Bokeh draws no formulas in a legend. "
+                  "Write that label in plain characters, such as n\u00b2/2 or n log\u2082 n; titles, axis labels and Divs may keep their formulas.")
+            sys.exit(1)
+
+# A line is drawn between neighbours. Where every second value is 0 on a log axis (or missing), no two are left side by side
+# and nothing is drawn, with the name still in the legend: a live Fourier module showed one of its three curves.
+import numpy as np
+from bokeh.models import Line, LogScale
+for plot in doc.select({"type": Plot}):
+    for renderer in plot.renderers:
+        glyph = getattr(renderer, "glyph", None)
+        if not isinstance(glyph, Line) or not renderer.visible or not isinstance(renderer.data_source, ColumnDataSource):
+            continue
+        source, names = renderer.data_source, [getattr(v, "field", v) for v in (glyph.x, glyph.y)]
+        if any(r is not renderer and getattr(r, "data_source", None) is source and getattr(getattr(r, "glyph", None), "y", None) == glyph.y for r in plot.renderers):
+            continue  # markers show the points themselves
+        try:
+            shown = True
+            for name, scale in zip(names, (plot.x_scale, plot.y_scale)):
+                values = np.asarray(source.data[name], dtype=float)
+                shown = shown & np.isfinite(values) & ((values > 0) | (not isinstance(scale, LogScale)))
+            alone = shown.ndim == 1 and shown.sum() > 2 and not (shown[1:] & shown[:-1]).any()
+        except Exception:  # names, dates, another shape: not this fault
+            continue
+        if alone:
+            title = getattr(plot.title, "text", "") or "untitled"
+            print(f"The module's {entry} failed to load as a Bokeh app: the line '{names[1]}' in the plot '{title}' draws nothing. A line joins neighbouring points, and "
+                  f"every one of its {int(shown.sum())} points that can be shown stands between values that cannot (0 on a log axis, or missing). Give this line only "
+                  f"the points that can be shown, in a source of its own.")
+            sys.exit(1)
+
 if (module / "flask_app.py").is_file():
     os.environ.setdefault("BOKEH_URL", "http://127.0.0.1:5006/" + Path(entry).stem)
     sys.path.insert(0, str(module))

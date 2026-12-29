@@ -83,6 +83,14 @@ class RemovedTests(unittest.TestCase):
         (self.module / "tests" / "test_drag.py").write_text(NEW, encoding="utf-8")
         self.assertEqual({"test_t_ui_01_drag_slider"}, self.builder._older_tests(self.run_, self.module))
 
+    def test_a_file_sent_back_empty_is_deleted(self):
+        from module_platform.artifacts import ArtifactSchemas
+        from test_workflow import PROJECT_ROOT
+        self.builder.w.schemas = ArtifactSchemas.load(PROJECT_ROOT / "config" / "schemas")
+        answer = {"notes": "Taken out.", "files": [{"path": "engine/drag.py", "content": "\n"}, {"path": "tabs/a_tab.py", "content": "x = 1\n"}]}
+        self.assertEqual([], self.builder._validate_file_set(answer, None, {"engine/drag.py", "tabs/a_tab.py"}))
+        self.assertEqual((["engine/drag.py"], ["tabs/a_tab.py"]), (answer["delete"], [f["path"] for f in answer["files"]]))
+
     def judged(self, count, *answers):
         names = [f"test_drag_{i}" for i in range(count)]
         (self.module / "tests" / "test_drag.py").write_text("import unittest\nclass T(unittest.TestCase):\n" + "".join(

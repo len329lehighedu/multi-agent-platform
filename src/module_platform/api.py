@@ -101,12 +101,16 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     def screenshots(run, out_dir, tab_titles):
         """Start the module's preview and capture the page and each tab (visual review after a build)."""
         module = orchestrator.module_dir(run.project_id)
-        info = previews.start(run.project_id, module, orchestrator.workspaces.project_dir(run.project_id))
-        if info["state"] != "running":
-            return {"error": f"the preview did not start: {info.get('message')}"}
         log = orchestrator.workspaces.project_dir(run.project_id) / "preview-bokeh.log"
-        start = log.stat().st_size if log.is_file() else 0
-        result = visual.capture(info["url"], out_dir, tab_titles)
+        with previews.hold(run.project_id):
+            for last in (False, True):  # a second time when its server was closed meanwhile (the preview was started again, or stopped)
+                info = previews.start(run.project_id, module, orchestrator.workspaces.project_dir(run.project_id))
+                if info["state"] != "running":
+                    return {"error": f"the preview did not start: {info.get('message')}"}
+                start = log.stat().st_size if log.is_file() else 0
+                result = visual.capture(info["url"], out_dir, tab_titles)
+                if last or not visual.lost_server(result):
+                    break
         if log.is_file() and "error" not in result:
             with log.open(encoding="utf-8", errors="replace") as handle:
                 handle.seek(start)

@@ -36,7 +36,7 @@ Every artifact must pass two deterministic checks before the next step begins:
 2. **Consistency** (`src/module_platform/artifacts.py`): every acceptance criterion
    is mapped by the design, covered by a test case and listed in the plan's success
    definition; every UI-exposed hyperparameter has a control in the ui_spec; every
-   ui_spec tab and section has its file in the design; one main plot and at most 5
+   ui_spec tab and section has its file in the design; a main plot and at most 9
    plots per tab; a new module's sections start with `storyline` and end with
    `questions`; an edge case and an oracle check exist; the plan names the
    Researcher's algorithm exactly. Names are compared loosely (case, spacing, a
@@ -103,7 +103,7 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
 
 - Ways in: **Create new module** (a name; the agents plan and build it) or **Upload existing
   module** (a folder or a .zip, copied into the platform). Either way the module lives under the data
-  root in a folder named after the project, and **Download .zip** (in the module library) gives
+  root in a folder named after the project, and **Download .zip** (under Modules) gives
   it back as `<Name>/`. Agents never touch the developer's original files: to take changes home, unzip
   over the original and review them with `git diff`.
 - An uploaded module takes direct changes: with "Change this module" the Builder edits the files and the
@@ -136,7 +136,9 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
   browser (Playwright with the installed Google Chrome) opens the preview and captures the page and each
   ui_spec tab. Code records what it can tell alone (the app did not render, a tab is missing, console
   errors); the Designer reviews the screenshots against the ui_spec; the Builder fixes what was found in
-  one round, the checks run again, and a fix that breaks them is undone. Events: `visual.captured`,
+  one round, the checks run again, and a fix that breaks them is undone. The Designer thinks before it
+  answers here (without that, Haiku repeated its old notes about new pictures), and the check never waits for
+  the browser to close. Events: `visual.captured`,
   `visual.reviewed` (`verdict`, `issues`), `visual.fixed`, or `visual.skipped` with the reason. It costs
   about a cent (Haiku with images), is skipped for replay runs, and can be turned off with
   `MODULE_FOUNDRY_VISUAL=off`. Screenshots stay in the run's `artifacts/screens/`.

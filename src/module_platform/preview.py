@@ -20,6 +20,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock, current_thread, main_thread
 
@@ -46,6 +48,7 @@ class PreviewManager:
         self._lock = Lock()
         self._items: dict[str, dict] = {}
         self._starting: dict[str, Lock] = {}
+        self._held: Counter = Counter()  # projects whose module is being looked at right now
         atexit.register(self.stop_all)
         if current_thread() is main_thread():
             for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):  # SIGHUP, and SIGBREAK on Windows: the terminal window was closed
@@ -131,8 +134,8 @@ class PreviewManager:
         python = self.python if self.python != sys.executable else python_for(module_dir)
         env = module_env()
         with self._lock:
-            while len(self._items) >= self.max_running:
-                oldest = min(self._items, key=lambda key: self._items[key]["started"])
+            while len(self._items) >= self.max_running and (free := [key for key in self._items if not self._held[key]]):
+                oldest = min(free, key=lambda key: self._items[key]["started"])
                 self._terminate(self._items.pop(oldest))
             bokeh_port, page_port = self._free_port(), (self._free_port() if page else None)
             target = str(module_dir) if entry == LEGACY_ENTRY else entry
@@ -176,6 +179,18 @@ class PreviewManager:
                   "while it opens. Ask for this change: compute the default result once, or only when a button is pressed")
         self._terminate(item)
         return {"state": "failed", "message": reason, "url": None, "log": self._tail(item["logs"]), "mode": item["mode"]}
+
+    @contextmanager
+    def hold(self, project_id: str):
+        """Keep this module open while the browser check uses it. A fourth module opened meanwhile once closed the one under the
+        check, and the Builder was sent to repair the lost connection (live, 2026-12-28)."""
+        with self._lock:
+            self._held[project_id] += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._held[project_id] -= 1
 
     def stop(self, project_id: str) -> None:
         with self._lock:

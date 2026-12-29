@@ -46,6 +46,17 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(second["state"], "running")
         self.assertNotEqual(first["url"], second["url"])
 
+    def test_a_module_under_the_browser_check_is_not_closed_for_another(self):
+        """Live, 2026-12-28: a fourth module closed the one being checked, and the Builder was sent to repair the lost connection."""
+        (self.module / "main.py").write_text(GOOD)
+        self.manager.max_running = 1
+        with self.manager.hold("p1"):
+            self.assertEqual(self.manager.start("p1", self.module)["state"], "running")
+            self.assertEqual(self.manager.start("p2", self.module)["state"], "running")
+            self.assertEqual(self.manager.status("p1", self.module)["state"], "running")
+        self.manager.start("p3", self.module)
+        self.assertEqual([self.manager.status(p, self.module)["state"] for p in ("p1", "p2", "p3")], ["stopped", "stopped", "running"])
+
     def test_overlapping_starts_do_not_kill_each_other(self):
         from concurrent.futures import ThreadPoolExecutor
 

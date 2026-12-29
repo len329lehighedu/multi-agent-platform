@@ -17,7 +17,7 @@ DESIGN = DEMO["builder"][0]["artifact"]
 UI = DEMO["designer"][0]["artifact"]
 PLAN = DEMO["tester"][0]["artifact"]
 PROJECT = DEMO["project_manager"][2]["artifact"]
-MAX_PROMPT_TOKENS = 2200
+MAX_PROMPT_TOKENS = 2250
 
 
 class SkillTests(unittest.TestCase):
@@ -36,6 +36,10 @@ class SkillTests(unittest.TestCase):
             agent = self.catalog.get(agent_id)
             worst = self.library.compose(agent, tags=tuple(r.when_tag for r in agent.references))
             self.assertLessEqual(worst.tokens_est, MAX_PROMPT_TOKENS, agent_id)
+
+    def test_every_agent_is_told_that_the_module_is_in_english(self):
+        for agent_id in self.catalog.ids():
+            self.assertIn("is in English", self.library.compose(self.catalog.get(agent_id)).text, agent_id)
 
     def test_references_load_by_tag_only(self):
         researcher = self.catalog.get("researcher")
@@ -112,14 +116,59 @@ class ArtifactTests(unittest.TestCase):
     def test_ui_checks(self):
         ui = copy.deepcopy(UI)
         ui["tabs"][0]["controls"] = [c for c in ui["tabs"][0]["controls"] if c.get("hyperparameter") != "threshold"]
-        ui["tabs"][0]["plots"] = ui["tabs"][0]["plots"] * 3
+        ui["tabs"][0]["plots"] = ui["tabs"][0]["plots"] * 5
         ui["sections"] = [s for s in ui["sections"] if s["name"] != "questions"] + [{"name": "Bad Name", "label": "x", "purpose": "purpose", "outline": ["a", "b"]}]
         errors = " | ".join(checks.check_ui(TASK, BRIEF, ui))
         self.assertIn("'threshold'", errors)
-        self.assertIn("maximum is 5", errors)
-        self.assertIn("exactly one plot has role 'main'", errors)
+        self.assertIn("maximum is 9", errors)
         self.assertIn("ends with 'questions'", errors)
         self.assertIn("'Bad Name' must be a lowercase file name", errors)
+
+    def test_what_the_user_asked_for_is_not_sent_back(self):
+        """Side-by-side plots, no quiz, a drawing without axes, a small table to download and a one-file change are all fine (seven of fifteen
+        plans were sent back for the first alone, 2026-12-28)."""
+        ui = copy.deepcopy(UI)
+        ui["sections"], ui["left_out"] = [s for s in ui["sections"] if s["name"] != "questions"] or ui["sections"][:1], ["questions section: the user asked for no quiz."]
+        if len(ui["sections"]) < 2:
+            ui["sections"].append({**ui["sections"][0], "name": "method"})
+        plot = ui["tabs"][0]["plots"][0]
+        ui["tabs"][0]["plots"] = [{**plot, "id": "a", "role": "main", "x": "", "y": ""}, {**plot, "id": "b", "role": "main"}]
+        self.assertEqual(self.schemas.validate("ui_spec", ui), [])
+        self.assertEqual([e for e in checks.check_ui(TASK, BRIEF, ui) if "hyperparameter" not in e], [])
+        for plot in ui["tabs"][0]["plots"]:
+            plot["role"] = "diagnostic"
+        checks.tidy_names("ui_spec", ui)
+        self.assertEqual([p["role"] for p in ui["tabs"][0]["plots"]], ["main", "diagnostic"])
+        design = copy.deepcopy(DESIGN)
+        design["files"].append({"path": "data/houses.csv", "role": "data", "responsibility": "a table to download"})
+        self.assertNotIn("houses", " ".join(checks.check_design(TASK, BRIEF, design, None, UI)))
+        design["files"] = design["files"][:1]
+        self.assertEqual(self.schemas.validate("design_spec", design), [])
+        brief = copy.deepcopy(BRIEF)
+        brief["output_type"], brief["method"]["rejected"] = "simulation", []
+        brief["data_contract"].pop("split")
+        self.assertEqual(self.schemas.validate("research_brief", brief), [])
+
+    def test_grouped_numbers_are_read_whole(self):
+        self.assertEqual(checks.statement_numbers("Uses 10,000 steps"), {10000.0})
+        self.assertLessEqual({1250000.0, 5.0, 0.05}, checks.said_numbers("invest 1,250,000 at 5%"))
+        self.assertEqual(checks.statement_numbers("x in (1,100)"), {1.0, 100.0})
+        self.assertIn(0.08, checks.said_numbers("under 0,08"))
+
+    def test_a_price_is_not_a_formula(self):
+        page = lambda text: {"files": [{"path": "templates/fragment/storyline.html", "content": text}]}
+        prices = page("<p>From $1,000 to $1,629 at $x$ and $5$.</p><script>a = '$1 $2'</script>")
+        self.assertEqual(checks.tidy_pages(prices), ["templates/fragment/storyline.html"])
+        self.assertEqual(prices["files"][0]["content"], f"<p>From {checks.MONEY}1,000 to {checks.MONEY}1,629 at $x$ and $5$.</p><script>a = '$1 $2'</script>")
+        for fine in ("<p>$E = mc^2$ and $$x < 3$$</p>", r"<p>\(x\)</p>"):
+            self.assertEqual(checks.tidy_pages(page(fine)), [])
+        powers = page(r"<p title='n^2'>n^2, (a+b)^2 and 10^6 but \(n^2\) and $x^2$ and <code>x^2</code></p>")
+        checks.tidy_pages(powers)
+        self.assertEqual(powers["files"][0]["content"], r"<p title='n^2'>n<sup>2</sup>, (a+b)<sup>2</sup> and 10<sup>6</sup> but \(n^2\) and $x^2$ and <code>x^2</code></p>")
+
+    def test_a_board_keeps_its_shape(self):
+        tab = {"files": [{"path": "tabs/a_tab.py", "content": "p = figure(width=600, height=600, match_aspect=True)\n"}]}
+        self.assertEqual(checks.stretch_layout(tab), [])
 
     def test_design_checks_against_the_ui_spec(self):
         design = copy.deepcopy(DESIGN)

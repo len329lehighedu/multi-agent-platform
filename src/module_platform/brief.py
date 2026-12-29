@@ -796,7 +796,7 @@ class GuidedSetup:
                 parts.append("They added:\n" + "\n".join(f"- {u}" for u in users[1:]))
         else:
             parts.append(self._so_far(before, reply or {}))
-        parts.append("Reply with the JSON object described in your instructions.")
+        parts.append("Reply in English with the JSON object described in your instructions.")
         return "\n\n".join(parts)
 
     @staticmethod

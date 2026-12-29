@@ -59,7 +59,7 @@ Each module lives in its own GitHub repo, and everyone works on it through pull 
 the platform. Optional: protect `main` (Settings > Branches, require a pull request), so that nothing reaches it without a review.
 
 **Each person, once:** clone the platform and start it with their own key (above), install [git](https://git-scm.com/downloads), press **This
-computer** at the bottom left of the module library and do what is marked there (your name in git, and signing in to GitHub), accept the invitation to the module repo, and open that repo in the platform.
+computer** at the bottom left of the Modules page and do what is marked there (your name in git, and signing in to GitHub), accept the invitation to the module repo, and open that repo in the platform.
 GitHub Desktop is not enough: it keeps its git and its sign-in to itself.
 
 **Then, for each piece of work:**

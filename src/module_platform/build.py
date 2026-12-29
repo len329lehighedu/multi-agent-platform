@@ -69,7 +69,8 @@ When a test fails, first decide which of the two is wrong:
 - the test expects something else than the plan, the criterion or the user's request (a slip in its own formula or helper, or behaviour that this
   or an earlier change replaced): correct the test so that it checks what is right now.
 A test keeps the seed, threshold, sample size and inputs its criterion states, and still fails when the science is wrong. The Tester reads
-every change to a test when you call finish. Leave the platform's own files alone (flask_app.py, module_theme.py, module_tabs.py, base.html).
+every change to a test when you call finish. Leave the platform's own files alone (flask_app.py, module_tabs.py, base.html); in module_theme.py you may
+add or change values when the task needs it, but keep every name it has.
 """
 PROPOSAL_FORMAT = """
 Criterion check: tests tied to an acceptance criterion still fail after a repair. Decide honestly, from the real output, whether the
@@ -163,6 +164,15 @@ Report one result per test_plan case. Mark a case passed only when the test outp
 """
 
 
+GONE_FORMAT = """
+A module was changed for a user, and some controls it had before are gone. Decide for each one whether the user wanted it gone: the request (in any
+language) or what was agreed for it asks to remove, replace or simplify it, or it belonged only to a part they asked to remove (a menu about the air
+resistance they wanted out). A control the request has nothing to do with was lost by accident: not wanted gone. When unsure, not wanted gone.
+Reply with one JSON object and nothing else:
+{"message": "one short sentence", "question": null, "handoff_summary": "one short sentence", "artifact": {"wanted_gone": [the numbers of the controls the user wanted gone]}}
+"""
+
+
 REVIEW_FORMAT = """
 Visual review: you see screenshots of the module just built, as a learner sees it, and the ui_spec it implements. Report only
 problems a learner would notice: the app or a plot missing or empty, text overlapping or cut off, axes without labels or units,
@@ -170,8 +180,8 @@ a plot that does not answer its question, two series you cannot tell apart (same
 equations shown as raw $...$ or plain text, raw long floats in tables, an app that is not centered or leaves the page width
 unused (plots pushed to one side), a time-series plot too narrow to follow the trajectory or whose x-axis stops before the data
 ends. Each tab was captured after pressing its buttons with the
-default settings (the caption says which): a plot that is still empty, or shows only a flat line, means a default or a callback is
-wrong, and that is an issue (name the default to change). A tab whose caption names no button pressed may be empty by design.
+default settings (the caption says which): a plot that is still empty, or shows only a flat line where the lesson is that something
+changes, means a default or a callback is wrong, and that is an issue (name the default to change). A tab whose caption names no button pressed may be empty by design.
 The browser draws a file input's button and placeholder text itself: never an issue. You judge the look, not the mathematics: the
 acceptance criteria are settled, so never ask for another formula, estimator or reference line than they state, and leave the
 starting values of parts the request did not ask for. Values around 1e-16 mean the example data is exact (points on a perfect
@@ -189,6 +199,9 @@ NATIVE_TEXT = re.compile(r"(file input|file picker|file upload|choose file|uploa
 # Builder reads the whole module: picking files misses callers and helpers. Above it, it picks from a file map.
 READ_ALL_LIMIT = 100_000
 READ_PICK_LIMIT = 90_000
+LOOK = ("\nWhen the user asks for another look of the page (dark, other colours, larger text), put a <style> with the rules in "
+        "`{% block head %}` of templates/index.html, which comes after the kit's stylesheet; the colours and text sizes of plots are in module_theme.py.")
+SHOWN_AS_TEXT = checks.WRITABLE_SUFFIXES | {".xml", ".yaml", ".yml", ".svg", ".tex", ".log", ".ipynb"}
 # Written by the platform and identical in every module: never worth the Builder's reading.
 UNREAD = checks.PLATFORM_FILES - {"module_theme.py", "module_tabs.py"}
 # Live (2026-12-27): "enable ensemble on uploaded data" passed 70 tests and failed for every upload, because each test handed
@@ -288,8 +301,8 @@ class ModuleBuilder:
             raise ValueError("content must be text")
         if not checks.safe_relative_path(path):
             raise ValueError("invalid file path")
-        if Path(path).suffix not in checks.ALLOWED_SUFFIXES:
-            raise ValueError(f"file type not allowed (use {', '.join(sorted(checks.ALLOWED_SUFFIXES))})")
+        if Path(path).suffix not in checks.WRITABLE_SUFFIXES:
+            raise ValueError(f"file type not allowed (use {', '.join(sorted(checks.WRITABLE_SUFFIXES))})")
         if len(content) > checks.MAX_FILE_CHARS:
             raise ValueError("file too large")
         module = self.module_dir(run)
@@ -585,7 +598,7 @@ class ModuleBuilder:
         context = (self._design_context(run, known, condensed=True) + "\n\nA teammate changed these files after the last attempt. Current files:\n"
                    + self._files_block(module, set(paths) & existing) + "\n\nThe attempt's versions, made from the older files:\n" + earlier
                    + "\n\nYour task: bring what the attempt changed into the current files, keeping everything the teammate changed. Return only "
-                     "these files (complete content). Reply with the JSON object described in your instructions.")
+                     "these files (complete content). Reply in English with the JSON object described in your instructions.")
         try:
             fix = self._builder(run_id, f"{label}: on top of the team's update", context, known, initial=False, existing=existing, kind="repair")
             self._apply(run_id, module, fix, f"{label}: on top of the team's update")
@@ -616,7 +629,7 @@ class ModuleBuilder:
             f"Real test output (tail):\n{str(result.get('output', ''))[-6000:]}",
             "Code (the failing tests, what they exercise, and what this change wrote):\n" + self._repair_files(module, existing, str(result.get("output", "")), written),
             *([_tried_note(tried)] if tried else []),
-            "Reply with the JSON object described in your instructions.",
+            "Reply in English with the JSON object described in your instructions.",
         ])
         self._emit(run_id, "agent.started", {"agent_id": "builder", "step": "diagnosis", "skills": list(composed.skills),
                                              "references": [], "prompt_tokens_est": composed.tokens_est})
@@ -914,9 +927,9 @@ class ModuleBuilder:
             must = planned | importers(module, planned & existing) | ({entry} if entry else set())
             context += "\n\nExisting module files (extend them; every existing test must keep passing):\n" + self._read_for(
                 run_id, module, existing, known, "Add this feature: " + run.goal, must=must)
-            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. The design and the ui_spec describe only what is added or changed: every control, action key, title and plot a file has now stays, with its name and what it does, unless the user asked to remove it. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. " + FLOW_TEST + " Reply with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. The design and the ui_spec describe only what is added or changed: every control, action key, title and plot a file has now stays, with its name and what it does, unless the user asked to remove it. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. " + FLOW_TEST + " Reply in English with the JSON object described in your instructions."
         else:
-            context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply in English with the JSON object described in your instructions."
         # A feature's design lists existing files it builds on: they need not be rewritten.
         file_set = self._builder(run_id, label, context, known, initial=True,
                                  existing={f["path"] for f in self.list_files(run)} if feature else None)
@@ -1154,9 +1167,12 @@ class ModuleBuilder:
             found = loose_ends.added(self._ends[run_id], module) if run_id in self._ends else []
             return [loose_ends.line(end) for end in found]
 
-        # A feature adds: a control it dropped goes back. What a change request removes may be just what the user asked for.
+        # A feature adds: a control it dropped goes back. What a change request removes may be just what the user asked for, and so may
+        # what a feature removes when its request asks for that: a button the user wanted gone was put back, and taken out again (live, 2026-12-28).
+        gone = drawn.gone(self._controls.get(run_id, {}), module) if self.store.get(run_id).kind == "feature" else []
+        wanted_gone = self._wanted_gone(run_id, known, request, gone) if gone else set()
         dropped = lambda: [f"the module had the control {line} before this change, and it is gone" for line in
-                           (drawn.gone(self._controls.get(run_id, {}), module) if self.store.get(run_id).kind == "feature" else [])]
+                           (drawn.gone(self._controls.get(run_id, {}), module) if gone else []) if line not in wanted_gone]
         found, said = still_open() + dropped(), self._left.pop(run_id, [])
         if not found and not said:
             self._ends.pop(run_id, None)
@@ -1178,7 +1194,7 @@ class ModuleBuilder:
                          f"what the user asked for does not fully work:\n{missing}\n\nYour task: connect each one with the smallest edit, in the file that has "
                          "the data or uses the setting. Do not remove the control or the feature, and do not hide the gap behind a default or an "
                          "error message. A control that is gone comes back beside the new ones, with its title and what it did, unless what the user "
-                         "asked for says to remove or replace it. " + FLOW_TEST + " Reply with the JSON object described in your instructions.")
+                         "asked for says to remove or replace it. " + FLOW_TEST + " Reply in English with the JSON object described in your instructions.")
             step = self._builder(run_id, f"{label}: finish", context, known, initial=False, existing=existing, kind="finish")
             self._apply(run_id, module, step, f"{label}: finish")
             after, step = self._check_and_repair(run_id, module, known, step, f"{label}: finish", hint=(
@@ -1229,7 +1245,7 @@ class ModuleBuilder:
                    + "\n\nTest names to use: " + ", ".join(f"{g} -> {case_test_name(g)}_<what>" for g in gaps)
                    + "\n\nCurrent tests and the code they exercise:\n" + self._files_block(module, shown - UNREAD)
                    + "\n\nYour task: the Tester found no test for the cases above. Write them, in new test files or by extending existing "
-                     "ones (complete content), testing the code as it is. Change only files under tests/. Reply with the JSON object described in your instructions.")
+                     "ones (complete content), testing the code as it is. Change only files under tests/. Reply in English with the JSON object described in your instructions.")
         try:
             fix = self._builder(run_id, "test gaps", context, known, initial=False, existing=existing, kind="tests")
             fix["files"] = [f for f in fix["files"] if f["path"].startswith("tests/")]
@@ -1293,7 +1309,7 @@ class ModuleBuilder:
                    + self._read_for(run_id, module, existing, known, request + (f"\n{earlier}" if earlier else "")) + (f"\n\n{earlier}" if earlier else "") + self._earlier_try(run)
                    + f"\n\nChange request from the user:\n{request}" + ("\nThey add: " + " ".join(said) if said else "") + "\n\nWhen this only asks something, or nothing in the module has to "
                      "change, answer in `message` (up to 150 words, plain language) and return `files` as an empty list.\n\nYour task: apply exactly this change with the smallest edit. Return only the files you change or add (complete content) and list removed files in `delete`. Do not alter behaviour the user did not mention; keep the existing tests passing and update a test only if the behaviour it checks was requested to change. "
-                   + FLOW_TEST + " Reply with the JSON object described in your instructions.")
+                   + FLOW_TEST + " Reply in English with the JSON object described in your instructions.")
         label = f"revision {number}"
         try:
             file_set = self._builder(run_id, label, context, known, initial=False, existing=existing, kind="revision")
@@ -1712,7 +1728,7 @@ class ModuleBuilder:
              + " | ".join(str(ruling.get("reason", ""))[:400] for ruling in rulings[-3:])) if refused else "",
             "What the module's code changed since the user asked:\n" + since if since else "",
             "Changes to the module in the same repair:\n" + ("\n".join(others) or "(none)"),
-            "Code under test (before the change):\n" + "\n".join(code) if code else "", "Reply with the JSON object described in your instructions."] if part)
+            "Code under test (before the change):\n" + "\n".join(code) if code else "", "Reply in English with the JSON object described in your instructions."] if part)
         names, verdicts, artifact = list(shown), {}, {}
         for _ in range(2):  # thirty changed tests at once: most got no ruling, and "no ruling" kept them all (live, 2026-12-28)
             left = [name for name in names if name not in verdicts and name not in too_long]
@@ -1890,8 +1906,9 @@ class ModuleBuilder:
             checks.strip_folder_prefix(reply["artifact"], Path(run.module_path).name if run.module_path else None)
             if kept is not None and isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list):
                 reply["artifact"] = self._merge_file_sets(kept, reply["artifact"])
-            if isinstance(reply["artifact"], dict) and existing is not None and isinstance(reply["artifact"].get("files"), list) and len(reply["artifact"]["files"]) > 1:
-                dropped = checks.drop_kit_files(reply["artifact"], self.module_dir(run))
+            if isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list) and len(reply["artifact"]["files"]) > 1:
+                dropped = checks.drop_kit_files(reply["artifact"], self.module_dir(run), new=existing is None, 
+                                                look=kind == "revision" or bool(checks.LOOKS & {f["path"] for f in (design or known.get("design_spec") or {}).get("files", [])}))
                 if dropped:
                     self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: the platform's own file, left as it is" for path in dropped]})
             if kind == "revision" and (reply["message"] or "").strip() and not (reply["artifact"] or {}).get("files") and not (reply["artifact"] or {}).get("delete"):
@@ -1932,6 +1949,9 @@ class ModuleBuilder:
             widened = checks.stretch_layout(reply["artifact"])
             if widened:
                 self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: plots fill the page width" for path in widened]})
+        pages = checks.tidy_pages(reply["artifact"])
+        if pages:
+            self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: powers and prices written as text" for path in pages]})
         if run.kind in ("module", "feature") and kind != "revision":
             registered = checks.register_parts(reply["artifact"], known.get("ui_spec"), self.module_dir(run))
             if registered:
@@ -1969,6 +1989,14 @@ class ModuleBuilder:
         artifact["unfinished"] = [t.strip()[:400] for t in said if isinstance(t, str) and len(t.strip()) > 8][:8]  # not "none" or "[]"
         errors = self.w.schemas.validate("file_set", artifact)
         if not errors:
+            # Told to take a part out, the Builder may send its files back empty (live, 2026-12-28): that says delete.
+            emptied = [f["path"] for f in artifact["files"] if not f["content"].strip() and f["path"] in (existing or ()) and not f["path"].endswith("__init__.py")]
+            if emptied and len(emptied) < len(artifact["files"]):
+                artifact["files"] = [f for f in artifact["files"] if f["path"] not in emptied]
+                artifact["delete"] = list(dict.fromkeys([*(artifact.get("delete") or []), *emptied]))
+            # A file to delete that is not there is gone already: nothing to send the whole answer back for (live twice, 2026-12-28).
+            if existing is not None and artifact.get("delete"):
+                artifact["delete"] = [path for path in artifact["delete"] if path in existing]
             # A hidden placeholder (data/.gitkeep) is harmless noise: drop it instead of rejecting the whole file set.
             artifact["files"] = [f for f in artifact["files"] if not checks.hidden_placeholder(f["path"])]
             if not artifact["files"]:
@@ -2039,7 +2067,7 @@ class ModuleBuilder:
                           if (advice := self._criterion_advice(run_id)[0]) else "")
                        + (f"\n\nThese tests failed already before this work began, most likely because an earlier change replaced what they expect: "
                           f"{', '.join(sorted(before)[:12])}." if before else ""))
-            task = ("\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, or checks the result of an action it never performs (asserts that a model was trained without calling the Train handler), fix the test so it performs the action; never weaken what it asserts about the science, and never change a criterion test's seed, threshold, sample size or inputs to make it pass. Reply with the JSON object described in your instructions.")
+            task = ("\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, or checks the result of an action it never performs (asserts that a model was trained without calling the Train handler), fix the test so it performs the action; never weaken what it asserts about the science, and never change a criterion test's seed, threshold, sample size or inputs to make it pass. Reply in English with the JSON object described in your instructions.")
             try:
                 if self._can_work(run_id):
                     fix = self._work(run_id, f"{label} repair {round_number + 1}", context, known, module, result, hint, redesign, hard=round_number > 0)
@@ -2413,15 +2441,20 @@ class ModuleBuilder:
         if criteria:
             notes.append("Acceptance criteria (settled, do not ask for anything that breaks one):\n" + "\n".join(criteria))
         if earlier:
-            notes.insert(0, "These screenshots were taken after the Builder fixed the issues you found before:\n"
-                         + "\n".join(f"- {i.get('where', '')}: {i.get('problem', '')}" for i in earlier)
-                         + "\nReport only those still visible (verdict looks_right if none is), plus a new issue only if it makes a plot or control unreadable.")
+            # Shown its own notes, the Designer repeated them instead of looking: two live modules were sent back, and handed over with
+            # weak points that were not there (2026-12-28).
+            notes.insert(0, "The module was changed after your last look, and these are new screenshots. Your notes from the old ones, which the Builder has "
+                            "worked on since:\n" + "\n".join(f"- {i.get('where', '')}: {i.get('problem', '')}" for i in earlier)
+                         + "\nThose notes may be out of date. For each one find the place in the new screenshots, read what is there now (the labels, a bar's "
+                           "height against its axis, the controls in the column), and write it in `message`, a few words a note. List a note as an issue only "
+                           "when the new screenshot itself shows the problem (verdict looks_right if none does), plus a new issue only if it makes a plot or "
+                           "control unreadable.")
         if found:
             notes.append("Already found by code (do not repeat):\n" + "\n".join(f"- {i['problem']}" for i in found))
         if shots["console_errors"]:
             notes.append("Browser console errors:\n" + "\n".join(f"- {e}" for e in shots["console_errors"][:5]))
         content = [{"type": "text", "text": "\n\n".join(notes)}] + visual.image_blocks(shots["shots"]) + [
-            {"type": "text", "text": "Reply with the JSON object described in your instructions."}]
+            {"type": "text", "text": "Reply in English with the JSON object described in your instructions."}]
         self._handoff(run_id, "designer", "Review screenshots of the built module against the ui_spec.")
         self._emit(run_id, "agent.started", {"agent_id": "designer", "step": "visual review", "skills": list(composed.skills),
                                              "references": [], "prompt_tokens_est": composed.tokens_est})
@@ -2429,7 +2462,7 @@ class ModuleBuilder:
         try:
             response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
                 run_id, "designer", system, ({"role": "user", "content": content},),
-                metadata={"json": True, "tier": agent.tier, "key": "visual_review", "project_id": run.project_id}))
+                metadata={"json": True, "tier": agent.tier, "key": "visual_review", "think": True, "project_id": run.project_id}))
             reply = parse_agent_reply(response)
         except Exception as error:
             self._emit(run_id, "visual.skipped", {"reason": f"review failed: {str(error)[:200]}"})
@@ -2466,7 +2499,7 @@ class ModuleBuilder:
                    + "\n\nYour task: fix exactly these problems with the smallest edit. Keep every function's signature and return value unless "
                      "you update every caller in the same answer. Return only the files you change (complete content). "
                      "Do not change the science or the tests: the numbers a plot draws are computed as they are now, unless a problem above "
-                     "is that they are missing or raise an error. Reply with the JSON object described in your instructions.")
+                     "is that they are missing or raise an error. Reply in English with the JSON object described in your instructions.")
         try:
             fix = self._builder(run_id, "visual fix", context, known, initial=False, existing=existing, kind="visual")
             refused = self._judge_drawn(run_id, module, known, fix, listing)
@@ -2492,6 +2525,28 @@ class ModuleBuilder:
         self._emit(run_id, "visual.fixed", {"passed": True, "files": [f["path"] for f in fix["files"]]})
         return result
 
+    def _wanted_gone(self, run_id: str, known: dict, request: str, gone: list[str]) -> set[str]:
+        """Which of the controls that are gone the user wanted gone, as the Tester reads the request. A model reads it because people
+        ask in any language and in their own words. Without a readable answer none: then the control comes back, as before."""
+        run, started = self.store.get(run_id), time.monotonic()
+        criteria = "\n".join(f"- {c.get('id', '')}: {c.get('statement', '')}" for c in known.get("task_spec", {}).get("acceptance_criteria", []))
+        context = (f"The user's request:\n{request}\n\nWhat was agreed for it:\n{criteria or '(nothing written down)'}\n\nControls the module had before and has no longer:\n"
+                   + "\n".join(f"{n}. {line}" for n, line in enumerate(gone, 1)))
+        self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "controls that are gone", "skills": [], "references": [], "prompt_tokens_est": len(GONE_FORMAT) // 4})
+        usage, wanted = {}, set()
+        try:
+            response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
+                run_id, "tester", GONE_FORMAT, ({"role": "user", "content": context},),
+                metadata={"json": True, "tier": self.w.orchestrator.agents.get("tester").tier, "key": "gone_controls", "think": True, "project_id": run.project_id}))
+            usage = response.usage
+            numbers = (parse_agent_reply(response).get("artifact") or {}).get("wanted_gone") or []
+            wanted = {gone[n - 1] for n in numbers if isinstance(n, int) and not isinstance(n, bool) and 0 < n <= len(gone)}
+        except Exception:
+            pass
+        self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "controls that are gone", "usage": usage, "attempts": 1,
+                                               "latency_ms": int((time.monotonic() - started) * 1000)})
+        return wanted
+
     def _judge_drawn(self, run_id: str, module: Path, known: dict, fix: dict, listing: str) -> str:
         """Why a fix for the look may not stand: it computes a plotted quantity in a way a criterion rules out. "" when it may. Code finds
         the changed columns; only then does the strong model rule on them. Without a readable ruling the fix is refused."""
@@ -2505,7 +2560,7 @@ class ModuleBuilder:
         criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" for c in known.get("task_spec", {}).get("acceptance_criteria", []))
         context = "\n\n".join([f"Acceptance criteria:\n{criteria or '(none: a module written outside the platform)'}", f"Problems the fix answers:\n{listing}",
                                *(f"{c['path']}, plotted column {c['plotted']}\nBEFORE: {c['before'][:1500]}\nAFTER: {c['after'][:1500]}" for c in changes[:12]),
-                               "Reply with the JSON object described in your instructions."])
+                               "Reply in English with the JSON object described in your instructions."])
         self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "plot change review", "skills": [], "references": [], "prompt_tokens_est": len(DRAWN_FORMAT) // 4})
         usage, ruling = {}, {}
         try:
@@ -2594,7 +2649,7 @@ class ModuleBuilder:
             *([f"A first reader answered: threshold, because {first['reason']} (proposed: {first.get('proposed', '')}). Do not take its word. Can the "
                "module meet the criterion as written with a better estimator, a finer default setting or another algorithm? Then the "
                "verdict is code_bug, and `reason` says exactly what to change and where. Answer threshold only if nothing in the module can."] if first else []),
-            "Reply with the JSON object described in your instructions.",
+            "Reply in English with the JSON object described in your instructions.",
         ])
         step = "criterion second opinion" if first else "criterion check"
         self._emit(run_id, "agent.started", {"agent_id": "builder", "step": step, "skills": list(composed.skills),
@@ -2706,7 +2761,7 @@ class ModuleBuilder:
             context = (f"The user approved a changed acceptance threshold for {question['criterion_id']} ({question['statement']}).\n"
                        f"Measured: {question['measured']}. Change the threshold from {question.get('current')} to {question.get('proposed')}.\n\n"
                        "Test files:\n" + self._files_block(module, {p for p in existing if p.startswith("tests/")}, only_in=question["criterion_id"].lower())
-                       + "\n\nYour task: edit only the assertion(s) for this criterion, in every test that checks it, so they check the approved threshold. Change nothing else. Return only the files you change (complete content). Reply with the JSON object described in your instructions.")
+                       + "\n\nYour task: edit only the assertion(s) for this criterion, in every test that checks it, so they check the approved threshold. Change nothing else. Return only the files you change (complete content). Reply in English with the JSON object described in your instructions.")
             try:
                 fix = self._builder(run_id, f"{label}: amend {question['criterion_id']}", context, known, initial=False, existing=existing, kind="amend")
             except Exception as error:  # nothing was changed yet, and going on without it would lose the developer's decision
@@ -2757,7 +2812,7 @@ class ModuleBuilder:
                 f"- {t['name']} [{t['where']}]{(' ' + t['doc']) if t.get('doc') else ''}: {t['status']}" for t in result["tests"])[:9000]]
               if result.get("tests") else []),
             *(["Thresholds the user approved during this build (judge against these):\n" + "\n".join(f"- {a['criterion_id']}: {a['current']} -> {a['proposed']}" for a in self._amendments(run))] if self._amendments(run) else []),
-            "Reply with the JSON object described in your instructions.",
+            "Reply in English with the JSON object described in your instructions.",
         ])
         self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "verify", "skills": list(composed.skills),
                                              "references": list(composed.references), "prompt_tokens_est": composed.tokens_est})
@@ -2864,7 +2919,7 @@ class ModuleBuilder:
         """The module's files for a task: all of them when the module is small, else the ones the Builder picks from a file map."""
         own = {p for p in existing if p not in UNREAD and not history.is_note(p)}  # the notes are for planning
         if sum(item["bytes"] for item in module_files(module) if item["path"] in own and Path(item["path"]).suffix in checks.ALLOWED_SUFFIXES) <= READ_ALL_LIMIT:
-            return self._files_block(module, own) + "\n\nAlso in the module, written by the platform (do not rewrite): " + ", ".join(sorted(existing & UNREAD))
+            return self._files_block(module, own) + "\n\nAlso in the module, written by the platform (do not rewrite): " + ", ".join(sorted(existing & UNREAD)) + (LOOK if "templates/base.html" in existing else "")
         try:
             picked = self._pick_files(run_id, module, existing, known, task)
         except Exception as error:
@@ -2878,16 +2933,16 @@ class ModuleBuilder:
             file = module / path
             text = file.read_text(encoding="utf-8", errors="replace")
             if total + len(text) > READ_PICK_LIMIT:
-                break
+                continue
             total += len(text)
             block.append(f"--- {path}\n{text}")
-        return "\n".join(block) + "\n\nFile map of the whole module (files not shown above exist; do not rewrite them):\n" + file_index(module)
+        return "\n".join(block) + "\n\nFile map of the whole module (files not shown above exist; do not rewrite them):\n" + file_index(module) + (LOOK if "templates/base.html" in existing else "")
 
     def _pick_files(self, run_id: str, module: Path, existing: set[str], known: dict, task: str) -> set[str]:
         run = self.store.get(run_id)
         agent = self.w.orchestrator.agents.get("builder")
         system = f"You are the Module Builder of an interactive Bokeh + Flask teaching module.\n{PICK_FORMAT}"
-        context = f"Task: {task}\n\nFile map:\n{file_index(module)}\n\nReply with the JSON object described in your instructions."
+        context = f"Task: {task}\n\nFile map:\n{file_index(module)}\n\nReply in English with the JSON object described in your instructions."
         started = time.monotonic()
         response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
             run_id, "builder", system, ({"role": "user", "content": context},),
@@ -2955,12 +3010,22 @@ class ModuleBuilder:
 
     @staticmethod
     def _files_block(module: Path, paths: set[str], only_in: str | None = None) -> str:
+        """These files for a prompt. A data file shows only how it begins: the 1.7 MB table of a catalysis module once made a
+        request of 1.5 million tokens, which was refused each time the user pressed Keep going (2026-12-28)."""
         chosen = sorted(p for p in paths if only_in is None or p in only_in or Path(p).name in only_in) or sorted(paths)
         blocks = []
         for path in chosen:
             file = module / path
-            if file.is_file():
+            if not file.is_file():
+                continue
+            if Path(path).suffix in checks.ALLOWED_SUFFIXES and file.stat().st_size <= READ_ALL_LIMIT:
                 blocks.append(f"--- {path}\n{file.read_text(encoding='utf-8', errors='replace')}")
+            elif Path(path).suffix in SHOWN_AS_TEXT:
+                with file.open(encoding="utf-8", errors="replace") as lines:
+                    start = lines.read(1_500)
+                blocks.append(f"--- {path} ({file.stat().st_size} B; only its beginning is shown: never return this file)\n{start}")
+            else:
+                blocks.append(f"--- {path} ({file.stat().st_size} B, not text)")
         return "\n".join(blocks)
 
 def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:

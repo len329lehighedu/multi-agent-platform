@@ -158,9 +158,8 @@ def _ui(ui: dict, known: dict, existing, goal: str, entry: str) -> list[str] | N
     _names(ui["sections"], "name", checks.IDENTIFIER, "section")
     _names(ui["tabs"], "id", checks.IDENTIFIER, "tab")
     for tab in ui["tabs"]:
-        mains = [plot for plot in tab["plots"] if plot["role"] == "main"] or tab["plots"][:1]
-        for plot in tab["plots"]:
-            plot["role"] = "main" if plot is mains[0] else "diagnostic"
+        if tab["plots"] and not any(plot["role"] == "main" for plot in tab["plots"]):
+            tab["plots"][0]["role"] = "main"
     if existing is None:
         names = [section["name"] for section in ui["sections"]]
         if "storyline" in names:
@@ -168,7 +167,7 @@ def _ui(ui: dict, known: dict, existing, goal: str, entry: str) -> list[str] | N
         else:
             ui["sections"].insert(0, {"name": "storyline", "label": "Storyline", "purpose": "What the module shows and why it matters",
                                       "outline": ["The question the module answers", "What to try first"]})
-        if "questions" not in names:
+        if "questions" not in names and not checks.no_questions(ui):
             ui["sections"].append({"name": "questions", "label": "Check your understanding", "purpose": "Questions the learner answers with the app",
                                    "outline": ["Questions on what the plots show", "Answers to compare with"]})
     return []
@@ -184,7 +183,7 @@ def _design(design: dict, known: dict, existing, goal: str, entry: str) -> list[
         path = item["path"]
         if path in checks.PLATFORM_FILES - (existing or set()):
             continue
-        if not checks.safe_relative_path(path) or Path(path).suffix not in checks.ALLOWED_SUFFIXES:
+        if not checks.safe_relative_path(path) or Path(path).suffix not in checks.WRITABLE_SUFFIXES:
             notes.append(f"The code design named a file that cannot be written, so it was left out: {path[:80]}.")
             continue
         files.setdefault(path, item)

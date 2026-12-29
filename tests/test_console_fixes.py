@@ -225,6 +225,20 @@ class ConsoleTest(unittest.TestCase):
             self.assertEqual([" ".join(text.split()) for text in page.locator("#failure-open li").all_text_contents()],
                              ["The energy drifts by 4 percent in 100 s.", "The legend overlaps the plot. older than this request"])
 
+    def test_the_buttons_stay_put_under_the_pointer(self):
+        """In use (2026-12-28): the short hint of the pointed button made the card one line lower, the button moved, and the click missed."""
+        card = {**OPEN, "actions": [{**OPEN["actions"][1], "hint": "The Builder goes on from here. The module stays usable, and a try that makes it worse is undone. " * 2},
+                                    HINT, OPEN["actions"][0]]}
+        with self.page(Api().built(checks_passed=False, open=OPEN["open"]).ends("ready_for_review", card, True)) as page:
+            self.says(page, "#failure-title", OPEN["title"])
+            places = set()
+            for button in range(3):
+                page.hover(f"#failure-actions button:nth-child({button + 1})")
+                places.add(page.locator("#failure-actions").bounding_box()["y"])
+            self.assertLess(max(places) - min(places), 2, places)  # a line of text is about 20
+            page.locator("#failure-actions button").nth(1).click()
+            self.assertTrue(page.is_visible("#failure-note"))
+
     def test_a_long_list_of_open_points_is_folded(self):
         card = {**OPEN, "open": [{"test": f"t{i}", "says": f"Point {i}.", "before": False} for i in range(8)]}
         with self.page(Api().built(checks_passed=False, open=card["open"]).ends("ready_for_review", card, True)) as page:

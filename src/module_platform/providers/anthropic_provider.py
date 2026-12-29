@@ -68,6 +68,21 @@ def cost_usd(model: str, usage: dict) -> float:
     return (fresh * rate_in + written * rate_in * 1.25 + read * price["cache"] + out * rate_out) / 1_000_000
 
 
+LONGEST_TEXT = 200_000  # characters of one text in a request that was refused as too long
+
+
+def shortened(messages: list[dict]) -> list[dict]:
+    """The same messages with the middle of every very long text left out."""
+    def cut(text):
+        if not isinstance(text, str) or len(text) <= LONGEST_TEXT:
+            return text
+        head, tail = LONGEST_TEXT * 2 // 3, LONGEST_TEXT // 3
+        return f"{text[:head]}\n\n(... {len(text) - head - tail} characters left out: the request was too long ...)\n\n{text[-tail:]}"
+
+    return [{**m, "content": cut(m["content"]) if isinstance(m["content"], str)
+             else [{**part, "text": cut(part["text"])} if isinstance(part, dict) and "text" in part else part for part in m["content"]]} for m in messages]
+
+
 class SpendLedger:
     """Running total of API spend, persisted so a restart does not reset the budget.
 
@@ -249,11 +264,22 @@ class AnthropicProvider:
         )
         # Fast-tier models write JSON files directly; hidden thinking only burns the output budget.
         # Only Haiku: Sonnet 5.5 and Opus 5.5 refuse disabled thinking.
-        if tier == "fast" and "haiku" in model and os.getenv("CLAUDE_THINKING_FAST", "off") == "off":
+        # A step that judges asks for it (`think`): shown new pictures and its old notes, Haiku without thinking said three times in four
+        # that a bar was still at 0 which stood at 1 in the picture; with thinking, never (2026-12-28; $0.001 more a look).
+        if tier == "fast" and "haiku" in model and not request.metadata.get("think") and os.getenv("CLAUDE_THINKING_FAST", "off") == "off":
             params["thinking"] = {"type": "disabled"}
-        try:
+        def ask():
             with self._get_client().messages.stream(**params) as stream:
-                message = stream.get_final_message()
+                return stream.get_final_message()
+
+        try:
+            try:
+                message = ask()
+            except Exception as error:
+                if "prompt is too long" not in str(error):
+                    raise
+                params["messages"] = shortened(params["messages"])  # the same request would be refused each time
+                message = ask()
         except ProviderError:
             raise
         except Exception as error:  # vendor exceptions never cross this boundary
