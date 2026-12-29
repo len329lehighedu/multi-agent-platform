@@ -541,6 +541,8 @@ class PlanningWorkflow:
                 if same:
                     self._emit(run_id, "artifact.tidied", {"agent_id": agent.id, "name": step.artifact, "changes": same})
             errors = self._validate(step, reply["artifact"], known, existing)
+            if attempts == 1:  # sent back once; a plan is never refused for its language
+                errors += checks.plan_language(reply["artifact"])
             if chosen and attempts == 1:
                 errors += setup.feature_gaps(chosen, reply["artifact"])
             elif chosen and not errors:  # asked once already: a feature the user chose gets its criterion from code
@@ -583,7 +585,8 @@ class PlanningWorkflow:
         if step.artifact == "project_plan" and not question:  # what the review changed reaches the criteria and those who wrote their part before
             self._own_criteria(run_id, known["task_spec"], reply.get("changed_criteria"))
             colleagues.follow(self, run_id, first)
-        return self._finish_step(run_id, index, step, reply, question, usage=usage, attempts=attempts, latency_ms=int((time.monotonic() - started) * 1000))
+        foreign = step.artifact and not question and checks.plan_language(reply["artifact"])
+        return self._finish_step(run_id, index, step, reply, question, [f"The {step.artifact.replace('_', ' ')} is not written in English."] if foreign else [], usage=usage, attempts=attempts, latency_ms=int((time.monotonic() - started) * 1000))
 
     def _finish_step(self, run_id: str, index: int, step: Step, reply: dict, question: str | None = None, notes: list[str] = (), **cost) -> bool:
         """Record a step's answer: its message, and its artifact or the question it asks. Returns True when the run pauses.
