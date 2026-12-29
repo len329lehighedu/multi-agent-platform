@@ -31,6 +31,7 @@ from . import brief as setup
 from . import gitinfo
 from . import healing
 from . import history
+from . import test_edits
 from . import usable
 from .recovery import retry_note
 from .artifacts import ArtifactSchemas
@@ -514,6 +515,11 @@ class PlanningWorkflow:
             known = self.artifacts(run)
         if step.artifact == "test_plan" and isinstance(reply["artifact"], dict):
             reply["artifact"].setdefault("magnitudes", [])
+            if run.kind == "feature" and run.module_path:
+                moved = checks.renumber_cases(reply["artifact"], test_edits.module_tests(Path(run.module_path)))
+                if moved:
+                    run.append_event("artifact.tidied", {"agent_id": agent.id, "name": step.artifact,
+                                                         "changes": [f"{old} is {new}: the module has a test of that name" for old, new in list(moved.items())[:12]]})
         text = reply["message"] + (f"\n\n{question}" if question else "")
         if step.artifact == "project_plan":
             text += "\n\n" + checks.render_plan(known["task_spec"], reply["artifact"], checks.magnitude_lines(known.get("ui_spec"), known["test_plan"]),

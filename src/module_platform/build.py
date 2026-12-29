@@ -86,14 +86,15 @@ same claim, at least as strictly, another way; or the same repair changes the mo
 the test follows it, so what a student sees by default now meets the same limit; or the test could not run and only its way to
 the result is corrected (the signature the code has, the action it checks performed first, a widget found another way) while it
 asserts the same claim as strictly.
-Not fair: a test removed, skipped, expected to fail, left before its assertions, or with its failure caught; a wider tolerance, a longer or shorter run, a smaller step, another seed, input or sample size, or a dropped assertion that
+Not fair: a test removed while what it tests is still in the module, or skipped, expected to fail, left before its assertions, or with its failure caught; a wider tolerance, a longer or shorter run, a smaller step, another seed, input or sample size, or a dropped assertion that
 makes the check easier while the module itself still behaves as before; a test "at the defaults" that no longer uses the module's defaults.
 After a time-out, fewer iterations or a coarser grid is fair only when no criterion states that size and the limit stays as strict.
 A measured value just outside the old limit is no reason by itself. When unsure, it is not fair.
 An expected value that is plainly wrong (an index, a count, an arithmetic slip in the test) is corrected fairly when you get the new
 value yourself from the definition, even if the module returned it too.
 What the user asked for comes first: when their request, or what they add, names the behaviour a test pins (another unit, default, name,
-a control that goes away), a test that follows it is fair, with the new value derived from the request. A request that does not name it
+a control that goes away), a test that follows it is fair, with the new value derived from the request; and when the request takes a part
+out of the module, the tests of that part go with it, which is fair. A request that does not name it
 ("make it faster") excuses nothing.
 Where a number comes from matters. One the user gave (it stands in the words quoted behind a criterion) stays. Every other number, in
 a criterion, the test plan or the test itself, is an estimate made before anything ran, and it can be impossible: two things that
@@ -103,7 +104,7 @@ that was guessed.
 When the old expectation does not hold and the new one is right and checks the same claim, the change is fair: that the module returns it too is no objection.
 Reply with one JSON object and nothing else:
 {"message": "at most 40 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
-  "verdicts": [{"test": "name", "correct_value": "what is right here, worked out by you from the definition or from what the user asked for",
+  "verdicts": [{"tests": ["names"] (one entry for all tests with the same ruling for the same reason; every changed test is in one entry), "correct_value": "what is right here, worked out by you from the definition or from what the user asked for",
     "old_expectation_holds": true | false, "new_expectation_right": true | false,
     "same_claim_checked": true | false (at least as strictly as before),
     "reason": "one or two sentences with the theory or the number that decides it", "fair": true | false}],
@@ -145,7 +146,11 @@ FULL_AGAIN_MS = 20_000  # a suite this quick runs whole after every repair, so w
 SECOND_OPINIONS = 2  # strong-model readings of a criterion per run; after that the developer is asked
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
 GAP_LIMIT = 15  # planned test cases the Builder is asked to cover after QA, at most
+FILE_GONE = "its file is deleted"
 JUDGED_CHARS = 10_000  # of one changed test shown to the Tester
+BROKEN_LOOK = ("Repair only what that error names and keep the rest of the fix. BokehJS refuses what Python lets through: the x and y of a Label, Span or "
+               "Arrow are numbers (on an axis of names draw the text with a glyph from a data source), a colour column holds colours, and every "
+               "column of one source has the same length.")
 VISUAL_ROUNDS = 2  # fixes of what the browser shows before the build reports what is still wrong
 AUTO_CONTINUES_MAX = 6  # ... more while each round changes what fails
 REPAIR_USD = 0.75  # spent on repairs since the last request or click; what is still open then is handed over as it is
@@ -1593,17 +1598,30 @@ class ModuleBuilder:
         for path in fix.get("delete") or []:  # deleting the file removes the criterion's test just as well (audit, 2026-12-27)
             if path.startswith("tests/") and path.endswith(".py") and (module / path).is_file():
                 gone = (test_edits.test_names((module / path).read_text(encoding="utf-8", errors="replace")) & failing) - written
-                found |= {name: "its file is deleted" for name in sorted(gone)}
+                found |= {name: FILE_GONE for name in sorted(gone)}
         return found
 
     def _moved_limits(self, run_id: str, module: Path, known: dict, result: dict, fix: dict, redesign: bool) -> dict[str, str]:
         """`_weakened`, unless the user asked for a change: then a criterion's number may be just what the request replaces
         ("show it in feet"), and the Tester rules with the request in front of it. A changed seed or a deleted test stays refused."""
         found = self._weakened(module, known, result, fix, redesign)
-        start = self._work_start(self.store.get(run_id))
-        if start is None or start.type != "revision.requested":
-            return found
-        return {test: why for test, why in found.items() if "no longer uses" not in why}
+        run = self.store.get(run_id)
+        start = self._work_start(run)
+        # A test from before this work holds the module to an earlier plan, which this request may replace: what it asks to take
+        # out goes with its tests. Those were refused four times by code alone, and the way out was closed (live, 2026-12-28).
+        older = self._older_tests(run, module) if run.kind == "feature" or (start and start.type == "revision.requested") else set()
+        asked = start is not None and start.type == "revision.requested"
+        return {test: why for test, why in found.items()
+                if not (("no longer uses" in why and (asked or test in older)) or (test in older and why in (checks.TEST_GONE, FILE_GONE)))}
+
+    def _older_tests(self, run: RunRecord, module: Path) -> set[str]:
+        """The names of the tests the module had when this feature or change began."""
+        kept, names = self._change_snapshot(run), set()
+        touched = set(kept.changed(module)) if kept.active else set()
+        for path in (module / "tests").rglob("*.py"):
+            if path.relative_to(module).as_posix() not in touched:
+                names |= test_edits.test_names(path.read_text(encoding="utf-8", errors="replace"))
+        return names | test_edits.module_tests(kept.folder / "files")
 
     def _test_changes(self, module: Path, result: dict, fix: dict, every: bool = False) -> list[dict]:
         """The failing tests this repair changes, deletes or takes the support out from under (see test_edits). `every`: also
@@ -1680,9 +1698,9 @@ class ModuleBuilder:
         before_us = self._failed_before(run_id)
         old = sorted({c["test"] for c in changes} & before_us)
         since = self._code_since(run, module)
-        context = "\n\n".join(part for part in [
+        context = lambda asked: "\n\n".join(part for part in [
             f"Acceptance criteria:\n{criteria}", "Real failures before the change, with the measured values:\n" + "\n".join(digest[:12]),
-            *(shown[c["test"]][:JUDGED_CHARS] for c in changes),
+            *(shown[name][:JUDGED_CHARS] for name in asked),
             self._asked(run),
             "These tests failed already before this work began: " + ", ".join(old[:12]) if old else "",
             f"The Builder's explanation: {str(fix.get('notes', ''))[:900]}", f"Diagnosis it was given: {hint[:900]}" if hint else "",
@@ -1695,23 +1713,31 @@ class ModuleBuilder:
             "What the module's code changed since the user asked:\n" + since if since else "",
             "Changes to the module in the same repair:\n" + ("\n".join(others) or "(none)"),
             "Code under test (before the change):\n" + "\n".join(code) if code else "", "Reply with the JSON object described in your instructions."] if part)
-        self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "test change review", "skills": [], "references": [],
-                                             "prompt_tokens_est": len(JUDGE_FORMAT) // 4})
-        names, started = [c["test"] for c in changes], time.monotonic()
-        try:
-            response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
-                run_id, "tester", JUDGE_FORMAT, ({"role": "user", "content": context},),
-                metadata={"json": True, "tier": "strong", "key": "test_judgement", "project_id": run.project_id}))
-            artifact = parse_agent_reply(response).get("artifact") or {}
-            self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": response.usage,
-                                                   "latency_ms": int((time.monotonic() - started) * 1000), "attempts": 1})
-            verdicts = {v.get("test"): v for v in artifact.get("verdicts", []) if isinstance(v, dict)}
-            if len(names) == len(verdicts) == 1:  # one test, one ruling: whatever name it was given
-                verdicts = {names[0]: next(iter(verdicts.values()))}
-        except Exception as error:
-            self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": {}, "latency_ms": int((time.monotonic() - started) * 1000),
-                                                   "attempts": 1, "outcome": "unavailable", "error": str(error)[:200]})
-            artifact, verdicts = {}, {}
+        names, verdicts, artifact = list(shown), {}, {}
+        for _ in range(2):  # thirty changed tests at once: most got no ruling, and "no ruling" kept them all (live, 2026-12-28)
+            left = [name for name in names if name not in verdicts and name not in too_long]
+            if not left:
+                break
+            self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "test change review", "skills": [], "references": [],
+                                                 "prompt_tokens_est": len(JUDGE_FORMAT) // 4})
+            started = time.monotonic()
+            try:
+                response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
+                    run_id, "tester", JUDGE_FORMAT, ({"role": "user", "content": context(left)},),
+                    metadata={"json": True, "tier": "strong", "key": "test_judgement", "project_id": run.project_id}))
+                answer = parse_agent_reply(response).get("artifact") or {}
+                self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": response.usage,
+                                                       "latency_ms": int((time.monotonic() - started) * 1000), "attempts": 1})
+                ruled = _verdicts(answer, left)
+            except Exception as error:
+                self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": {}, "latency_ms": int((time.monotonic() - started) * 1000),
+                                                       "attempts": 1, "outcome": "unavailable", "error": str(error)[:200]})
+                break
+            verdicts |= ruled
+            artifact = {"advice": " ".join(filter(None, (artifact.get("advice"), str(answer.get("advice") or "")))),
+                        "criteria": [*(artifact.get("criteria") or []), *(answer.get("criteria") if isinstance(answer.get("criteria"), list) else [])]}
+            if not ruled:
+                break
         verdicts |= {name: {"reason": "the change is too long to rule on; change only the lines that are wrong"} for name in too_long}
         # A ruling that says the old value is wrong and the new test checks the same claim, and then "not fair", contradicts itself:
         # five of six rulings on one correct index did (audit, 2026-12-28), and the module could not get out.
@@ -2231,7 +2257,7 @@ class ModuleBuilder:
             try:
                 return self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [t["title"] for t in ui.get("tabs", [])])
             except Exception as error:  # the review is an extra; a broken browser never fails a build
-                return {"error": str(error)}
+                return {"error": str(error) or type(error).__name__}
 
         for round_number in range(1, VISUAL_ROUNDS + 2):
             shots = look()
@@ -2243,13 +2269,22 @@ class ModuleBuilder:
                 self._step_snapshot(self.store.get(run_id)).clear()  # nothing to judge the last fix by: it stands
                 self._emit(run_id, "visual.skipped", {"reason": str(shots["error"])[:300]})
                 return checks_result, f"Nobody has looked at the page: it could not be opened in a browser here ({str(shots['error'])[:160].rstrip('.')}). Open it once yourself.", []
-            found = self._seen_by_code(module, shots)
-            self._emit(run_id, "visual.captured", {"round": round_number, "shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"],
-                                                   "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5],
-                                                   "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", []),
-                                                   **({"layout": shots["layout"]} if shots.get("layout") else {})})
+            self._captured(run_id, round_number, shots)
             if pending:  # the last fix passed the checks; it stays only if the app still draws as well as before it
                 broke = self.broke_in_browser(pending["shots"], shots)
+                if broke:
+                    # The browser names what is wrong, so it is repaired first: one label with a name where a number belongs once threw
+                    # away five right corrections (random walk, live, 2026-12-28).
+                    result = self._visual_fix(run_id, module, known, [{"where": "Bokeh app", "problem": f"The last fix broke the app in the browser: {broke}.",
+                                                                       "fix": BROKEN_LOOK}], shots, settled=self._not_new(pending["checks"]), same_step=True)
+                    again = look() if result else {"error": "undone"}
+                    if again.get("error"):
+                        if result:
+                            self._restore(self.store.get(run_id), "visual fix broke the app in the browser: " + broke, step=True)
+                        return pending["checks"], f"Visual review: a fix for the look made the app stop working in the browser ({broke}), so it was undone.", pending["issues"]
+                    checks_result, shots = result, again
+                    self._captured(run_id, round_number, shots)
+                    broke = self.broke_in_browser(pending["shots"], shots)
                 if broke:
                     # A live MCMC fix's colour column made BokehJS throw "invalid color array": the tests passed and the app was blank.
                     self._restore(self.store.get(run_id), "visual fix broke the app in the browser: " + broke, step=True)
@@ -2258,6 +2293,7 @@ class ModuleBuilder:
                                                f"so it was undone and the module is as it was before that fix.{done}"), pending["issues"]
                 self._step_snapshot(self.store.get(run_id)).clear()
                 pending = None
+            found = self._seen_by_code(module, shots)
             if round_number > VISUAL_ROUNDS:
                 if found:
                     return checks_result, (f"Visual review: after {len(fixed)} fix(es) the app still has problems in the browser: "
@@ -2278,7 +2314,7 @@ class ModuleBuilder:
             if not issues:
                 break
             before = {"shots": shots, "checks": checks_result, "fixed": list(fixed), "issues": issues}
-            result = self._visual_fix(run_id, module, known, issues, shots, settled=set() if checks_result["passed"] else set().union(*failing_names(checks_result)))
+            result = self._visual_fix(run_id, module, known, issues, shots, settled=self._not_new(checks_result))
             if not result:
                 return checks_result, "Visual review: issues found but the fix did not pass the checks, so it was undone: " + "; ".join(i["problem"] for i in issues[:3]), issues
             pending = before
@@ -2287,6 +2323,17 @@ class ModuleBuilder:
         if not fixed:
             return checks_result, "Visual review: the page and every tab look as designed.", []
         return checks_result, f"Visual review: {len(fixed)} issue(s) found and fixed (" + "; ".join(fixed[:3]) + ").", []
+
+    def _captured(self, run_id: str, round_number: int, shots: dict) -> None:
+        self._emit(run_id, "visual.captured", {"round": round_number, "shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"],
+                                               "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5],
+                                               "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", []),
+                                               **({"layout": shots["layout"]} if shots.get("layout") else {})})
+
+    @staticmethod
+    def _not_new(checks_result: dict) -> set[str]:
+        """The tests that fail already before a step, which the step is not held to."""
+        return set() if checks_result["passed"] else set().union(*failing_names(checks_result))
 
     def _newer_theme(self, run_id: str, module: Path, known: dict, checks_result: dict) -> dict | None:
         """Bring an unedited earlier module_theme.py up to date when the browser measured a layout fault; the new checks result, or None
@@ -2300,7 +2347,7 @@ class ModuleBuilder:
                                               "window. Nobody had edited it, so the present version replaces it."}, "plot style file")
         result = self._without_tests(run_id, module, self._checked(module, known))
         self._emit(run_id, "build.checks", {"label": "plot style file", "round": 0, **_event(result), "counts": _counts(result.get("tests", []))})
-        before = set() if checks_result["passed"] else set().union(*failing_names(checks_result))
+        before = self._not_new(checks_result)
         if result["passed"] or (before and self._no_worse(result, before)):
             self._step_snapshot(self.store.get(run_id)).clear()
             return result
@@ -2400,11 +2447,13 @@ class ModuleBuilder:
         return {**artifact, "issues": issues} if artifact["verdict"] == "fix" and issues else {"issues": []}
 
     def _visual_fix(self, run_id: str, module: Path, known: dict, issues: list[dict], shots: dict | None = None,
-                    settled: set[str] = frozenset()) -> dict | None:
-        """`settled`: tests that failed before this fix; it only must not add to them."""
+                    settled: set[str] = frozenset(), same_step: bool = False) -> dict | None:
+        """`settled`: tests that failed before this fix; it only must not add to them. `same_step`: it repairs the fix before it, and
+        an undo takes back both."""
         run = self.store.get(run_id)
         snapshot = self._step_snapshot(run)
-        snapshot.begin({"why": "visual fix"})
+        if not same_step:
+            snapshot.begin({"why": "visual fix"})
         existing = {f["path"] for f in self.list_files(run)}
         named = {p for p in existing if any(p in f"{i['fix']} {i['where']} {i['problem']}" for i in issues)}
         entry = layout.find_entry(module)
@@ -2962,6 +3011,16 @@ def _refusal(moved: dict[str, str], ruling: dict | None, redesign: bool) -> str:
         parts.append(f"Your earlier repair changed or removed what {', '.join(ruling['unfair'])} checks (its seed, threshold, inputs or assertions) "
                      f"and was refused. Make the code pass the test as written. The Tester's ruling: {ruling['reason']} {ruling['advice']}".rstrip())
     return "\n\n".join(parts)
+
+
+def _verdicts(answer: dict, names: list[str]) -> dict[str, dict]:
+    """{test: ruling}: one entry may rule on several tests."""
+    given = [v for v in answer.get("verdicts") or [] if isinstance(v, dict)]
+    ruled = {}
+    for verdict in given:
+        named = verdict.get("tests") if isinstance(verdict.get("tests"), list) else [verdict.get("test") or verdict.get("tests")]
+        ruled |= {name: verdict for name in map(str, named) if name in names}
+    return ruled or ({names[0]: given[0]} if len(names) == len(given) == 1 else {})  # one test, one ruling: whatever name it was given
 
 
 def _shown_change(change: dict) -> str:

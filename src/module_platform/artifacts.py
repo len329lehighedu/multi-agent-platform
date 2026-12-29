@@ -307,6 +307,38 @@ def magnitude_lines(ui: dict | None, plan: dict, qa: dict | None = None) -> list
     return [names.get(plot, plot) + (f" ({why.rstrip('.')})" if why else "") for plot, why in unchecked_magnitudes(ui, plan, qa)]
 
 
+def renumber_cases(plan: dict, taken: set[str]) -> dict[str, str]:
+    """Give a planned case another number when a test the module already has carries its name; {old id: new id}. Every plan counts from
+    T-UI-01, so the tests of an earlier feature passed for this one's: they covered its criteria, and could not be removed with
+    the part they test (live, 2026-12-28)."""
+    stem = lambda case_id: re.sub(r"[^a-z0-9]+", "_", case_id.lower()).strip("_")
+    used = lambda case_id: any(name == f"test_{stem(case_id)}" or name.startswith(f"test_{stem(case_id)}_") for name in taken)
+    ids, changed = [str(c.get("id")) for c in plan.get("cases", []) if isinstance(c, dict)], {}
+    for old in ids:
+        if not used(old):
+            continue
+        head, digits = re.fullmatch(r"(.*?)(\d*)", old, re.S).groups()
+        number = int(digits or 1)
+        while True:
+            number += 1
+            new = f"{head}{str(number).zfill(len(digits))}" if digits else f"{head}-{number}"
+            if not used(new) and new not in ids and new not in changed.values():
+                break
+        changed[old] = new
+    if changed:
+        pattern = re.compile(r"(?<![\w-])(" + "|".join(re.escape(old) for old in sorted(changed, key=len, reverse=True)) + r")(?![\w-])")
+
+        def moved(value):
+            if isinstance(value, str):
+                return pattern.sub(lambda m: changed[m.group(1)], value)
+            if isinstance(value, list):
+                return [moved(item) for item in value]
+            return {key: moved(item) for key, item in value.items()} if isinstance(value, dict) else value
+
+        plan.update(moved(plan))
+    return changed
+
+
 def merge_magnitudes(plan: dict, answer) -> dict:
     """The accepted plan with the sizes (and the cases that test them) from the one follow-up question."""
     merged = {**plan, "cases": list(plan["cases"]), "magnitudes": list(plan.get("magnitudes") or [])}
@@ -849,6 +881,9 @@ def redesign_drops(before: str, after: str, stated: set[float]) -> list[float]:
     return sorted((_all_numbers(before) & stated) - _all_numbers(after))
 
 
+TEST_GONE = "the test is gone"
+
+
 def weakened_tests(before: str, after: str, failing: set[str], stated: set[float] = frozenset()) -> dict[str, str]:
     """{test: what was lost} for the failing criterion tests a repair changed in what they measure: removed, given another
     seed, or with a line that no longer holds a number the criterion itself states (its threshold). That is the
@@ -862,7 +897,7 @@ def weakened_tests(before: str, after: str, failing: set[str], stated: set[float
     weakened = {}
     for name, facts in old.items():
         if name not in new:
-            weakened[name] = "the test is gone"
+            weakened[name] = TEST_GONE
             continue
         if facts["seeds"] != new[name]["seeds"]:
             weakened[name] = "its random seed is another one"

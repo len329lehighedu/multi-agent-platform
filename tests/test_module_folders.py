@@ -572,18 +572,37 @@ class VisualReviewTests(Helpers):
         squeezed = {"app_width": 1280, "root_width": 480, "plots": 3, "widest_plot": 160, "past_right_edge": 0}
         looks = iter([{"shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": [], "layout": {"Simulate": squeezed}},
                       {"shots": [], "console_errors": ["Error rendering Bokeh items: Error: invalid color array"],
+                       "app_rendered": False, "missing_tabs": []},
+                      {"shots": [], "console_errors": ["Error rendering Bokeh items: Error: invalid color array"],
                        "app_rendered": False, "missing_tabs": []}])
         builder.screenshots = lambda run, out_dir, titles: next(looks)
         project = client.post("/api/v1/projects", json={"name": "Undone"}).get_json()
         story = Path(project["module_dir"]) / "templates/fragment/storyline.html"
         run = self.finish(client, self.start(client, project["id"], "Build the module"))
         self.assertEqual(run["status"], "ready_for_review", run["events"][-4:])
-        self.assertEqual(len([e for e in run["events"] if e["type"] == "visual.captured"]), 2)
+        self.assertEqual(len([e for e in run["events"] if e["type"] == "visual.captured"]), 3)  # its repair did not help either
         restored = [e["data"]["why"] for e in run["events"] if e["type"] == "module.restored"]
         self.assertTrue(any("browser" in why and "invalid color array" in why for why in restored), restored)
         self.assertNotEqual(story.read_text(), "<div>broken look</div>\n")
         summary = next(m["content"] for m in reversed(run["messages"]) if "Visual review" in m["content"])
         self.assertIn("so it was undone", summary)
+
+    def test_a_fix_that_breaks_the_app_is_repaired_before_it_is_undone(self):
+        """Live (random walk, 2026-12-28): one label with a name where a number belongs threw away five right corrections."""
+        provider, texts = Scripted(), iter(["<div>broken look</div>\n", "<div>good look</div>\n"])
+        provider.handlers["visual"] = lambda content: reply({"templates/fragment/storyline.html": next(texts)})
+        client = self.make_client({"fake": provider})
+        fine = {"shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": []}
+        looks = iter([{**fine, "layout": {"Simulate": {"app_width": 1280, "root_width": 480, "plots": 3, "widest_plot": 160, "past_right_edge": 0}}},
+                      {**fine, "app_rendered": False, "console_errors": ['Label(p1728).x given invalid value: "theory"']}, fine])
+        client.application.extensions["module_foundry"]["builder"].screenshots = lambda run, out_dir, titles: next(looks)
+        project = client.post("/api/v1/projects", json={"name": "Repaired"}).get_json()
+        run = self.finish(client, self.start(client, project["id"], "Build the module"))
+        self.assertEqual("ready_for_review", run["status"], run["events"][-4:])
+        self.assertEqual("<div>good look</div>\n", (Path(project["module_dir"]) / "templates/fragment/storyline.html").read_text())
+        self.assertFalse([e for e in run["events"] if e["type"] == "module.restored" and "visual" in e["data"]["why"]])
+        asked = [r.messages[0]["content"] for r in provider.requests if r.metadata.get("key") == "file_set:visual"]
+        self.assertIn('given invalid value: "theory"', asked[1])
 
     def test_the_browsers_own_file_input_text_is_not_an_issue(self):
         """Live (Bayesian regression): the native file input showed the machine's language and the Designer asked to fix it twice."""

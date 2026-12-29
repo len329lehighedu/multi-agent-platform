@@ -14,6 +14,7 @@ import copy
 import operator
 import re
 from collections import Counter
+from pathlib import Path
 
 from .artifacts import LAYOUT_LISTS
 
@@ -307,6 +308,11 @@ def parse(source: str) -> _File | None:
 def test_names(source: str) -> set[str]:
     file = parse(source)
     return {node.name for _, node in file.tests()} if file else set(re.findall(r"^\s*(?:async )?def (test\w*)", source, re.M))
+
+
+def module_tests(module: Path) -> set[str]:
+    """The names of every test in a module's folder."""
+    return set().union(*(test_names(path.read_text(encoding="utf-8", errors="replace")) for path in (Path(module) / "tests").rglob("*.py")))
 
 
 def changed_tests(before: str, after: str | None, names: set[str] | None, elsewhere: tuple = (), loaded: bool = True) -> list[dict]:
