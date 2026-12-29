@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from threading import Lock
@@ -32,11 +33,14 @@ from .base import ModelRequest, ModelResponse, ProviderError, account_problem, l
 PRICES = {
     "claude-haiku-5-5": {"in": 0.10, "out": 0.50, "cache": 0.01, "big_in": 0.50, "big_out": 2.50},
     "claude-sonnet-5-5": {"in": 2.00, "out": 10.00, "cache": 0.10},
+    "claude-sonnet-5-6": {"in": 2.00, "out": 10.00, "cache": 0.10},
     "claude-opus-5-5": {"in": 4.00, "out": 20.00, "cache": 0.20},
 }
 DEFAULTS = {"fast": "claude-haiku-5-5", "strong": "claude-sonnet-5-5"}
 EFFORT = {"fast": "medium", "strong": "medium"}
 PURPOSES = ("repair", "hard_repair", "diagnosis")
+WORK_TURNS, WORK_USD, WORK_SECONDS = 30, 0.40, 480  # limits of one conversation with tools (`work`)
+LAST_TURNS = 4  # steps before the end at which the model is told to come to one
 
 
 def model_label(model: str) -> str:
@@ -172,9 +176,8 @@ class AnthropicProvider:
             self._client = Anthropic(api_key=self._api_key, max_retries=int(os.getenv("CLAUDE_MAX_RETRIES", "4")))
         return self._client
 
-    def generate(self, request: ModelRequest) -> ModelResponse:
-        project_id = request.metadata.get("project_id")
-        self.ledger.check(project_id)
+    def _chosen(self, request: ModelRequest) -> tuple[str, str, str]:
+        """(tier, model, effort) for this request."""
         tier = request.metadata.get("tier")
         tier = tier if tier in DEFAULTS else "strong"
         model = self._model_for(tier)
@@ -182,8 +185,59 @@ class AnthropicProvider:
         purpose = request.metadata.get("purpose")
         repair_model = (os.getenv(f"CLAUDE_MODEL_{purpose.upper()}") or os.getenv("CLAUDE_MODEL_REPAIR")
                         or (self._model_for("strong") if purpose == "hard_repair" else None)) if purpose in PURPOSES else None
-        if repair_model:
-            model, effort = repair_model, os.getenv("CLAUDE_EFFORT_REPAIR", "low")
+        return (tier, repair_model, os.getenv("CLAUDE_EFFORT_REPAIR", "low")) if repair_model else (tier, model, effort)
+
+    def work(self, request: ModelRequest, call, turns: int = WORK_TURNS, usd: float = WORK_USD, seconds: float = WORK_SECONDS) -> ModelResponse:
+        """One conversation in which the model uses `request.tools`; `call(name, input)` answers each tool call with text,
+        or with None when the work is done. Stops at whichever limit comes first (`provider_metadata["ended"]`)."""
+        project_id = request.metadata.get("project_id")
+        _, model, effort = self._chosen(request)
+        messages = [{"role": m["role"], "content": m["content"]} for m in request.messages]
+        used = dict.fromkeys(("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"), 0)
+        spent, total, started, said, ended = 0.0, 0.0, time.monotonic(), "", "limit"
+        for turn in range(1, turns + 1):
+            self.ledger.check(project_id)
+            try:
+                with self._get_client().messages.stream(
+                        model=model, max_tokens=32000, messages=messages, tools=list(request.tools), output_config={"effort": effort},
+                        system=[{"type": "text", "text": system_text(request), "cache_control": {"type": "ephemeral"}}],
+                        cache_control={"type": "ephemeral"}) as stream:
+                    message = stream.get_final_message()
+            except Exception as error:  # vendor exceptions never cross this boundary
+                raise ProviderError(account_problem(error, "Claude", "CLAUDE_API_KEY") or f"Claude request failed: {str(error)[:200]}") from error
+            counts = {name: getattr(message.usage, name, 0) or 0 for name in used}
+            used = {name: used[name] + counts[name] for name in used}
+            cost = cost_usd(model, counts)
+            spent, total = spent + cost, self.ledger.add(model, cost, project_id)
+            if message.stop_reason == "refusal":
+                raise ProviderError("Claude declined this request")
+            said = "".join(block.text for block in message.content if getattr(block, "type", "") == "text").strip() or said
+            messages.append({"role": "assistant", "content": message.content})
+            answers, done = [], False
+            for block in message.content:
+                if getattr(block, "type", "") != "tool_use":
+                    continue
+                if message.stop_reason == "max_tokens":  # the last call may be cut off: nothing half-written is carried out
+                    answer = "NOT DONE: your answer was cut off at the output limit. Do it in smaller steps (edit_file)."
+                else:
+                    answer = call(block.name, block.input if isinstance(block.input, dict) else {})
+                done = done or answer is None
+                answers.append({"type": "tool_result", "tool_use_id": block.id, "content": answer or "Done."})
+            if done:
+                ended = "finished"
+                break
+            if turn == turns - LAST_TURNS and answers:
+                answers.append({"type": "text", "text": f"{LAST_TURNS} steps are left: bring the module to its best state and call finish."})
+            messages.append({"role": "user", "content": answers or "Go on with the tools, and call finish when you are done."})
+            if spent >= usd or time.monotonic() - started >= seconds:
+                break
+        return ModelResponse(text=said, usage={**used, "cost_usd": round(spent, 6), "total_spent_usd": round(total, 4), "model": model, "turns": turn},
+                             provider_metadata={"provider": "claude", "model": model, "ended": ended})
+
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        project_id = request.metadata.get("project_id")
+        self.ledger.check(project_id)
+        tier, model, effort = self._chosen(request)
         big = str(request.metadata.get("key", "")).startswith("file_set")
         params = dict(
             model=model,

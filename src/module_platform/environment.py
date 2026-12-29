@@ -18,6 +18,15 @@ from .native import refused
 UTF8_ENV = {"PYTHONUTF8": "1"}
 UTF8_TEXT = {"encoding": "utf-8", "errors": "replace"}
 
+SECRETS = ("CLAUDE_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY")
+
+
+def module_env(**extra: str) -> dict[str, str]:
+    """The environment a module's own code runs in: plain output, UTF-8, and none of the platform's keys."""
+    return {**{k: v for k, v in os.environ.items() if k not in (*SECRETS, "FORCE_COLOR", "CLICOLOR_FORCE")}, **UTF8_ENV,
+            "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1", **extra}
+
+
 # In a traceback: installed packages and the standard library (on Windows C:\...\Lib\...), not the module's own code.
 LIBRARY_PATH = re.compile(r"site-packages|/lib/python|\\Lib\\")
 

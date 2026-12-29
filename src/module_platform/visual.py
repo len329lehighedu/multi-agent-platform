@@ -258,3 +258,54 @@ def image_blocks(shots: list[dict]) -> list[dict]:
         blocks.append({"type": "text", "text": f"Screenshot '{shot['name']}': {shot['what']}."})
         blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}})
     return blocks
+
+
+SQUEEZED = 0.3  # the widest plot of a tab under this share of the app's width: the layout does not stretch
+OFF_CENTER = 0.2  # left and right space differing by more than this share of the width: content pushed to one side
+
+
+WIDTHS = {"wide": " on a large screen", "narrow": " in a narrow window"}
+
+
+def layout_problems(measured: dict) -> list[dict]:
+    """Layout faults the browser measured (visual.capture's `layout`): plots squeezed into a sliver of the page or pushed
+    past its right edge, an empty side, controls cut off. A Designer may miss them; code does not. Each kind of
+    fault is reported once per tab, with the first width that has it."""
+    found = []
+    for title, m in measured.items():
+        if not isinstance(m, dict):
+            continue
+        kinds = {}
+        for key in ("", *WIDTHS):
+            for kind, problem in _layout_at(title, m.get(key) or {} if key else m, key):
+                kinds.setdefault(kind, problem)
+        found += kinds.values()
+    return found
+
+
+def _layout_at(title: str, m: dict, key: str) -> list[tuple[str, dict]]:
+    found, at = [], WIDTHS.get(key, "")
+    if m.get("plots"):
+        app, widest = m.get("app_width") or 0, m.get("widest_plot") or 0
+        where = f"tab {title}" if title else "Bokeh app"
+        if app and widest < SQUEEZED * app and key != "narrow":  # two small plots side by side are fine there
+            root = f" (the app's tabs are {m['root_width']}px wide)" if m.get("root_width") else ""
+            found.append(("squeezed", {"where": where, "problem": f"The plots are squeezed{at}: the widest is {widest}px of the {app}px the app has{root}.",
+                          "fix": "Give every container from the root down to the figures sizing_mode=\"stretch_width\": "
+                                 "Tabs(..., sizing_mode=\"stretch_width\"), the tab's row and its plot column, and each figure; "
+                                 "only the controls column keeps width=CONTROL_WIDTH."}))
+        left, right = m.get("left_gap"), m.get("right_gap")
+        if app and left is not None and right is not None and abs(left - right) > OFF_CENTER * app:
+            side = "left" if left < right else "right"
+            found.append(("side", {"where": where, "problem": f"The content sits against the {side} edge{at}: {left}px of space on the left, {right}px on the right.",
+                          "fix": "Center it and use the page width: the root Tabs, the tab's row and its plot column get "
+                                 "sizing_mode=\"stretch_width\" so the plots fill the space beside the controls column."}))
+        if m.get("past_right_edge"):
+            found.append(("edge", {"where": where, "problem": f"{m['past_right_edge']} plot(s) run past the right edge of the app{at}.",
+                          "fix": "Fixed widths add up to more than the page: give plots sizing_mode=\"stretch_width\" instead of width=..., "
+                                 "or put diagnostics in a column instead of a row."}))
+        if m.get("cut_controls"):
+            found.append(("cut", {"where": where, "problem": f"{m['cut_controls']} control(s) lose their right end{at}: the column is narrower than its widgets with their margins.",
+                          "fix": "Give the controls column width=CONTROL_WIDTH + 20 for widgets of width=CONTROL_WIDTH, "
+                                 "without overflow hidden and without its own sizing_mode."}))
+    return found

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from module_platform import build, test_edits
+from module_platform import build, check_results, test_edits
 from module_platform.domain import RunRecord
 from module_platform.providers.base import ModelResponse
 from test_build import ENGINE, reply
@@ -130,7 +130,7 @@ class FailingNames(unittest.TestCase):
     def test_a_timed_out_suite_keeps_the_results_it_had(self):
         import subprocess
         error = subprocess.TimeoutExpired("python", 180, output=b"", stderr=b"test_x (t.T.test_x) ... FAIL\ntest_slow (t.T.test_slow) ... ")
-        self.assertEqual([(t["name"], t["where"], t["status"]) for t in build._finished(error)], [("test_x", "t.T", "FAIL"), ("test_slow", "t.T", "timeout")])
+        self.assertEqual([(t["name"], t["where"], t["status"]) for t in check_results._finished(error)], [("test_x", "t.T", "FAIL"), ("test_slow", "t.T", "timeout")])
 
 
 class RefereeTests(StoppedHelpers):

@@ -58,17 +58,26 @@ def refused() -> dict[str, str]:
     return look() if sys.platform == "win32" else {}
 
 
+def _read_json(data, /, *, partial_mode=False, **_):
+    try:
+        return json.loads(data)
+    except ValueError:
+        if not partial_mode:
+            raise
+        return {}
+
+
 def use_plain_jiter() -> None:
-    """Call before importing a vendor's SDK. Both import `jiter`, a fast JSON reader, although they need it only for tool
-    calls and typed answers that arrive piece by piece, and the platform asks for neither. Where it cannot be loaded, a
-    stand-in made of plain Python takes its name; it reads complete JSON."""
+    """Call before importing a vendor's SDK. Both import `jiter`, a fast JSON reader that also reads JSON as it arrives, for
+    tool calls. Where it cannot be loaded, a stand-in made of plain Python takes its name; it reads complete JSON, and gives
+    an empty object for a piece of one: the SDK asks again with every piece, and the last one is complete."""
     try:
         import jiter  # noqa: F401
     except ImportError:
         for name in [n for n in sys.modules if n == "jiter" or n.startswith("jiter.")]:
             del sys.modules[name]
         plain = types.ModuleType("jiter", "Stand-in for a file this computer refused to load; see module_platform.native.")
-        plain.from_json = lambda data, /, **_: json.loads(data)
+        plain.from_json = _read_json
         sys.modules["jiter"] = plain
 
 

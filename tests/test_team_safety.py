@@ -120,7 +120,7 @@ class RunsKeepPulledWork(LinkedModule):
         from unittest import mock
         from module_platform.build import ModuleBuilder
 
-        def judge(_builder, *_args):
+        def judge(_builder, *_args, **_kwargs):
             if "BOB" not in (self.mine / TAB).read_text():
                 (self.mine / TAB).write_text(tab("BOB"))
 

@@ -16,7 +16,6 @@ import logging
 import os
 import shutil
 import re
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -37,17 +36,19 @@ from . import reports
 from . import shared_files
 from . import test_edits
 from . import visual
+from .check_results import (_counts, _tail, _timeout_report, failing_names, failing_set, failure_digest, run_checks,  # noqa: F401
+                            slow_stack, test_results, TESTS_READ)
 from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
-from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_environment_note
+from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_env, module_environment_note
 from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
 from .shared_files import ModuleChanged
+from .visual import layout_problems
+from .workbench import TOOLS, Workbench
 from .workspaces import (Baseline, Snapshot, file_index, fingerprint, importers, module_files, provided_files, provided_files_note,
                          related_files)
 from .workflow import MANAGER, PLANNED_FROM, ArtifactRejected, PlanningWorkflow, _add_usage, condense, parse_agent_reply
 
 MAX_REPAIRS = 2
-CHECK_TIMEOUT = 180
-OUTPUT_TAIL = 3500
 
 BUILD_FORMAT = """
 Build mode: you write real files. Reply with one JSON object and nothing else:
@@ -56,6 +57,17 @@ Every file is complete (never a diff or a fragment). Paths are relative to the m
 `unfinished`: one line for each thing this answer still needs in a file you did not write, without which what was asked does not work
 (a key no other file stores yet, a setting the engine does not read), with that file's path. Say it here, not only in `notes`: you are
 then given those files to finish it. [] when nothing is missing.
+"""
+WORK_FORMAT = """
+Repair mode: the module's checks fail and you fix it with tools, on a private copy. Read the failure and the line it names. When the cause is
+not plain, measure it (run_python) before you change anything. Change as few lines as possible. Run the failing tests, then all of them, then
+call finish. This conversation is your memory: do not try again what did not help. Write nothing between tool calls.
+When a test fails, first decide which of the two is wrong:
+- the code does not do what the plan and the user ask for: fix the code;
+- the test expects something else than the plan, the criterion or the user's request (a slip in its own formula or helper, or behaviour that this
+  or an earlier change replaced): correct the test so that it checks what is right now.
+A test keeps the seed, threshold, sample size and inputs its criterion states, and still fails when the science is wrong. The Tester reads
+every change to a test when you call finish. Leave the platform's own files alone (flask_app.py, module_theme.py, module_tabs.py, base.html).
 """
 PROPOSAL_FORMAT = """
 Criterion check: tests tied to an acceptance criterion still fail after a repair. Decide honestly, from the real output, whether the
@@ -115,6 +127,7 @@ the intended effect; "request" when what was asked cannot be done with this data
 a scientific check.
 """
 UNNAMED_WAIT = 900  # seconds after which an active run that names no server (saved by an earlier version) counts as stopped
+RELEASE_WAIT = 3.0  # seconds a request waits for a run of the same project that is finishing
 CONTINUE_LIMIT = 4  # times a developer can let the Builder continue from a failed attempt in one run
 SECOND_OPINIONS = 2  # strong-model readings of a criterion per run; after that the developer is asked
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
@@ -122,6 +135,8 @@ GAP_LIMIT = 15  # planned test cases the Builder is asked to cover after QA, at 
 JUDGED_CHARS = 10_000  # of one changed test shown to the Tester
 VISUAL_ROUNDS = 2  # fixes of what the browser shows before the build reports what is still wrong
 AUTO_CONTINUES_MAX = 6  # ... more while each round changes what fails
+REPAIR_USD = 0.75  # spent on repairs since the last request or click; what is still open then is handed over as it is
+REFUSALS = 2  # times one repair conversation is told that a changed test is not accepted
 AUTO_CONTINUES = 2  # times the Builder diagnoses a failing attempt and repairs again on its own before a run fails
 QA_FORMAT = """
 Verification mode: you cannot run anything yourself. The orchestrator already ran the module's automated tests; their real output is in your context. Reply with one JSON object and nothing else:
@@ -175,6 +190,8 @@ where the user uploads or trains). Reply with one JSON object and nothing else:
 
 
 class ModuleBuilder:
+    _run_checks = staticmethod(run_checks)
+
     def __init__(self, workflow: PlanningWorkflow):
         self.w = workflow
         self.store = workflow.orchestrator.store
@@ -1209,6 +1226,108 @@ class ModuleBuilder:
                 context = context + (f"\n\n{hint}" if hint else "")
         raise AssertionError("unreachable")
 
+    def _can_work(self, run_id: str) -> bool:
+        """The provider can hold a conversation with tools (`work`); one that cannot answers with whole files."""
+        return callable(getattr(self.w.providers[self.w._provider_id(self.store.get(run_id))], "work", None))
+
+    def _work(self, run_id: str, label: str, context: str, known: dict, module: Path, result: dict, hint: str, redesign: bool, hard: bool) -> dict:
+        """One repair made with tools on a copy of the module (see workbench): the Builder reads, edits, runs and measures
+        until the checks pass. Returns its changes as a file_set, with the Tester's `ruling` on the tests it changed."""
+        run = self.store.get(run_id)
+        agent = self.w.orchestrator.agents.get("builder")
+        composed = self.w.skills.compose(agent, tuple(known.get("task_spec", {}).get("tags", ())))
+        existing, python = {f["path"] for f in self.list_files(run)}, layout.python_for(module)
+        seen = shared_files.shown(module, "")
+        bench = Workbench(module, Path(run.workspace_path) / "bench" / module.name, lambda folder, only: self._run_checks(folder, only, python),
+                          python, module_env(PYTHONPATH="."))
+        done: dict = {}
+        refused = 0
+
+        def handed_over(notes: str) -> dict:
+            fix = bench.file_set(notes.strip() or "(no notes)")
+            checks.drop_kit_files(fix, module)
+            return fix
+
+        def call(name: str, given: dict) -> str | None:
+            nonlocal refused
+            if name != "finish":
+                return bench.call(name, given)
+            fix = handed_over(str(given.get("notes") or ""))
+            errors = (self._validate_file_set(fix, None, existing) if fix["files"] else []) or (checks.check_kit_usage(fix) if run.kind == "module" else [])
+            if errors:
+                return "Not accepted yet:\n- " + "\n- ".join(errors[:8])
+            moved = self._weakened(module, known, result, fix, redesign)
+            ruling = None if moved else self._judge_tests(run_id, module, known, result, fix, hint, every=True)
+            if (moved or (ruling and ruling["unfair"])) and refused < REFUSALS:
+                refused += 1
+                self._emit(run_id, "build.edit_refused", {"label": label, "tests": [*moved, *(ruling["unfair"] if ruling else [])],
+                                                          "reason": "; ".join([*(f"{test}: {why}" for test, why in moved.items()), *([ruling["reason"]] if ruling else [])])})
+                return ("Not accepted yet. " + _refusal(moved, ruling, redesign) + "\nThis is about your copy: the tests are still as you left them there. "
+                        "Correct them, run all tests and call finish again.")
+            done.update(fix, **({"ruling": ruling} if ruling else {}))
+            return None
+
+        self._emit(run_id, "agent.started", {"agent_id": "builder", "step": label, "skills": list(composed.skills),
+                                             "references": list(composed.references), "prompt_tokens_est": composed.tokens_est})
+        request = ModelRequest(run_id, "builder", f"{composed.text}\n\n{WORK_FORMAT}", ({"role": "user", "content": context},), tools=TOOLS, metadata={
+            "tier": agent.tier, "purpose": "hard_repair" if hard else repair_purpose(label), "project_id": run.project_id})
+        started, usage, ended = time.monotonic(), {}, "limit"
+        try:
+            for turn in range(healing.AUTO_RETRIES + 1):
+                try:
+                    response = self.w.providers[self.w._provider_id(run)].work(request, call)
+                    _add_usage(usage, response.usage)
+                    ended = response.provider_metadata.get("ended", "limit")
+                    break
+                except ProviderError as error:  # what was done so far is in the copy: a new conversation goes on from it
+                    if turn == healing.AUTO_RETRIES or not healing.retryable(error):
+                        raise
+                    self._emit(run_id, "agent.retried", {"agent_id": "builder", "step": label, "auto": True, "error": str(error)[:400]})
+                    healing.pause(error, turn)
+            fix = done or handed_over("The work was stopped at its limit.")
+            if not done and fix["files"] and self._validate_file_set(fix, None, existing):
+                raise ArtifactRejected("the unfinished repair cannot be used")
+        finally:
+            bench.close()
+        run = self.store.get(run_id)
+        run.append_message(Message.create("agent", fix["notes"], agent_id="builder"))
+        run.append_event("agent.completed", {"agent_id": "builder", "step": label, "latency_ms": int((time.monotonic() - started) * 1000), "usage": usage,
+                                             "attempts": 1, "ended": ended, "tools": bench.used[-60:]})
+        run.append_event("handoff.returned", {"from": "builder", "to": MANAGER, "summary": fix["notes"][:300]})
+        self.store.save(run)
+        self._shown[run_id] = seen
+        return {**fix, "worked": True}
+
+    def _repairs_cost(self, run_id: str) -> float:
+        """What repairs, diagnoses and rulings have cost since the user last asked for something or pressed a button."""
+        cost = 0.0
+        for event in reversed(self.store.get(run_id).events):
+            if event.type in ("plan.approved", "revision.requested", "criterion.answered") or (event.type == "build.continued" and not event.data.get("auto")):
+                break
+            if event.type == "agent.completed" and re.search(r"repair|diagnosis|test change", str(event.data.get("step"))):
+                cost += (event.data.get("usage") or {}).get("cost_usd") or 0
+        return cost
+
+    def _failed_before(self, run_id: str) -> set[str]:
+        """The tests that failed before this feature or change began (two merged pull requests can break each other's test)."""
+        last = next((e for e in reversed(self.store.get(run_id).events) if e.type in ("checks.before", "plan.approved", "revision.requested")), None)
+        return set(last.data.get("failing") or []) if last and last.type == "checks.before" else set()
+
+    def _only_old_failures(self, run_id: str, result: dict) -> bool:
+        """What still fails failed before the work began: worth one repair in passing, not a hunt."""
+        before = self._failed_before(run_id)
+        names, unloaded = failing_names(result) if before else (set(), set())
+        return bool(names) and not unloaded and names <= before
+
+    def _check_before(self, run_id: str, module: Path) -> None:
+        """Run the module's checks before anything is changed, so a test that fails already is not blamed on this request."""
+        if not (module / "tests").is_dir():
+            return
+        result = self._run_checks(module)
+        names, unloaded = failing_names(result) if not result["passed"] else (set(), set())
+        self._emit(run_id, "checks.before", {"passed": result["passed"], "failing": sorted(names | unloaded)[:60], "output": "" if result["passed"] else result["output"][-1500:],
+                                             "duration_ms": result["duration_ms"]})
+
     def _on_current_files(self, run_id: str, label: str, context: str, ask) -> dict:
         """The Builder's answer, made from the files as they are now: when one it wants to write changed meanwhile, it is
         shown the new version and asked again. `_apply` compares once more before it writes."""
@@ -1249,8 +1368,9 @@ class ModuleBuilder:
                 found |= {name: "its file is deleted" for name in sorted(gone)}
         return found
 
-    def _test_changes(self, module: Path, result: dict, fix: dict) -> list[dict]:
-        """The failing tests this repair changes, deletes or takes the support out from under (see test_edits)."""
+    def _test_changes(self, module: Path, result: dict, fix: dict, every: bool = False) -> list[dict]:
+        """The failing tests this repair changes, deletes or takes the support out from under (see test_edits). `every`: also
+        the passing ones, for a Builder that ran the tests itself and may have changed one its own edit broke."""
         failing, unloaded = failing_names(result)
         tests = [f for f in fix.get("files", []) if f["path"].startswith("tests/") and f["path"].endswith(".py")]
         touched = {f["path"]: f["content"] for f in tests} | {p: None for p in fix.get("delete") or [] if p.startswith("tests/") and p.endswith(".py")}
@@ -1260,7 +1380,7 @@ class ModuleBuilder:
                 continue
             before = (module / path).read_text(encoding="utf-8", errors="replace")
             whole = Path(path).stem in unloaded  # the file itself failed: none of its tests ran
-            found = test_edits.changed_tests(before, after, None if whole else failing, tuple(f["content"] for f in tests if f["path"] != path),
+            found = test_edits.changed_tests(before, after, None if whole or every else failing, tuple(f["content"] for f in tests if f["path"] != path),
                                              loaded=not whole)
             changes += [{**change, "path": path} for change in found]
             if after is None:
@@ -1272,12 +1392,13 @@ class ModuleBuilder:
                 changes.append({"test": path, "path": path, "before": f"(support code used by {', '.join(users)})\n{before}", "after": after})
         return changes
 
-    def _judge_tests(self, run_id: str, module: Path, known: dict, result: dict, fix: dict, hint: str = "") -> dict | None:
+    def _judge_tests(self, run_id: str, module: Path, known: dict, result: dict, fix: dict, hint: str = "",
+                     every: bool = False) -> dict | None:
         """The Tester, on the strong model, rules on a repair that changes what a failing test checks, one call for all of
         them: the Builder does not approve its own test edits. None when no such change; else {"unfair": [tests], "paths": [files], "reason", "advice"},
         with `unfair` empty when every change is fair. Without a readable ruling the change is refused."""
         output = result.get("output", "")
-        changes = self._test_changes(module, result, fix)
+        changes = self._test_changes(module, result, fix, every)
         if not changes:
             return None
         run = self.store.get(run_id)
@@ -1362,7 +1483,7 @@ class ModuleBuilder:
         attempt, limit, seen, tried, pending = 0, AUTO_CONTINUES, {failing_set(result)}, [], None
         while attempt < limit:
             attempt += 1
-            if result.get("passed") or result.get("question"):
+            if result.get("passed") or result.get("question") or self._repairs_cost(run_id) >= REPAIR_USD or self._only_old_failures(run_id, result):
                 break
             if allow_question and attempt == 1 and not self._asked_before(run_id):
                 # Only a criterion test still fails: if the threshold, not the code, is the problem, that is the developer's call.
@@ -1569,10 +1690,11 @@ class ModuleBuilder:
                 proposal = self._criterion_proposal(run_id, module, known, result)
                 if proposal:
                     return {**result, "question": proposal}, file_set
-            if round_number == MAX_REPAIRS:
+            if round_number == MAX_REPAIRS or self._repairs_cost(run_id) >= REPAIR_USD or (round_number and self._only_old_failures(run_id, result)):
                 break
             self._stage(run_id, RunStage.REPAIR, f"{label}: repair round {round_number + 1}")
             existing = {f["path"] for f in self.list_files(self.store.get(run_id))}
+            before = self._failed_before(run_id)
             context = (self._design_context(self.store.get(run_id), known, condensed=True)
                        + f"\n\nThe module's automated checks failed. Real output (tail):\n{result['output']}\n\nRelevant files:\n"
                        + self._repair_files(module, existing, result["output"], {f["path"] for f in file_set["files"]})
@@ -1580,9 +1702,14 @@ class ModuleBuilder:
                        + (f"\n\n{hint}" if hint else "")
                        + (f"\n\nA stronger reader checked whether the criterion can be met as written, and says it can: {advice}"
                           if (advice := self._criterion_advice(run_id)[0]) else "")
-                       + "\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, or checks the result of an action it never performs (asserts that a model was trained without calling the Train handler), fix the test so it performs the action; never weaken what it asserts about the science, and never change a criterion test's seed, threshold, sample size or inputs to make it pass. Reply with the JSON object described in your instructions.")
+                       + (f"\n\nThese tests failed already before this work began, most likely because an earlier change replaced what they expect: "
+                          f"{', '.join(sorted(before)[:12])}." if before else ""))
+            task = ("\n\nYour task: fix the cause of the failure with the smallest edit; return only the files you change (complete content). If a test is wrong because it contradicts the design, or checks the result of an action it never performs (asserts that a model was trained without calling the Train handler), fix the test so it performs the action; never weaken what it asserts about the science, and never change a criterion test's seed, threshold, sample size or inputs to make it pass. Reply with the JSON object described in your instructions.")
             try:
-                fix = self._builder(run_id, f"{label} repair {round_number + 1}", context, known, initial=False, existing=existing, kind="repair")
+                if self._can_work(run_id):
+                    fix = self._work(run_id, f"{label} repair {round_number + 1}", context, known, module, result, hint, redesign, hard=round_number > 0)
+                else:
+                    fix = self._builder(run_id, f"{label} repair {round_number + 1}", context + task, known, initial=False, existing=existing, kind="repair")
             except Exception as error:
                 if not healing.retryable(error):
                     raise
@@ -1592,10 +1719,12 @@ class ModuleBuilder:
             # Moving a criterion test's seed or threshold until it passes is not a fix (a live SEIR run swapped seed 42
             # for 0): refuse it, and let the developer decide on the threshold when the Builder thinks it is the problem.
             # Only the tests that do so are refused; the rest of the repair is kept, and its test edits go to the Tester.
-            moved = self._weakened(module, known, result, fix, redesign)
+            worked, ruling = fix.pop("worked", False), fix.pop("ruling", None)
+            moved = {} if ruling else self._weakened(module, known, result, fix, redesign)
             if moved:
                 fix = self._without(module, result, fix, set(moved), set(moved))
-            ruling = self._judge_tests(run_id, module, known, result, fix, hint) if fix["files"] or fix.get("delete") else None
+            if not ruling and (fix["files"] or fix.get("delete")):
+                ruling = self._judge_tests(run_id, module, known, result, fix, hint, every=worked)
             unfair = ruling["unfair"] if ruling else []
             if moved or unfair:
                 if unfair:
@@ -2384,52 +2513,6 @@ class ModuleBuilder:
                 blocks.append(f"--- {path}\n{file.read_text(encoding='utf-8', errors='replace')}")
         return "\n".join(blocks)
 
-    @staticmethod
-    def _run_checks(module: Path, only: list[str] | None = None) -> dict:
-        """The module's tests, then its app and pages. `only`: just these tests ("test_file.Class.test"), nothing after them."""
-        python = layout.python_for(module)
-        # -v names every test with its result, so the Tester can cite evidence per case (dots alone left every QA "blocked").
-        command = [python, "-m", "unittest", "discover", "-s", "tests", "-t", "tests", "-v"]
-        shown = "python -m unittest discover -s tests" + ("" if python == sys.executable else f" (with {python})")
-        if only:
-            command = [python, "-c", ONLY_THESE, *only]
-            shown = f"python -m unittest, first the {len(only)} test(s) that failed"
-        started = time.monotonic()
-        if not (module / "tests").is_dir():
-            return {"passed": False, "command": shown, "output": "tests/ directory is missing", "duration_ms": 0}
-        # Plain output: colour codes (FORCE_COLOR in the server's environment) hide the FAIL lines the platform parses.
-        env = {**{k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "CLICOLOR_FORCE")},
-               **UTF8_ENV, "PYTHONPATH": os.pathsep.join([str(CHECK_HOOKS), str(module)]), "FOUNDRY_STACK_AFTER": str(CHECK_TIMEOUT - 15), "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_COLORS": "0", "NO_COLOR": "1"}
-        try:
-            done = subprocess.run(command, cwd=module, env=env, capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
-            output, passed = (done.stdout + done.stderr), done.returncode == 0
-            tests = test_results(output)
-            if passed and UNEVEN_SOURCE in output:
-                # Bokeh only warns, but the browser then draws nothing or garbage for that plot.
-                where = re.search(r"Current lengths: [^\n]*", output)
-                output, passed = output + (f"\n\nFAILED: a ColumnDataSource got columns of different lengths ({where.group(0) if where else 'see the warning above'}). "
-                                           "The plot that uses it will not draw correctly in the browser. Assign the whole `source.data = dict(...)` at once "
-                                           "with columns of equal length, never one column at a time."), False
-            entry = layout.find_entry(module) if not only else None
-            if passed and entry:
-                # Unit tests cannot see Bokeh's own checks (callback signatures, bad properties) or a broken page:
-                # load the app the way `bokeh serve` does, then render every page of the Flask app.
-                loaded = subprocess.run([python, "-c", layout.APP_LOAD_CHECK, str(module), entry], cwd=module, env=env,
-                                        capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
-                shown += f" + load {entry} as a Bokeh app" + (" + render the Flask pages" if (module / "flask_app.py").is_file() else "")
-                if loaded.returncode != 0:
-                    output, passed = (output + "\n" + loaded.stdout + loaded.stderr), False
-        except subprocess.TimeoutExpired as error:
-            output, passed = _timeout_report(error), False
-            tests = _finished(error)
-        return {"passed": passed, "command": shown, "output": _tail(reports.plain(output).strip()), "tests": tests, "duration_ms": int((time.monotonic() - started) * 1000)}
-
-
-VERBOSE_LINE = re.compile(r"^(test\w*) \(([\w.]+)\)(?:\n(?!test\w* \()([^\n]*?))? \.\.\. ", re.M)
-# A test's result follows its " ... ", but whatever the module prints while the test runs comes in between.
-VERBOSE_STATUS = re.compile(r"(?:^|(?<=\.\.\. ))(?:(ok|FAIL|ERROR|expected failure|unexpected success)[ \t]*$|(skipped)\b)", re.M)
-
-
 def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:
     """The test_plan cases as the Builder needs them: id, layer, criteria and what to check."""
     lines = [f"- {c['id']} [{c['layer']}{', edge' if c.get('edge_case') else ''}] ({','.join(c.get('criterion_ids', []))}): {c['description']}"
@@ -2457,18 +2540,6 @@ def planned_tests(known: dict) -> list[str]:
     elsewhere = " ".join(map(str, plan.get("not_runnable") or []))
     return ([case_test_name(c["id"]) for c in plan.get("cases", []) if c.get("layer") != "browser" and c["id"] not in elsewhere]
             + [case_test_name(c["id"]) for c in spec.get("acceptance_criteria", []) if c.get("verification") not in ("manual", "browser_check")])
-
-
-def failing_names(result: dict) -> tuple[set[str], set[str]]:
-    """(tests that fail, test files that failed as a whole). A suite that ran out of time names the test it was in; an
-    import error or a failing setUpClass names no test, so every test of that file counts."""
-    output = reports.plain(str(result.get("output", "")))
-    names = set().union(*reports.failing_tests(output)) | set(result.get("must_run") or [])
-    names |= {t["name"] for t in result.get("tests") or [] if t.get("status") in ("FAIL", "ERROR", "timeout")}
-    names |= set(re.findall(r"while running (test\w*)", output))
-    loader = set(re.findall(r"^ERROR: (\w+) \(unittest\.loader\._FailedTest", output, re.M))
-    fixtures = {part for where in re.findall(r"^ERROR: (?:setUp|tearDown)(?:Class|Module) \(([\w.]+)\)", output, re.M) for part in where.split(".")}
-    return names - loader, loader | fixtures
 
 
 def _imports(source: str, path: str) -> bool:
@@ -2505,178 +2576,11 @@ def case_test_name(case_id: str) -> str:
     return "test_" + re.sub(r"[^a-z0-9]+", "_", case_id.lower()).strip("_")
 
 
-def test_results(output: str) -> list[dict]:
-    """Every test of a `unittest -v` run: name, module.Class, first docstring line and result."""
-    text, found = reports.plain(output), []
-    heads = list(VERBOSE_LINE.finditer(text))
-    for index, m in enumerate(heads):
-        end = heads[index + 1].start() if index + 1 < len(heads) else len(text)
-        status = VERBOSE_STATUS.search(text, m.end(), end)
-        if status:
-            found.append({"name": m.group(1), "where": m.group(2).rsplit(".", 1)[0],
-                          **({"doc": m.group(3).strip()[:160]} if m.group(3) else {}), "status": status.group(1) or status.group(2)})
-    return found[:TESTS_READ]
-
-
-TESTS_READ = 400  # test results kept of one run
-# The same names and import path as `unittest discover -s tests -t tests -v`, for a few tests by name.
-ONLY_THESE = "import os, sys, unittest; sys.path.insert(0, os.path.abspath('tests')); unittest.main(module=None, argv=['unittest', '-v', *sys.argv[1:]])"
-UNEVEN_SOURCE = "ColumnDataSource's columns must be of the same length"
-RELEASE_WAIT = 3.0  # seconds a request waits for a run of the same project that is finishing
-CHECK_HOOKS = Path(__file__).parent / "check_hooks"  # sitecustomize: errors a handler shows in a status Div reach the test output
-
-
-def _partial(error: subprocess.TimeoutExpired) -> str:
-    return reports.plain("".join(part.decode("utf-8", "replace") if isinstance(part, bytes) else (part or "") for part in (error.stdout, error.stderr)))
-
-
-def _finished(error: subprocess.TimeoutExpired) -> list[dict]:
-    """The tests of a suite that ran out of time: those that finished, and the one it was in (status "timeout")."""
-    partial = _partial(error)
-    done = test_results(partial)
-    running = next(((name, where) for name, where in reversed(re.findall(r"^(test\w*) \(([\w.]+)\)", partial, re.M))
-                    if name not in {t["name"] for t in done}), None)
-    return done + ([{"name": running[0], "where": running[1].rsplit(".", 1)[0], "status": "timeout"}] if running else [])
-
-
-def _timeout_report(error: subprocess.TimeoutExpired) -> str:
-    """A suite that ran out of time: which test was running when it stopped and which had finished (from the -v output so far)."""
-    partial = _partial(error)
-    done = test_results(partial)
-    started = re.findall(r"^(test\w*) \(([\w.]+)\)", partial, re.M)
-    running = next((f"{name} ({where})" for name, where in reversed(started) if name not in {t["name"] for t in done}), None)
-    stack = slow_stack(partial)
-    return (f"tests timed out after {CHECK_TIMEOUT}s" + (f" while running {running}" if running else "") + f"; {len(done)} test(s) had finished. "
-            "Every test must finish in seconds: make the slow test and the code it calls fast (fewer iterations, a smaller grid or "
-            "sample, a cached result, a warm start), without weakening what it asserts."
-            + (f"\n\nWhere the time was going when it stopped (most recent call first):\n{stack}" if stack else "")
-            + "\n\n" + partial.split("Timeout (", 1)[0][-2500:])
-
-
-def slow_stack(output: str, limit: int = 10) -> str:
-    """The main thread's stack from the check hook's faulthandler dump: the module's own frames, plus the library call
-    it was inside (the first frame), so the Builder sees which line spent the time."""
-    dump = output.split("Timeout (", 1)
-    if len(dump) < 2:
-        return ""
-    thread = re.split(r"\n\s*\n|\nThread 0x", dump[1].split("most recent call first):", 1)[-1])[0]
-    frames = re.findall(r'File "([^"]+)", line (\d+) in (\w+)', thread)
-    kept = [f for index, f in enumerate(frames) if index == 0 or not LIBRARY_PATH.search(f[0])]
-    return "\n".join(f"  {path.rsplit('/', 2)[-2] + '/' + path.rsplit('/', 1)[-1] if '/' in path else path}:{line} in {name}"
-                     for path, line, name in kept[:limit])
-
-
-def _counts(tests: list[dict]) -> dict:
-    counts: dict[str, int] = {}
-    for test in tests:
-        counts[test["status"]] = counts.get(test["status"], 0) + 1
-    return counts
-
-
-def failing_set(result: dict) -> frozenset:
-    """What fails: each failing test with its kind of error, or the first line of the output when nothing is named
-    (a timeout, a load error)."""
-    output = reports.plain(str(result.get("output", "")))
-    found = set()
-    for block in re.split(r"\n={60,}\n", output)[1:]:
-        head = re.match(r"(FAIL|ERROR): (\w+)", block)
-        if head:
-            error = re.findall(r"^(\w+(?:Error|Exception))\b", block, re.M)
-            found.add((head.group(2), error[-1] if error else head.group(1)))
-    return frozenset(found) or frozenset([output.strip()[:160]])
-
-
 def repair_purpose(label: str) -> str:
     """The first repairs, and the first self-fix with its diagnosis, are ordinary. What still fails then is hard: the fast model
     went round five times on four failures of its own making (live, 2026-12-27) where the strong one needs a call or two."""
     round_ = re.search(r"\(self-fix (\d+)\)", label)
     return "hard_repair" if "(continued" in label or (round_ and int(round_.group(1)) >= 2) else "repair"
-
-
-def failure_digest(output: str) -> str:
-    """One line per failing test: the test, the error, and the deepest line of the module's own code in its traceback.
-    The tail alone shows only the last traceback, so repairs fixed one failure per round."""
-    lines = []
-    for block in re.split(r"\n={60,}\n", output)[1:]:
-        head = re.match(r"(FAIL|ERROR): (\w+) \(([\w.]+)\)", block)
-        if not head:
-            continue
-        body = block.split("\n" + "-" * 70, 1)[-1]
-        frames = [f for f in re.findall(r'File "([^"]+)", line (\d+), in (\w+)(?:\n    (?!File ")\s*(\S[^\n]*))?', body)
-                  if not LIBRARY_PATH.search(f[0])]
-        error = next((l.strip() for l in reversed(body.strip().splitlines()) if re.match(r"\s*\w+(\.\w+)*(Error|Exception|Warning)?:|\s*\w+Error\b", l)), "")
-        where = f" [at {Path(frames[-1][0]).name}:{frames[-1][1]} in {frames[-1][2]}]" if frames else ""
-        code = frames[-1][3][:160] if frames else ""
-        if code:
-            where += f" at the line `{code}`"
-        # "unexpected attribute 'text' to Button" reads like Button(text=...), but on a line that only reads `.text` it is
-        # the wrong object (a live Haiku build rewrote the tab's buttons six times; the test had picked the wrong child).
-        wrong = re.search(r"unexpected attribute '(\w+)' to (\w+)", error)
-        if wrong and code and f"{wrong.group(2)}(" not in code and f".{wrong.group(1)}" in code:
-            where += f" (this line reads .{wrong.group(1)} on a {wrong.group(2)}: it holds the wrong widget, so fix how it is looked up)"
-        lines.append(f"- {head.group(1)} {head.group(2)} ({head.group(3).rsplit('.', 1)[0]}): {error[:200]}{where}")
-    return f"{len(lines)} failing test(s):\n" + "\n".join(lines[:20]) if len(lines) > 1 else ""
-
-
-def _tail(output: str) -> str:
-    """The end of the output, where a failure's traceback is; with -v the long list of passing tests is cut first.
-    With several failures a digest of all of them comes first."""
-    digest = "\n\n".join(part for part in (failure_digest(output), hook_reports(output)) if part)
-    if digest:
-        room = max(OUTPUT_TAIL - len(digest) - 2, 1200)
-        return digest + "\n\n" + _tail_only(output, room)
-    return _tail_only(output, OUTPUT_TAIL)
-
-
-SQUEEZED = 0.3  # the widest plot of a tab under this share of the app's width: the layout does not stretch
-OFF_CENTER = 0.2  # left and right space differing by more than this share of the width: content pushed to one side
-
-
-WIDTHS = {"wide": " on a large screen", "narrow": " in a narrow window"}
-
-
-def layout_problems(measured: dict) -> list[dict]:
-    """Layout faults the browser measured (visual.capture's `layout`): plots squeezed into a sliver of the page or pushed
-    past its right edge, an empty side, controls cut off. A Designer may miss them; code does not. Each kind of
-    fault is reported once per tab, with the first width that has it."""
-    found = []
-    for title, m in measured.items():
-        if not isinstance(m, dict):
-            continue
-        kinds = {}
-        for key in ("", *WIDTHS):
-            for kind, problem in _layout_at(title, m.get(key) or {} if key else m, key):
-                kinds.setdefault(kind, problem)
-        found += kinds.values()
-    return found
-
-
-def _layout_at(title: str, m: dict, key: str) -> list[tuple[str, dict]]:
-    found, at = [], WIDTHS.get(key, "")
-    if m.get("plots"):
-        app, widest = m.get("app_width") or 0, m.get("widest_plot") or 0
-        where = f"tab {title}" if title else "Bokeh app"
-        if app and widest < SQUEEZED * app and key != "narrow":  # two small plots side by side are fine there
-            root = f" (the app's tabs are {m['root_width']}px wide)" if m.get("root_width") else ""
-            found.append(("squeezed", {"where": where, "problem": f"The plots are squeezed{at}: the widest is {widest}px of the {app}px the app has{root}.",
-                          "fix": "Give every container from the root down to the figures sizing_mode=\"stretch_width\": "
-                                 "Tabs(..., sizing_mode=\"stretch_width\"), the tab's row and its plot column, and each figure; "
-                                 "only the controls column keeps width=CONTROL_WIDTH."}))
-        left, right = m.get("left_gap"), m.get("right_gap")
-        if app and left is not None and right is not None and abs(left - right) > OFF_CENTER * app:
-            side = "left" if left < right else "right"
-            found.append(("side", {"where": where, "problem": f"The content sits against the {side} edge{at}: {left}px of space on the left, {right}px on the right.",
-                          "fix": "Center it and use the page width: the root Tabs, the tab's row and its plot column get "
-                                 "sizing_mode=\"stretch_width\" so the plots fill the space beside the controls column."}))
-        if m.get("past_right_edge"):
-            found.append(("edge", {"where": where, "problem": f"{m['past_right_edge']} plot(s) run past the right edge of the app{at}.",
-                          "fix": "Fixed widths add up to more than the page: give plots sizing_mode=\"stretch_width\" instead of width=..., "
-                                 "or put diagnostics in a column instead of a row."}))
-        if m.get("cut_controls"):
-            found.append(("cut", {"where": where, "problem": f"{m['cut_controls']} control(s) lose their right end{at}: the column is narrower than its widgets with their margins.",
-                          "fix": "Give the controls column width=CONTROL_WIDTH + 20 for widgets of width=CONTROL_WIDTH, "
-                                 "without overflow hidden and without its own sizing_mode."}))
-    return found
 
 
 TRIED_NOTE = ("Earlier diagnoses in this build; their fixes were applied and these tests still fail, so the cause is "
@@ -2689,45 +2593,6 @@ def new_hypothesis(diagnosis: dict, tried: list[dict]) -> bool:
     faults = {d.get("at_fault") for d in tried}
     named = {f for d in tried for f in d.get("files", [])}
     return diagnosis.get("at_fault") not in faults or bool(set(diagnosis.get("files", [])) - named)
-
-
-HOOK_LINE = "[platform check hook]"
-
-
-def hook_reports(output: str, limit: int = 1800) -> str:
-    """Errors the app showed in a status text while the tests ran (printed by check_hooks), each once, with the end of
-    its traceback. They sit among the passing tests, which the tail cuts, so they are lifted out here."""
-    blocks, seen = [], set()
-    lines = output.splitlines()
-    for index, line in enumerate(lines):
-        if not line.startswith(HOOK_LINE):
-            continue
-        message = line[len(HOOK_LINE):].strip()
-        if message in seen:
-            continue
-        seen.add(message)
-        block, rest = [message], lines[index + 1:index + 40]
-        if rest and rest[0].startswith("Traceback"):
-            frames = []
-            for follow in rest[1:]:
-                frames.append(follow)
-                if not follow.startswith(" "):
-                    break
-            block += frames[-5:]
-        blocks.append("\n".join(block))
-    if not blocks:
-        return ""
-    return ("Errors the app caught and showed in a status text while the tests ran (printed by the platform):\n"
-            + "\n\n".join(blocks))[:limit]
-
-
-def _tail_only(output: str, limit: int) -> str:
-    if len(output) <= limit:
-        return output
-    details = output.find("\n" + "=" * 70)
-    if 0 <= details and len(output) - details <= limit:
-        return "(passing tests listed above cut)" + output[details:]
-    return output[-limit:]
 
 
 def salvage_files(text: str) -> list[dict]:

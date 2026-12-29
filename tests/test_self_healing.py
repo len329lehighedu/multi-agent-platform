@@ -288,14 +288,14 @@ class HealingRules(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from unittest import mock
-        from module_platform import build
+        from module_platform import build, check_results
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "tests").mkdir()
             (Path(folder) / "engine.py").write_text("import time\ndef refit_once():\n    while True:\n        time.sleep(0.05)\n"
                                                    "def bootstrap():\n    return [refit_once() for _ in range(3)]\n")
             (Path(folder) / "tests" / "test_x.py").write_text(
                 "import unittest\nimport engine\nclass T(unittest.TestCase):\n    def test_coverage(self):\n        engine.bootstrap()\n")
-            with mock.patch.object(build, "CHECK_TIMEOUT", 18):
+            with mock.patch.object(check_results, "CHECK_TIMEOUT", 18):
                 result = build.ModuleBuilder._run_checks(Path(folder))
         self.assertFalse(result["passed"])
         self.assertIn("while running test_coverage", result["output"])
