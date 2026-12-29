@@ -50,7 +50,7 @@ Press **New module**, choose **Create new module**, give it a name, and describe
 diseases spread, for my class".
 
 Your module is already on this computer? Choose **Open a folder** and click your way to it, like in Finder or Explorer: modules are marked.
-The folder stays where it is. **Upload existing module** makes a copy instead.
+The folder stays where it is. **Upload existing module** makes a copy instead; a module that is not on GitHub yet can be shared from that copy.
 
 ### Go through the brief
 
@@ -135,8 +135,10 @@ The strip at the top of a shared module always shows where you are and the next 
 - **Tell each other who changes which existing tab.** Two people in the same tab is where conflicts come from.
 - **Small pull requests, often.** One tab or one idea each. They are quick to review and rarely collide.
 - **The shared version moved on while you worked?** The strip says so. **Bring it in** adds the new work to yours and runs the checks.
-- **You both changed the same lines?** Nothing is lost and nothing is overwritten. **Let the agents combine them**: they work on a copy, and
-  your folder changes only if both parts work together. Look at the choices they list, try the module, then update your pull request.
+- **You both changed the same lines?** Nothing is lost and nothing is overwritten. **Let the agents combine them**: they work on a copy
+  and run the checks, then your folder gets both parts together. Read the choices they list: a file one of you deleted and the other changed is
+  kept, and of a picture you both replaced you get both. If some checks still fail, press **Ask the Builder to fix it**. Then try the module and
+  update your pull request.
 
 ## 4. When something goes wrong
 
@@ -158,7 +160,10 @@ Your work is kept. In this order:
 | "Port in use" | The platform may already be running in another window. Or start it with `./run.sh --port 8090` |
 | GitHub did not let you in | Press **This computer** at the bottom left of the Modules page: it signs you in or says how. Check also that you accepted the invitation to the repo |
 | Git does not know your name yet | **This computer** shows the two lines to type |
-| "You have changes that are not shared yet" | Open a pull request with them first, then get latest |
+| "The team also changed ..., where you have a change that is not shared yet" | Open a pull request with it first. Your other unshared files do not stop Get latest |
+| "... could not be replaced: another program may have it open" | Close the file (Excel, for example) and press the button again. Your folder is as it was |
+| Your pull request was closed without merging, and you want to start something else | In GitHub Desktop choose **Current branch**, then **main** (or type `git switch main` in the module's folder). Then press Get latest. Your old work stays on its branch |
+| A merged pull request broke the shared version | Get latest and press **Ask the Builder to fix it**. If someone pressed **Revert** on GitHub, press **Revert** on that new pull request too and merge it, then get latest and repair |
 | The module's checks fail, so nothing was shared | Ask the agents: "the checks fail, fix them". Points a build left open can be shared after you confirm |
 | A plot is empty or a number looks wrong | Say so in the box, as precisely as you can: which tab, what you did, what you expected |
 

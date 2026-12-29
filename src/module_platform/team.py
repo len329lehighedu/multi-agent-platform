@@ -5,7 +5,9 @@ Everything here runs because the developer pressed a button that says what it do
 - Nobody's work is lost. There is no force push, `reset --hard`, `clean` or `stash`. When an operation cannot be done
   safely it is refused, in one plain sentence with the next step, and nothing has changed.
 - The platform changes branch in two cases only: a new work branch that takes the uncommitted files along, and back to the
-  shared branch from a clean folder once the work is merged.
+  shared branch once the work is merged, when no uncommitted file is among those that change.
+- A merge is never started in the member's folder. It is made beside it, and the folder moves to the result in one step or stays
+  as it was: a merge left half done looked finished, and committing it threw the teammate's work away (2026-12-29).
 - The project's write lock is held while git changes the folder, so no agent writes at the same time.
 - The team's own version can fail its checks (two pull requests that each worked alone can disagree). Everyone is told, and
   nobody is stopped by it: only a failure the team's version does not have keeps work from being shared.
@@ -21,6 +23,7 @@ import socket
 import stat
 import subprocess
 import tempfile
+import time
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -64,7 +67,14 @@ NO_NAME = f"Git does not know your name yet, and all shared work carries one. {S
 SIGN_IN = f"{SETUP} Check also that you have access to the repository. The platform never asks for a password or token."
 NOT_OPENING, NOT_RUNNING = "the app (it does not open)", "the checks (they could not run to the end)"
 NOT_WORKING = "going through the tabs (something stops with an error or freezes)"
+MARKS = re.compile(r"^<{7,} .*?^={7,}$.*?^>{7,} ", re.M | re.S)
 RESOLVE = "Open the folder in GitHub Desktop or your editor, decide what to keep, and commit; then come back."
+
+
+def _by_hand(repo: module_repo.Repo) -> str:
+    """The folder is clean after a refusal: whoever wants to do it by hand has to start the merge first."""
+    return (f"Try again, or do it by hand: in a terminal in the module's folder run git merge {(repo.clash_with or repo.base).removeprefix('refs/remotes/')}, "
+            "decide in your editor what to keep, and commit; then come back.")
 
 
 class TeamService:
@@ -84,7 +94,7 @@ class TeamService:
         if fetch and self.orchestrator.is_external(project) and Path(project.module_path).is_dir() and gitinfo.installed():
             repo = module_repo.look(Path(project.module_path))
             if repo.remote:
-                error = self._fetch(repo)
+                error = self._fetch(repo, project_id)
         return self._describe(project_id, fetch_error=error)
 
     def _describe(self, project_id: str, fetch_error: str | None = None, repo: module_repo.Repo | None = None) -> dict:
@@ -149,12 +159,54 @@ class TeamService:
         news = repo.behind or repo.merged
         if not news:
             return "You already have the latest."
-        if changes:
-            return f"You have {_plural(len(changes), 'change')} that {'is' if len(changes) == 1 else 'are'} not shared yet. Share {'it' if len(changes) == 1 else 'them'} first."
+        if mine := TeamService._overlap(repo, changes):  # git leaves every other unshared file alone
+            return TeamService._share_first(repo, mine)
+        if in_the_way := TeamService._in_the_way(repo):
+            return in_the_way
         if repo.merged or not repo.ahead or (repo.own_behind and not repo.unpushed):
             return None
         return ("You and the team both have new work. Combine them." if repo.on_default else
                 "Your pull request is not merged yet. Combine brings the team's new work into your branch.")
+
+    @staticmethod
+    def _coming(repo: module_repo.Repo) -> set[str]:
+        """The module's files that would change here with the team's work. After a merged pull request: on the way to the shared branch."""
+        if not repo.has_commit:
+            return set()
+        if repo.merged:
+            return set(gitinfo.changed_between(repo.path, "HEAD", TeamService._home(repo)[0]))
+        return {p for ref in repo.missing for p in gitinfo.changed_between(repo.path, f"HEAD...{ref}")}
+
+    @staticmethod
+    def _home(repo: module_repo.Repo) -> tuple[str, bool]:
+        """Where a merged branch goes back to: the team's version, or (True) this computer's own shared branch, which has work the team does not have."""
+        local = f"refs/heads/{repo.default}"
+        if gitinfo.read(repo.path, "rev-parse", "--verify", "-q", local) is None or TeamService._inside(repo, local, repo.base):
+            return repo.base, False
+        if TeamService._inside(repo, local, "HEAD") or module_repo.is_merged(repo.path, local, repo.base):  # made on `main` by hand, and merged since
+            return module_repo.joined(repo.path, repo.base, local) or repo.base, False
+        return local, True
+
+    @staticmethod
+    def _overlap(repo: module_repo.Repo, changes: list[dict]) -> list[str]:
+        """Files with unshared changes that the team's work changes too. Git leaves every other unshared file alone."""
+        coming = {p.lower() for p in TeamService._coming(repo)} if changes else set()
+        return sorted(c["path"] for c in changes if c["path"].lower() in coming)
+
+    @staticmethod
+    def _share_first(repo: module_repo.Repo, mine: list[str]) -> str:
+        never = next(((p, why) for p in mine if (why := unshareable.reason(repo.path, p))), None)
+        if never:
+            return (f"The team also changed {never[0]}, and yours cannot be shared: it {never[1]}. Put a copy of yours outside the module's folder, "
+                    f"then in a terminal in that folder run git restore \"{never[0]}\" and press again.")
+        return f"The team also changed {_names(mine)}, where you have a change that is not shared yet. Share it first."
+
+    @staticmethod
+    def _in_the_way(repo: module_repo.Repo) -> str | None:
+        """Git would replace a file it ignores without asking."""
+        mine = {c["path"].lower() for c in repo.changes}
+        found = [p for p in _untracked(repo.path, TeamService._coming(repo)) if p.lower() not in mine]
+        return f"The team added {_names(found)}, and you have a file of that name that git ignores. Move yours away first." if found else None
 
     @staticmethod
     def _why_not_combine(repo: module_repo.Repo, changes: list[dict]) -> str | None:
@@ -165,24 +217,21 @@ class TeamService:
                     "These two histories have no common start, so they cannot be combined here.")
         if not repo.mergeable:
             return (f"You and a teammate changed the same lines in {_names(repo.clashes)}. Nothing was changed. The agents can combine both "
-                    f"versions for you, or do it yourself: {RESOLVE[0].lower()}{RESOLVE[1:]}")
+                    "versions for you.")
         if not TeamService._identity(repo.path):
             return NO_NAME
-        incoming = {p for ref in repo.missing for p in gitinfo.changed_between(repo.path, f"HEAD...{ref}")}
-        tracked = set((gitinfo.read(repo.path, "ls-files", "-z") or "").split("\0"))
-        in_the_way = sorted(p for p in incoming - tracked - {c["path"] for c in changes} if (repo.path / p).exists())
-        if in_the_way:  # git would replace a file it ignores without asking
-            return f"The team added {_names(in_the_way)}, and you have a file of that name that git ignores. Move yours away first."
-        mine = {c["path"] for c in changes} & incoming
-        return f"The team also changed {_names(sorted(mine))}, where you have a change that is not shared yet. Share it first." if mine else None
+        if in_the_way := TeamService._in_the_way(repo):
+            return in_the_way
+        mine = TeamService._overlap(repo, changes)
+        return TeamService._share_first(repo, mine) if mine else None
 
     @staticmethod
     def _why_not_resolve(repo: module_repo.Repo, changes: list[dict]) -> str | None:
         if not repo.behind or not repo.ahead or repo.merged or repo.mergeable is not False:
             return "There is no conflict to resolve."
-        if changes:
-            return "You have changes that are not shared yet. Share them first, then the agents can combine both versions."
-        return None if TeamService._identity(repo.path) else NO_NAME
+        if mine := TeamService._overlap(repo, changes):
+            return TeamService._share_first(repo, mine)
+        return (None if TeamService._identity(repo.path) else NO_NAME) or TeamService._in_the_way(repo)
 
     @staticmethod
     def _why_not_share(repo: module_repo.Repo, changes: list[dict]) -> str | None:
@@ -323,31 +372,103 @@ class TeamService:
     def pull(self, project_id: str) -> dict:
         with self._held(project_id):
             repo = self._fresh(project_id, "pull")
-            before, left = gitinfo.head(repo.path), None
+            before, left, apart = gitinfo.head(repo.path), None, False
             try:
-                if repo.merged:  # the pull request was merged: this branch has done its work
+                if repo.merged:  # this branch has done its work
+                    target, apart = self._home(repo)
+                    self._move(repo, target, "cannot_update", onto=repo.default)
                     left = repo.branch
-                    local = gitinfo.read(repo.path, "rev-parse", "--verify", "-q", f"refs/heads/{repo.default}") is not None
-                    self._must(repo.path, "switch", "--no-overwrite-ignore", repo.default) if local else self._must(repo.path, "switch", "-c", repo.default, "--track", f"{repo.remote}/{repo.default}")
-                    target = repo.base
                 else:
                     target = repo.own if repo.own_behind else repo.base
-                if gitinfo.read(repo.path, "merge-base", "--is-ancestor", target, "HEAD") is None:
-                    # Commits made on `main` by hand whose content the team has by now (squashed) are joined by a merge that changes nothing else.
-                    forward = gitinfo.read(repo.path, "merge-base", "--is-ancestor", "HEAD", target) is not None or not repo.has_commit
-                    joined = not forward and module_repo.is_merged(repo.path, "HEAD", target) and module_repo.trial_merge(repo.path, "HEAD", target)[0]
-                    if self._run(repo.path, "merge", *(("--no-edit",) if joined else ("--ff-only", "--no-overwrite-ignore")), "--no-autostash", target).returncode != 0:
-                        raise Refused(f"The newest version could not be put into {repo.path}: "
-                                      + (f"your own {repo.default} has work the team does not have. Combine them." if left else
-                                         "a file there is in its way (for example one git ignores). Look at the folder in GitHub Desktop."), "cannot_update")
+                    if repo.has_commit and not self._inside(repo, "HEAD", target):
+                        # Commits made on `main` by hand whose content the team has by now (squashed) are joined by a merge that changes nothing else.
+                        tree = module_repo.trial_merge(repo.path, "HEAD", target)[1] if module_repo.is_merged(repo.path, "HEAD", target) else None
+                        if not tree:
+                            raise Refused(f"Your own {repo.default} has work the team does not have. Combine them.", "cannot_update")
+                        target = self._must(repo.path, "commit-tree", tree, "-p", "HEAD", "-p", target, "-m", f"Combine with {repo.remote}/{repo.default}")
+                    self._move(repo, target, "cannot_update")
             finally:
                 files = gitinfo.changed_between(repo.path, before, "HEAD") if before else []
                 self._after_change(project_id, files)
             self._log(project_id, "pull", {"from": before, "to": gitinfo.head(repo.path), "left_branch": left})
+            if apart:
+                return self._answer(project_id, "pull", ("" if repo.empty else "Your pull request was merged. ") + f"You are back on {repo.default}. It also has work of yours that the team does not have yet: "
+                                    "combine the two next.", files=files, failing=[], request=None)
             told, checks, failing, request = self._told_after_pull(repo)
         got = f"You have the latest: {_plural(len(files), 'file')} changed." if files else "You have the latest."
-        return self._answer(project_id, "pull", ("Your work is part of the team's version now. " if left else "") + got + told,
+        return self._answer(project_id, "pull", ("" if not left else f"You are back on {repo.default}. " if repo.empty else "Your pull request was merged. ") + got + told,
                             files=files, checks=checks, failing=sorted(failing), request=request)
+
+    @staticmethod
+    def _inside(repo: module_repo.Repo, ref: str, other: str) -> bool:
+        """Whether `other` has everything of `ref`, by its commits."""
+        return gitinfo.read(repo.path, "merge-base", "--is-ancestor", ref, other) is not None
+
+    def _move(self, repo: module_repo.Repo, target: str, code: str, onto: str | None = None) -> None:
+        """Bring the folder to `target`, a commit that holds all of HEAD, or to the branch `onto` at that commit. Done completely, or refused
+        with the folder as it was. `repo` is the folder as it was looked at when the work began: the agents may have worked for minutes since."""
+        top, head = Path(gitinfo.read(repo.path, "rev-parse", "--show-toplevel") or repo.path), gitinfo.head(repo.path)
+        self._free(repo)
+        if gitinfo.read(repo.path, "symbolic-ref", "--short", "-q", "HEAD") != repo.branch:
+            raise Refused(f"The branch in this folder was changed meanwhile. Go back to {repo.branch}, then press again. Nothing was changed.", code)
+        if head and not onto and not self._inside(repo, "HEAD", target):
+            raise Refused("Something was committed in this folder meanwhile. Press again to take it along. Nothing was changed.", code)
+        listed = lambda ref: [p for p in (gitinfo.read(top, "ls-tree", "-r", "--name-only", "-z", ref) or "").split("\0") if p]
+        there, had = listed(target), listed("HEAD") if head else []
+        incoming = gitinfo.changed_between(top, "HEAD", target) if head else there
+        if gitinfo.read(top, "config", "--bool", "core.ignorecase") == "true" and (one := _one_file(there)) and one != _one_file(had):
+            raise Refused(f"{one[0]} and {one[1]} are one file on this computer, whose names do not tell capitals apart. One of them needs another name: "
+                          "rename yours here and share it, or the team's on GitHub. Then press again. Nothing was changed.", code, files=list(one))
+        mine = {c["path"] for c in gitinfo.status(top)["changes"]} & set(incoming)
+        if found := sorted(mine | set(_untracked(top, incoming))):
+            it, are = ("it", "is") if len(found) == 1 else ("them", "are")
+            raise Refused(f"{_names(found)} in your folder {are} in the way: you changed {it}, or git does not track {it}. "
+                          "Share or move away what is yours, then press again. Nothing was changed.", code, files=found)
+        if onto:
+            local = f"refs/heads/{onto}"
+            if local in (gitinfo.read(top, "worktree", "list", "--porcelain") or "").split():
+                raise Refused(f"{onto} is open in another folder on this computer (a git worktree). Close that one first. Nothing was changed.", code)
+            if gitinfo.read(top, "rev-parse", "--verify", "-q", local) is None:
+                self._must(top, "branch", "--track", onto, f"{repo.remote}/{repo.default}")
+            if self._inside(repo, local, target):  # only ever forward
+                self._must(top, "update-ref", local, target)
+            done = self._run(top, "switch", "--no-overwrite-ignore", onto)
+        else:
+            done = self._run(top, "merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", target)
+        # Git goes on after a file it cannot replace, and `switch` even calls that a success.
+        among = lambda: [c for c in gitinfo.status(top)["changes"] if c["path"] in incoming]
+        if done.returncode == 0 and not among():
+            return
+        stuck = [p for p in incoming if self._blob(top, p) != gitinfo.read(top, "rev-parse", "--verify", "-q", f"{target}:{p}")]
+        if onto:
+            self._run(top, "symbolic-ref", "HEAD", f"refs/heads/{repo.branch}")
+        if head:
+            self._run(top, "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", stdin="\0".join(incoming))  # what git has noted, not the files
+        written = among()  # none of these had a change of the member's own (looked at above): it is git's work, whole or cut off
+        for change in written:
+            if change["status"] == "added":
+                (top / change["path"]).unlink(missing_ok=True)
+        for change in written:
+            if change["status"] != "added":
+                self._run(top, "restore", "--", change["path"])  # from the index, which is HEAD here: with --source git keeps the old size and calls the file changed
+        broken, said = [c["path"] for c in among()], next(iter(_detail(done).splitlines()), "")
+        named = f" ({_names(stuck)})" if stuck and (written or len(stuck) < len(incoming) or len(stuck) == 1) else ""
+        raise Refused(f"The folder could not be brought up to date: a file may be open in another program{named}, or the disk may be full." + (f" Git says: \u201c{said[:200]}\u201d." if said else "")
+                      + (f" {_names(broken)} could not be put back: make room, then in a terminal in the module's folder run git restore {' '.join(f'{chr(34)}{p}{chr(34)}' for p in broken[:4])}." if broken else
+                         " Nothing was changed. Close the file, then press again."), code, detail=_detail(done), files=stuck)
+
+    @staticmethod
+    def _blob(top: Path, path: str) -> str | None:
+        return gitinfo.read(top, "hash-object", "--", path) if (top / path).is_file() else None
+
+    def _free(self, repo: module_repo.Repo) -> None:
+        """Another git program is at work here, or was stopped halfway. Said before anything is done or paid for."""
+        lock = Path(gitinfo.read(repo.path, "rev-parse", "--absolute-git-dir") or repo.path) / "index.lock"
+        for _ in range(20):
+            if not lock.exists():
+                return
+            time.sleep(0.1)
+        raise Refused(f"Another git program is working in this folder, or was stopped halfway. Close it and press again. If this stays, delete the file {lock}. Nothing was changed.", "locked")
 
     def _told_after_pull(self, repo: module_repo.Repo) -> tuple[str, dict | None, set[str], str | None]:
         """What the module's checks say about the version that came in. The update is done by now, so nothing here may stop it."""
@@ -362,7 +483,9 @@ class TeamService:
         if lacking:
             return (f" This computer does not have {_names(lacking)}, which the module needs, so its checks say nothing yet. In a terminal, go to {repo.path} "
                     f"and run: \"{python_for(repo.path)}\" -m pip install -r requirements.txt"), checks, failing, None
-        if gitinfo.changed_between(repo.path, repo.base, "HEAD"):
+        if module_repo.look(repo.path).changes:
+            told = f" The newest version together with your unshared changes fails some of the module's checks: {_names(sorted(failing))}."
+        elif gitinfo.changed_between(repo.path, repo.base, "HEAD"):
             told = f" This version fails some of the module's checks: {_names(sorted(failing))}."
         else:
             told = (f" The team's version fails some of its own checks: {_names(sorted(failing))}. That is nobody's fault here: two shared changes can each "
@@ -373,15 +496,15 @@ class TeamService:
         with self._held(project_id):
             repo = self._fresh(project_id, "combine")
             before = gitinfo.head(repo.path)
-            for ref in repo.missing:
-                clean, _tree, clashes = module_repo.trial_merge(repo.path, "HEAD", ref)
-                done = self._run(repo.path, "merge", "--no-edit", "--no-autostash", ref) if clean else None
-                if done is None or done.returncode != 0:
-                    if module_repo.look(repo.path).in_progress == "merge":  # started by the line above, on files nobody has open changes in
-                        self._run(repo.path, "merge", "--abort")
-                    self._after_change(project_id, [])
-                    raise Refused(f"The team's work could not be combined with yours{f' ({_names(clashes)})' if clashes else ''}. {RESOLVE}", "cannot_combine", files=clashes)
+            both, refs = before, repo.missing
+            for ref in refs:
+                clean, tree, clashes = module_repo.trial_merge(repo.path, both, ref)
+                if not clean:
+                    raise Refused(f"The team's work could not be combined with yours{f' ({_names(clashes)})' if clashes else ''}. Nothing was changed. {_by_hand(repo)}", "cannot_combine", files=clashes)
+                both = self._must(repo.path, "commit-tree", tree, "-p", both, "-p", ref, "-m", _combining(repo, ref))
+            self._move(repo, both, "cannot_combine")
             files = gitinfo.changed_between(repo.path, before, "HEAD")
+            twice = self._written_twice(repo, before, refs)
             checks = self._checks(repo.path)
             failing = self._failing(repo.path, checks)
             before_us = failing & self._failing_in(project_id, repo, repo.base) if failing else set()
@@ -390,54 +513,73 @@ class TeamService:
         told = ("The team's work and yours are together in this folder" + (" and the module's checks pass" if checks and checks["passed"] else "") + ". "
                 + ("Share to send them." if repo.on_default else "Share to update your pull request.") if not failing - before_us else
                 f"The two merged without a conflict, but together they fail the module's checks: {_names(sorted(failing - before_us))}. Ask the Builder to fix it before you share.")
-        return self._answer(project_id, "combine", told + _already(before_us), files=files, checks=checks, failing=sorted(failing), request=_repair(failing))
+        return self._answer(project_id, "combine", " ".join([told + _already(before_us), *_said_twice(twice)]), files=files, checks=checks, failing=sorted(failing),
+                            request=_repair(failing, twice))
+
+    @staticmethod
+    def _written_twice(repo: module_repo.Repo, before: str, refs: list[str]) -> dict[str, list[str]]:
+        """{file: names both people gave to something of their own}, in the files both changed."""
+        text = lambda ref, path: gitinfo.read(repo.path, "show", f"{ref}:./{path}") or ""
+        theirs = {p: ref for ref in refs for p in gitinfo.changed_between(repo.path, f"{before}...{ref}")}
+        mine = {p for ref in refs for p in gitinfo.changed_between(repo.path, f"{ref}...{before}")}
+        found = {p: combine_versions.written_twice(text("HEAD", p), text(before, p), text(theirs[p], p)) for p in sorted(mine & set(theirs)) if p.endswith(".py")}
+        return {path: names for path, names in found.items() if names}
 
     def resolve(self, project_id: str) -> dict:
         """Both changed the same lines: an agent combines the two versions in a copy of the repository. The member's folder takes
         the result over; what the two together still fail goes to the Builder, as after `combine`: "ask a teammate" left a student with nothing to do
-        (live, 2026-12-29). Nothing is shared before the checks pass. When a part would be lost, or no agent can be asked, nothing changed."""
+        (live, 2026-12-29). Nothing is shared before the checks pass. When a part would be lost, or no agent can be asked for the first combination, nothing changed."""
         with self._held(project_id):
             repo = self._fresh(project_id, "resolve")
-            before, provider = gitinfo.head(repo.path), self.builder.w.providers[self.builder.w.default_provider]
+            before, refs, provider = gitinfo.head(repo.path), repo.missing, self.builder.w.providers[self.builder.w.default_provider]
             with self._copy(project_id, repo, "combine", "HEAD") as folder:
                 choices, checks, by_agents, failing, together = self._combine_in(folder, repo, provider, project_id)
                 done = gitinfo.head(folder)
-                self._must(repo.path, "merge", "--ff-only", "--no-autostash", done)
+                self._move(repo, done, "cannot_resolve")
             files = gitinfo.changed_between(repo.path, before, "HEAD")
+            twice, nothing = self._written_twice(repo, before, refs), not gitinfo.changed_between(repo.path, repo.base, "HEAD")
             self._after_change(project_id, files)
             self._log(project_id, "resolve", {"from": before, "to": done, "files": repo.clashes, "choices": choices})
-        who = "The agents combined your version and the team's" if by_agents else "You both only added things, so your version and the team's are kept together"
+        who = "The agents combined your version and the team's" if by_agents else "Your version and the team's are kept together"
         told = (f"{who} in {_names(repo.clashes)}" + (", and the module's checks pass" if checks and not failing else "") + ". "
                 + (f"These checks fail, as they did before you combined: {_names(sorted(failing - together))}. " if failing - together else "")
                 + (f"Together they fail the module's checks: {_names(sorted(together))}. Ask the Builder to fix it before you share. " if together else "") +
-                "Try the module and look at the changes, then share to " + ("send them." if repo.on_default else "update your pull request."))
-        return self._answer(project_id, "resolve", told, files=files, checks=checks, choices=choices, failing=sorted(failing), request=_repair(failing))
+                (f"Your branch has nothing any more that the team does not have, so there is nothing to share. Get latest to go back to {repo.default}." if nothing and not repo.on_default else
+                 "Try the module and look at the changes") + ("" if nothing and not repo.on_default else "." if together else ", then share to send them." if repo.on_default else ", then share to update your pull request."))
+        return self._answer(project_id, "resolve", told, files=files, checks=checks, choices=[*choices, *_said_twice(twice)], failing=sorted(failing),
+                            request=_repair(failing, twice))
 
     def _combine_in(self, folder: Path, repo: module_repo.Repo, provider, project_id: str) -> tuple[list[str], dict | None, bool, set[str], set[str]]:
         """(choices, checks, whether agents wrote it, the checks that fail, those of them that only the two together fail)"""
         python = python_for(repo.path)  # the copy has no environment of its own
-        module, chosen, asked, checks, by_agents = folder / repo.prefix, [], [], None, False
+        module, chosen, asked, checks, by_agents, written = folder / repo.prefix, [], [], None, False, []
+        told_of = lambda: list(dict.fromkeys([*chosen, *combine_versions.notes(written, {f["path"]: (folder / f["path"]).read_text(encoding="utf-8") for f in written})]))
         for ref in repo.missing:
-            self._run(folder, "merge", "--no-commit", "--no-ff", "--no-autostash", ref)
+            merged = self._run(folder, "merge", "--no-commit", "--no-ff", "--no-autostash", ref)
             clashes = [p for p in (gitinfo.read(folder, "diff", "--name-only", "--diff-filter=U", "-z") or "").split("\0") if p]
             files = []
             for path in clashes:
                 start, mine, theirs = (gitinfo.git(folder, "show", f":{stage}:{path}") for stage in (1, 2, 3))
-                if mine.returncode or theirs.returncode or "\0" in mine.stdout + theirs.stdout:
-                    raise Refused(f"{path} was deleted by one of you, or is not a text file, so the agents cannot combine it. Nothing was changed. {RESOLVE}", "cannot_resolve", files=[path])
+                if mine.returncode or theirs.returncode or any(c in mine.stdout + theirs.stdout for c in "\0\ufffd"):  # \ufffd: letters that are not UTF-8
+                    chosen += self._keep_both(folder, path, mine.returncode == 0, theirs.returncode == 0, start.returncode == 0, repo, ref)
+                    continue
                 files.append({"path": path, "start": start.stdout if start.returncode == 0 else "", "mine": mine.stdout, "theirs": theirs.stdout})
             added = {f["path"]: combine_versions.both_added(**f) for f in files}
             left = [f for f in files if added[f["path"]] is None]
             if sum(len(f["start"] + f["mine"] + f["theirs"]) for f in left) > combine_versions.MAX_CHARS:
-                raise Refused(f"{_names(clashes)} are too large for the agents to combine at once. Nothing was changed. {RESOLVE}", "cannot_resolve", files=clashes)
+                raise Refused(f"{_names(clashes)} are too large for the agents to combine at once. Nothing was changed. {_by_hand(repo)}", "cannot_resolve", files=clashes)
             if files:
                 subjects = lambda *range_: "; ".join(c["subject"] for c in gitinfo.commits(folder, *range_, limit=8)) or "(no message)"
                 told = f"MINE: {subjects('HEAD', '--not', ref)}\nTHEIRS: {subjects(ref, '--not', 'HEAD')}"
                 self._put(folder, {path: text for path, text in added.items() if text is not None})
                 if left:
-                    by_agents, chosen = True, chosen + self._write_combined(folder, provider, project_id, left, told)
+                    by_agents, chosen, written = True, chosen + self._write_combined(folder, provider, project_id, left, told, repo), written + left
                 asked.append((files, told))
-            self._must(folder, "commit", "--no-edit", "--allow-empty", "--no-verify", "-q", *(["-m", f"Combine with {ref.removeprefix('refs/remotes/')}"] if not files else []))
+            if marked := [p for p in clashes if (folder / p).is_file() and MARKS.search((folder / p).read_text(encoding="utf-8", errors="replace"))]:
+                raise Refused(f"Git could not take the two versions of {_names(marked)} apart. Nothing was changed. {_by_hand(repo)}", "cannot_resolve", files=marked)
+            self._must(folder, "commit", "--allow-empty", "--no-verify", "-q", "-m", _combining(repo, ref))
+            if gitinfo.read(folder, "merge-base", "--is-ancestor", ref, "HEAD") is None:  # git never started: an empty commit is not a combination
+                raise Refused(f"Git could not put the two versions together on this computer. Nothing was changed. Git says: {_detail(merged)[-200:] or 'nothing'}", "cannot_resolve", detail=_detail(merged))
         checks = self._checks(module, python)
         failing = self._failing(module, checks, python)
         # What the team's version or one's own already fails is not made by combining them: no second call to the model for it.
@@ -451,23 +593,50 @@ class TeamService:
             tests = [{"path": path.relative_to(folder).as_posix(), "start": text, "mine": text, "theirs": text} for path in sorted((module / "tests").rglob("*.py"))
                      if test_edits.test_names(text := path.read_text(encoding="utf-8", errors="replace")) & broken]
             tests = [f for f in tests if f["path"] not in {c["path"] for c in files} and len(f["start"]) < 30_000][:4]
-            by_agents, chosen = True, self._write_combined(folder, provider, project_id, [*files, *tests], told, "\n".join([
-                f"To repair: {', '.join(sorted(failing - before))}", *([f"Failing before, leave as it is: {', '.join(sorted(failing & before))}"] if failing & before else []),
-                checks["output"]])[:6_000])
+            try:
+                chosen = [*chosen, *self._write_combined(folder, provider, project_id, [*files, *tests], told, repo, "\n".join([
+                    f"To repair: {', '.join(sorted(failing - before))}", *([f"Failing before, leave as it is: {', '.join(sorted(failing & before))}"] if failing & before else []),
+                    checks["output"]])[:6_000])]
+            except Refused:  # no credit, or an answer that loses something: the first combination stands, and the Builder goes on from it
+                return told_of(), checks, by_agents, failing, failing - before
+            by_agents = True
             self._put(folder, {f["path"]: f["start"] for f in tests
                                if not combine_versions.same_test(f["start"], (folder / f["path"]).read_text(encoding="utf-8"), broken)})
             self._must(folder, "commit", "-q", "--allow-empty", "--no-verify", "-m", "Make both parts work together")
             checks = self._checks(module, python)
             failing = self._failing(module, checks, python)
-        return chosen, checks, by_agents, failing, failing - before
+        return told_of(), checks, by_agents, failing, failing - before
 
-    def _write_combined(self, folder: Path, provider, project_id: str, files: list[dict], told: str, failure: str = "") -> list[str]:
+    def _keep_both(self, folder: Path, path: str, mine: bool, theirs: bool, started: bool, repo: module_repo.Repo, ref: str) -> list[str]:
+        """A clash no agent can write a version for: one of the two deleted or renamed the file, or it is a picture or a table that is not
+        UTF-8. Nothing is lost, and the people are told what is there now."""
+        if not mine and not theirs:  # both gave it another name: git lists the old name and each new one
+            self._must(folder, "rm", "-q", "--cached", "--ignore-unmatch", "--", path)
+            return []
+        if mine and theirs:
+            self._must(folder, "checkout", "--ours", "--", path)
+            at, who = Path(path), history.slug(self._identity(repo.path) or "mine", 24)
+            names = [f"{at.with_suffix('').as_posix()}-{who}{f'-{n}' if n > 1 else ''}{at.suffix}" for n in range(1, 100)]
+            ours = next(name for name in names if not (folder / name).exists() or (folder / name).read_bytes() == (folder / path).read_bytes())
+            shutil.copyfile(folder / path, folder / ours)
+            self._must(folder, "checkout", "--theirs", "--", path)
+            self._must(folder, "add", "--", path, ours)
+            return [f"{path}: both of you changed it, and it is not a text the agents can combine. The team's is used; yours is beside it as {ours}. Ask the Builder to use the one you want."]
+        # From the commit, not from what git noted for the clash: for a file both renamed that is a mixture with conflict marks in it.
+        whose = "HEAD" if mine else ref
+        self._must(folder, "checkout", *([whose] if gitinfo.read(folder, "rev-parse", "--verify", "-q", f"{whose}:{path}") else ["--ours" if mine else "--theirs"]), "--", path)
+        self._must(folder, "add", "--", path)
+        if not started:
+            return [f"{path}: the two of you moved or renamed the same file differently, so this one is kept too. Ask the Builder to take out the one you do not want."]
+        return [f"{path}: {'the team' if mine else 'you'} took it out and {'you' if mine else 'the team'} changed it, so it is kept. Ask the Builder to take it out if you both want that."]
+
+    def _write_combined(self, folder: Path, provider, project_id: str, files: list[dict], told: str, repo: module_repo.Repo, failure: str = "") -> list[str]:
         try:
             combined, choices, errors = combine_versions.ask(provider, project_id, files, told, failure)
         except Exception as error:  # no key, no credit, no connection: the member can still do it by hand
-            raise Refused(f"The agents could not be asked: {str(error)[:200]}. Nothing was changed. {RESOLVE}", "cannot_resolve", files=[f["path"] for f in files]) from error
+            raise Refused(f"The agents could not be asked: {str(error)[:200].rstrip('.')}. Nothing was changed. {_by_hand(repo)}", "cannot_resolve", files=[f["path"] for f in files]) from error
         if errors:
-            raise Refused(f"The agents could not combine both versions without losing something ({errors[0]}). Nothing was changed. {RESOLVE}", "cannot_resolve", files=[f["path"] for f in files])
+            raise Refused(f"The agents could not combine both versions without losing something ({errors[0]}). Nothing was changed. {_by_hand(repo)}", "cannot_resolve", files=[f["path"] for f in files])
         self._put(folder, combined)
         return choices
 
@@ -493,8 +662,7 @@ class TeamService:
 
     def _drop_copy(self, path: Path, home: Path, folder: Path) -> None:
         """Remove such a copy: only the platform's own folder, never another worktree of the member."""
-        if folder.exists():
-            self._run(path, "worktree", "remove", "--force", str(folder))
+        self._run(path, "worktree", "remove", "--force", "--force", str(folder))  # twice: also one that a stopped git left locked
         _remove_tree(home)
         self._run(path, "worktree", "prune")
 
@@ -512,10 +680,11 @@ class TeamService:
         with self._held(project_id):
             repo = module_repo.look(self.orchestrator.module_dir(project_id))
             if repo.remote and not repo.in_progress:  # is the pull request merged, did a teammate push? Offline, the push will say so
-                self._fetch(repo)
+                self._fetch(repo, project_id)
                 repo = module_repo.look(repo.path)
             state = self._describe(project_id, repo=repo)
             self._refuse_unless(state, "share")
+            self._free(repo)
             changes = {c["path"]: c for c in state["changes"]}
             unknown = [p for p in paths if p not in changes]
             if unknown and not changes and repo.unpushed and not repo.merged:
@@ -543,7 +712,9 @@ class TeamService:
                               "your team reads there what is open, or ask the Builder to finish it first.", "open_points", checks=checks, open=points)
             notes = "\n".join(_list(title, lines) for title, lines in (("Still open when this was shared", [_point(p) for p in points]),
                                                                        ("Already failing in the team's version, before this change", sorted(before_us))) if lines)
-            direct = mode == "direct" or repo.base is None  # the first commit of an empty repository has nothing to be compared with
+            # Straight to `main` only from `main`: on a work branch it went to that branch, and the answer said "shared with the team".
+            # The first commit of an empty repository has nothing to be compared with.
+            direct = (mode == "direct" and repo.on_default) or repo.base is None
             branch, started = repo.branch, None
             if not direct and (repo.on_default or self._finished(project_id, repo)):
                 branch = started = self._start_branch(repo, title or message or gitinfo.commits(repo.path, "HEAD", limit=1)[0]["subject"])
@@ -556,14 +727,14 @@ class TeamService:
                         self._must(repo.path, "branch", "-d", started)
                     raise
             self._log(project_id, "share", {"branch": branch, "commit": gitinfo.head(repo.path), "paths": paths, "mode": "direct" if direct else mode})
-            known = bool(repo.own) and not started
+            known, had = bool(repo.own) and not started, self._records(project_id).get(branch, {}).get("url")
             if not direct:
                 self._remember(project_id, branch, title=" ".join(title.split()) or None, description=description.strip() or None, message=message or None, notes=notes)
             self._push(repo, branch)
             request = self._open_pull_request(project_id, module_repo.look(repo.path)) if not direct else None
             left = len(changes) - len(paths)
         told = "Your changes are shared with the team." if direct else (
-            "Your pull request is up to date." if request["created"] and known else "Your pull request is open." if request["created"] else
+            "Your pull request is up to date." if request["created"] and known and had in (None, request["url"]) else "Your pull request is open." if request["created"] else
             "Your changes are on GitHub, in the branch you shared before." if request["url"] and known else "Your changes are on GitHub. Open the pull request there: its text is filled in." if request["url"] else request["message"])
         told += f" {_plural(left, 'change')} you did not choose {'stays' if left == 1 else 'stay'} on this computer." if left else ""
         told += (f" Still open: {_names([_point(p) for p in points])}." if points else "") + _already(before_us)
@@ -633,6 +804,8 @@ class TeamService:
         if done.returncode == 0:
             return
         if not self._fetch(repo):  # the remote answers, so it was not the connection: did someone push first?
+            if gitinfo.read(repo.path, "rev-parse", "--verify", "-q", f"refs/remotes/{repo.remote}/{branch}") == gitinfo.head(repo.path):
+                return  # it had arrived; only the answer was lost
             now = module_repo.look(repo.path)
             if now.own_behind or (now.on_default and now.behind):
                 raise Refused(f"A teammate shared first. {saved}: combine their work with yours, then share again.", "teammate_first", saved=True)
@@ -668,7 +841,7 @@ class TeamService:
         record = record or {}
         page = module_repo.github_page(repo.remote_url)
         url = record.get("url") or (self._compare_url(page, repo, record) if page else None)
-        return {"branch": repo.branch, "url": url, "created": bool(record.get("url")), "merged": repo.merged, "pushed": bool(repo.own),
+        return {"branch": repo.branch, "url": url, "created": bool(record.get("url")), "merged": repo.merged, "empty": repo.empty, "pushed": bool(repo.own),
                 "message": None if page else "The branch is pushed. Open a pull request for it on your git host."}
 
     @staticmethod
@@ -688,8 +861,10 @@ class TeamService:
     def _open_pull_request(self, project_id: str, repo: module_repo.Repo) -> dict:
         """With the GitHub command line tool signed in, the pull request is created right away; else the page that does it."""
         page, record = module_repo.github_page(repo.remote_url), self._records(project_id).get(repo.branch, {})
-        if page and not record.get("url") and shutil.which("gh"):
+        if page and shutil.which("gh"):  # asked every time: the one that is known may be closed or merged by now
             url = self._gh(repo.path, "pr", "view", repo.branch, "--repo", page, "--json", "url,state", "--jq", 'select(.state == "OPEN") | .url')
+            if url is None and record.get("url"):  # no answer: keep the address that is known
+                return self._pull_request(project_id, repo)
             if not url:
                 url = self._gh(repo.path, "pr", "create", "--repo", page, "--base", repo.default, "--head", repo.branch, "--title",
                                (record.get("title") or (record.get("message") or repo.branch).split("\n")[0])[:250], "--body-file", "-", stdin=_body(record))
@@ -712,7 +887,7 @@ class TeamService:
 
     def branches(self, project_id: str, fetch: bool = False) -> list[dict]:
         repo = self._repo_for_review(project_id)
-        if fetch and (error := self._fetch(repo)):
+        if fetch and (error := self._fetch(repo, project_id)):
             raise Refused(error, "no_answer")
         if not repo.base:
             return []
@@ -736,7 +911,7 @@ class TeamService:
         repo = self._repo_for_review(project_id)
         ref = f"refs/remotes/{repo.remote}/{branch}"
         with self._locks[str(repo.path)]:
-            error = self._fetch(repo)
+            error = self._fetch(repo, project_id)
             if gitinfo.read(repo.path, "check-ref-format", ref) is None or gitinfo.read(repo.path, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") is None:
                 raise Refused(f"There is no branch '{branch}' on GitHub (it may be merged and deleted). Reload the list.", "no_such_branch")
             self.end_review(project_id)
@@ -762,12 +937,13 @@ class TeamService:
         project = self.orchestrator.projects.get(project_id)
         record = self._read(project_id, "review.json", None)
         self.previews.stop(self._review_key(project_id))
-        if not record:
+        home = self.orchestrator.workspaces.project_dir(project_id) / "review"
+        if not record and not home.exists():
             return False
-        if project.module_path and Path(project.module_path).is_dir():
-            # --force: running the module left caches there, and nothing in this copy is anyone's work.
-            self._run(Path(project.module_path), "worktree", "remove", "--force", record["folder"])
-        _remove_tree(self.orchestrator.workspaces.project_dir(project_id) / "review")
+        if project.module_path and Path(project.module_path).is_dir():  # without a record: the platform was stopped while it made the copy
+            for folder in [Path(record["folder"])] if record else [p for p in home.iterdir() if p.is_dir()]:
+                self._drop_copy(Path(project.module_path), home, folder)
+        _remove_tree(home)
         (self.orchestrator.workspaces.project_dir(project_id) / "review.json").unlink(missing_ok=True)
         return True
 
@@ -816,10 +992,11 @@ class TeamService:
         """The folder's state after asking the remote; refused when the action is not possible in that state."""
         path = self.orchestrator.module_dir(project_id)
         repo = module_repo.look(path)
-        if repo.remote and not repo.in_progress and (error := self._fetch(repo)):
+        if repo.remote and not repo.in_progress and (error := self._fetch(repo, project_id)):
             raise Refused(error, "no_answer")
         repo = module_repo.look(path)
         self._refuse_unless(self._describe(project_id, repo=repo), action)
+        self._free(repo)
         return repo
 
     def _allowed(self, project_id: str, action: str) -> None:
@@ -837,15 +1014,38 @@ class TeamService:
                           + (", and keep keys in .env, which stays on your computer." if any(unshareable.SECRET in why for _p, why in found) else "."),
                           "blocked_files", files=[path for path, _why in found])
 
-    def _fetch(self, repo: module_repo.Repo) -> str | None:
+    def _fetch(self, repo: module_repo.Repo, project_id: str | None = None) -> str | None:
         """Ask the remote what is new. Returns what went wrong in plain words, or None."""
+        ask = lambda: self._run(repo.path, "fetch", "--prune", "--no-recurse-submodules", repo.remote, timeout=NETWORK_TIMEOUT, network=url)
         url = gitinfo.read(repo.path, "config", f"remote.{repo.remote}.url") or ""
         try:
             with self._locks[str(repo.path)]:
-                done = self._run(repo.path, "fetch", "--prune", "--no-recurse-submodules", repo.remote, timeout=NETWORK_TIMEOUT, network=url)
+                done = ask()
+                if done.returncode != 0 and project_id and self._drop_leftovers(project_id, repo.path):
+                    done = ask()
         except Refused as error:
             return str(error)
-        return None if done.returncode == 0 else str(self._no_answer(url, done))
+        if done.returncode == 0:
+            return None
+        try:  # the remote lists its branches to this member: it is neither the connection nor the sign-in
+            here = self._run(repo.path, "ls-remote", "--heads", repo.remote, timeout=NETWORK_TIMEOUT, network=url).returncode == 0
+        except Refused:
+            here = False
+        if here:
+            said = _detail(done).splitlines()
+            return ("GitHub answered, but this computer could not store the news: the disk may be full, or another git program was stopped halfway."
+                    + (f" Git says: \u201c{said[0][:200]}\u201d" if said else ""))
+        return str(self._no_answer(url, done))
+
+    def _drop_leftovers(self, project_id: str, path: Path) -> bool:
+        """Copies of a platform that was stopped halfway: one without a commit stops every fetch. The caller holds the folder's lock, so none is in use."""
+        records = self.orchestrator.workspaces.project_dir(project_id)
+        left = [home for name in ("combine", "base", "review") if (home := records / name).is_dir() and not (name == "review" and (records / "review.json").exists())]
+        for home in left:
+            for folder in [p for p in home.iterdir() if p.is_dir()]:
+                self._drop_copy(path, home, folder)
+            _remove_tree(home)
+        return bool(left)
 
     def _checks(self, module: Path, python: str | None = None) -> dict | None:
         """The checks a build runs; None for a module without tests (there is nothing to run)."""
@@ -905,7 +1105,8 @@ class TeamService:
     def _must(self, folder: Path, *args: str, stdin: str | None = None) -> str:
         done = self._run(folder, *args, stdin=stdin)
         if done.returncode != 0:
-            raise Refused(f"Git could not do this step ({args[0]}). Nothing was sent. Look at the folder in GitHub Desktop; the details say what git answered.",
+            said = _detail(done).splitlines()
+            raise Refused(f"Git could not do this step ({args[0]}). Nothing was sent." + (f" It says: \u201c{said[-1][:200]}\u201d" if said else ""),
                           "git_failed", detail=_detail(done))
         return done.stdout.strip()
 
@@ -953,17 +1154,43 @@ def _names(paths: list[str], limit: int = 4) -> str:
     return ", ".join(paths[:limit]) + (f" and {len(paths) - limit} more" if len(paths) > limit else "")
 
 
+def _untracked(folder: Path, paths) -> list[str]:
+    """Those of `paths` that are in the folder although git does not have them. Two names that differ only in capitals are one file on a Mac or Windows."""
+    if not paths:
+        return []
+    tracked = {p.lower() for p in (gitinfo.read(folder, "ls-files", "-z") or "").split("\0")}
+    here = [p for p in paths if p.lower() not in tracked and ((Path(folder) / p).exists() or (Path(folder) / p).is_symlink())]
+    # A folder of the team that became a file: only what git does not have in it is somebody's own.
+    return sorted(p for p in here if not (Path(folder) / p).is_dir() or gitinfo.read(folder, "ls-files", "--others", "--", p))
+
+
+def _one_file(paths: list[str]) -> tuple[str, str] | None:
+    """Two paths that are the same but for capitals."""
+    seen = {}
+    return next(((seen[p.lower()], p) for p in paths if seen.setdefault(p.lower(), p) != p), None)
+
+
+def _said_twice(twice: dict[str, list[str]]) -> list[str]:
+    return [f"{path}: both of you wrote {_names(names)}, and only the later one counts. Ask the Builder to keep both." for path, names in twice.items()]
+
+
+def _combining(repo: module_repo.Repo, ref: str) -> str:
+    return f"Combine with {(repo.base if ref == repo.join else ref).removeprefix('refs/remotes/')}"
+
+
 def _already(failing: set[str]) -> str:
     return f" Already failing in the team's version, so not because of your changes: {_names(sorted(failing))}." if failing else ""
 
 
-def _repair(failing: set[str]) -> str | None:
+def _repair(failing: set[str], twice: dict[str, list[str]] | None = None) -> str | None:
     """The change to ask the Builder for, ready to send."""
     tests = sorted(failing - {NOT_OPENING, NOT_RUNNING, NOT_WORKING})
     asks = [f"Make these tests agree with what the module does now: {', '.join(tests)}."] if tests else []
     asks += ["The app does not open. Find out why and make it open again."] if NOT_OPENING in failing else []
     asks += ["The module's checks stop before they are done. Find out why and make them run."] if NOT_RUNNING in failing else []
     asks += ["A learner who presses the buttons and goes from tab to tab meets an error. The module's checks name each place: repair them all."] if NOT_WORKING in failing else []
+    asks += [f"In {path} two people each wrote {_names(names)}, and only the later one counts. Keep what both do, under different names, and use the right one in each place."
+             for path, names in (twice or {}).items()]
     return " ".join(asks) or None
 
 
