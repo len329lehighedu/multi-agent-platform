@@ -152,6 +152,12 @@ class ReadResults(Module):
         self.assertIn("engine.py:3 in solve", result["output"])
         self.assertEqual(self.statuses(result), {"test_a": "ok", "test_s": "ERROR"})
 
+    def test_a_crash_with_a_plain_exit_code_is_a_crash(self):
+        """Windows ends a Python that reports a fatal error with exit code 3 (GitHub, 2026-12-28)."""
+        said = check_results._stopped_report(3, [], "test_s (test_c.T.test_s) ... Fatal Python error: Segmentation fault\n\nCurrent thread")
+        self.assertIn("Python crashed (a fatal error: Segmentation fault) before the first test", said)
+        self.assertIn("Python ended early (exit code 3)", check_results._stopped_report(3, [], "bye"))
+
     def test_a_process_that_ends_itself_is_no_pass(self):
         result = run_checks(self.module(tests__test_e="import os\n" + CASE + "    def test_e(self):\n        os._exit(0)\n"))
         self.assertFalse(result["passed"])

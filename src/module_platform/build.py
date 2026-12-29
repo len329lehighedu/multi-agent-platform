@@ -181,7 +181,7 @@ diff, or all of it when it is new) is the only evidence. Split the request into 
 for the code that does it, in every place the user named. It is delivered only when that code is there and is connected (a slider with a callback that
 redraws, a button that starts something). Missing means: not in the code, only in a comment or a text, or done in one of two places asked for. Judge what was
 asked, not how you would have done it; a thing the module had already is delivered. Name everything that is missing now: a gap you see only the next
-time costs another round.
+time costs another round. The tests and their data are the Tester's: you get their result, not their files, and a test, a fixture or a limit in a test is never what is missing.
 Reply with one JSON object and nothing else:
 {"message": "one short sentence", "question": null, "handoff_summary": "one short sentence", "artifact": {"missing": ["one line for each thing that is missing: what, and in which file it belongs; [] when all is delivered"]}}
 """
@@ -216,6 +216,7 @@ NOT_DONE = "(the change was not made)"
 FINISHES = 3  # rounds in which the Builder adds what the Project Manager finds missing
 LOOK = ("\nWhen the user asks for another look of the page (dark, other colours, larger text), put a <style> with the rules in "
         "`{% block head %}` of templates/index.html, which comes after the kit's stylesheet; the colours and text sizes of plots are in module_theme.py.")
+DATA_FILES, SHOWN_OF_DATA = checks.WRITABLE_SUFFIXES - checks.ALLOWED_SUFFIXES, 1_500  # characters
 SHOWN_AS_TEXT = checks.WRITABLE_SUFFIXES | {".xml", ".yaml", ".yml", ".svg", ".tex", ".log", ".ipynb"}
 # Written by the platform and identical in every module: never worth the Builder's reading.
 UNREAD = checks.PLATFORM_FILES - {"module_theme.py", "module_tabs.py"}
@@ -1509,6 +1510,7 @@ class ModuleBuilder:
 
         def handed_over(notes: str) -> dict:
             fix = bench.file_set(notes.strip() or "(no notes)")
+            self._leave_data(run_id, module, fix)
             checks.drop_kit_files(fix, module)
             return fix
 
@@ -1997,7 +1999,12 @@ class ModuleBuilder:
                     reply["message"] = "I did not make this change: nothing in the module is different."
                 reply["artifact"] = {"files": [], "notes": "(answered)" if only_asked else NOT_DONE}
                 break
-            errors = self._validate_file_set(reply["artifact"], design, existing)
+            self._leave_data(run_id, self.module_dir(run), reply["artifact"])
+            # A file the person brought (their dataset) is in the plan and in the folder already: asked to write 12,708 rows again, two answers were
+            # refused for it (live, 2026-12-28).
+            brought = set(provided_files(run))
+            wanted = {**design, "files": [f for f in design["files"] if f["path"] not in brought]} if design else design
+            errors = self._validate_file_set(reply["artifact"], wanted, existing)
             if not errors and run.kind == "module":
                 errors = checks.check_kit_usage(reply["artifact"])
             if errors and good:  # the second answer is worse: the first one passed
@@ -2073,6 +2080,15 @@ class ModuleBuilder:
         if not str(merged.get("notes", "")).strip():
             merged["notes"] = first.get("notes", "")
         return merged
+
+    def _leave_data(self, run_id: str, module: Path, file_set) -> None:
+        """A data table that is there stays as it is: the Builder was shown only how it begins, and what it writes would replace all of it."""
+        files = file_set.get("files") if isinstance(file_set, dict) else None
+        kept = [f["path"] for f in files or [] if isinstance(f, dict) and Path(str(f.get("path", ""))).suffix in DATA_FILES
+                and checks.safe_relative_path(str(f["path"])) and (module / f["path"]).is_file() and (module / f["path"]).stat().st_size > SHOWN_OF_DATA]
+        if kept:
+            file_set["files"] = [f for f in files if f.get("path") not in kept]
+            self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: your data, left as it is" for path in kept]})
 
     def _validate_file_set(self, artifact, design, existing) -> list[str]:
         if not isinstance(artifact, dict):
@@ -2642,7 +2658,7 @@ class ModuleBuilder:
         self._emit(run_id, "agent.started", {"agent_id": MANAGER, "step": "acceptance", "skills": [], "references": [], "prompt_tokens_est": (len(ACCEPT_FORMAT) + len(done)) // 4})
         try:
             response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
-                run_id, MANAGER, ACCEPT_FORMAT, ({"role": "user", "content": f"The user asked for:\n{request}\n\nWhat changed in the module's code:\n{done}\n\n"
+                run_id, MANAGER, ACCEPT_FORMAT, ({"role": "user", "content": f"The user asked for:\n{request}\n\nWhat changed in the module's code:\n{done}\n\n{self._tests_now(run)}"
                                                   "Reply in English with the JSON object described in your instructions."},),
                 metadata={"json": True, "tier": self.w.orchestrator.agents.get(MANAGER).tier, "key": "acceptance", "think": True, "project_id": run.project_id}))
             usage = response.usage
@@ -2652,6 +2668,12 @@ class ModuleBuilder:
         self._emit(run_id, "agent.completed", {"agent_id": MANAGER, "step": "acceptance", "usage": usage, "attempts": 1,
                                                "latency_ms": int((time.monotonic() - started) * 1000), "missing": missing})
         return missing
+
+    @staticmethod
+    def _tests_now(run) -> str:
+        """The Project Manager asked twice for a repair of a test that passed already: nobody had told it (live, 2026-12-28)."""
+        counts = next((e.data.get("counts") for e in reversed(run.events) if e.type == "build.checks"), None)
+        return f"The Tester's tests now: {', '.join(f'{n} {status}' for status, n in counts.items())}.\n\n" if counts else ""
 
     def _wanted_gone(self, run_id: str, known: dict, request: str, gone: list[str]) -> set[str]:
         """Which of the controls that are gone the user wanted gone, as the Tester reads the request. A model reads it because people
@@ -3161,7 +3183,7 @@ class ModuleBuilder:
                 blocks.append(f"--- {path}\n{design_kit.shown_text(module, path)}")
             elif Path(path).suffix in SHOWN_AS_TEXT:
                 with file.open(encoding="utf-8", errors="replace") as lines:
-                    start = lines.read(1_500)
+                    start = lines.read(SHOWN_OF_DATA)
                 blocks.append(f"--- {path} ({file.stat().st_size} B; only its beginning is shown: never return this file)\n{start}")
             else:
                 blocks.append(f"--- {path} ({file.stat().st_size} B, not text)")

@@ -190,7 +190,10 @@ def _crash(code: int) -> str:
 
 def _stopped_report(code: int, tests: list[dict], output: str) -> str:
     """The Python process ended before unittest did, so no result says why."""
-    crash, running, stack = _crash(code), _running(tests), slow_stack(output)
+    # A crash that Python itself reports can end with a plain exit code (3 on Windows).
+    fatal = re.search(r"Fatal Python error: ([^\n]+)", output)
+    crash = _crash(code) or (fatal and f"a fatal error: {fatal[1].strip()}")
+    running, stack = _running(tests), slow_stack(output)
     where = f"while running {running['name']} ({running['where']}.{running['name']})" if running else "after the last test it ran" if tests else "before the first test"
     return ((f"Python crashed ({crash})" if crash else f"Python ended early (exit code {code})") + f" {where}; {len(tests) - bool(running)} test(s) had finished. "
             + ("This is no failed assertion: the whole process died, in a call into a compiled library." if crash else

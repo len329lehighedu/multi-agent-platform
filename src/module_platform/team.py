@@ -577,7 +577,7 @@ class TeamService:
         """What the last finished build or change left open and is still open: its test does not pass now, and it is not the team's."""
         finished = [e for run in self.orchestrator.store.list() if run.project_id == project_id for e in run.events
                     if e.type in ("build.completed", "revision.completed")]
-        last = max(finished, key=lambda e: e.created_at, default=None)
+        last = sorted(finished, key=lambda e: e.created_at)[-1] if finished else None  # of two with the same time (a coarse clock), the later one
         passing = {t["name"] for t in (checks or {}).get("tests") or [] if t["status"] == "ok"} - {name.split(" ")[0] for name in failing}
         return [{"test": str(p.get("test") or ""), "says": " ".join(str(p.get("says") or "").split())[:300]} for p in (last.data.get("open") or [] if last else [])
                 if not any(_about(p, name) for name in passing | before_us)]

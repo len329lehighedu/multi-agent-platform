@@ -242,6 +242,17 @@ class OpenPoints(Merging):
         alice.write({"README.md": "# Words\n"})
         alice.share(["README.md"], "Words")
 
+    def test_of_two_changes_with_the_same_time_the_later_one_counts(self):
+        """Windows' clock is coarse: two events can carry one time (GitHub, 2026-12-28)."""
+        self.events(self.alice, {"checks_passed": False, "open": [{**self.POINT, "test": "test_gone"}]}, {"checks_passed": True})
+        store = self.alice.app.extensions["module_foundry"]["orchestrator"].store
+        for run in store.list():
+            for event in run.events:
+                event.created_at = run.events[0].created_at
+            store.save(run)
+        self.alice.write({"README.md": "# Words\n", "tests/test_mine.py": test_of("mine", 1)})
+        self.alice.share([*self.files, "README.md"], "Words")
+
     def test_a_point_no_test_answers_is_asked_about_too(self):
         alice = self.alice
         alice.write({"tests/test_mine.py": test_of("mine", 1)})

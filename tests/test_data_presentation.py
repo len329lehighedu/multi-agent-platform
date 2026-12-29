@@ -215,6 +215,36 @@ class WholeChanges(Helpers):
         self.assertTrue((module / "tabs" / "dots.py").is_file(), run["events"][-3:])
         self.assertEqual((module / "module_theme.py").read_text(encoding="utf-8"), design_kit.MODULE_THEME)
 
+    def test_the_data_a_person_brought_is_neither_asked_for_nor_written_over(self):
+        """Live, 2026-12-28: two answers were refused because they did not hold the 12,708 rows that were in the folder already."""
+        table = "Name,C2\n" + "Mn-Na2WO4,20.5\n" * 500
+
+        class Plans(Scripted):
+            def generate(inner, request):
+                response = super().generate(request)
+                artifact = (response.structured_output or {}).get("artifact") or {}
+                if request.metadata.get("key") == "design_spec":
+                    artifact["files"].append({"path": "data/ocm.csv", "role": "data", "responsibility": "the experiments"})
+                if request.metadata.get("key") == "file_set:build":
+                    artifact["files"].append({"path": "data/ocm.csv", "content": "Name,C2\nmade up,1\n"})
+                return response
+
+        client = self.make_client({"fake": Plans()})
+        project = client.post("/api/v1/projects", json={"name": "Data"}).get_json()
+        data = Path(project["module_dir"]) / "data"
+        data.mkdir(parents=True)
+        (data / "ocm.csv").write_text(table, encoding="utf-8", newline="\n")
+        run_id = client.post("/api/v1/runs", json={"goal": "Build the module", "project_id": project["id"]}).get_json()["id"]
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Build the module"})
+        if self.wait_settled(client, run_id)["status"] == "awaiting_user":
+            client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Use built-in systems"})
+            self.wait_settled(client, run_id)
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(run["status"], "ready_for_review", run["events"][-3:])
+        self.assertEqual((data / "ocm.csv").read_text(encoding="utf-8"), table)
+        self.assertNotIn("data/ocm.csv", str([e["data"]["errors"] for e in run["events"] if e["type"] == "artifact.rejected" and e["data"]["name"] == "file_set"]))
+
     def test_a_change_that_is_only_claimed_is_asked_for(self):
         answers = [reply({}, message="I added a day slider and a Play button."), reply({}, message="I can write these files next."), reply({"tabs/extra.py": "x = 1\n"})]
         provider = Scripted(on_revision=lambda content: answers.pop(0))
@@ -246,6 +276,7 @@ class WholeChanges(Helpers):
         asked = [r for r in provider.requests if r.metadata.get("key") == "acceptance"]
         self.assertEqual(len(asked), 2)
         self.assertIn("+slider = 1", asked[0].messages[0]["content"])
+        self.assertRegex(asked[0].messages[0]["content"], r"The Tester's tests now: \d+ ok")  # it asked for a repair of a test that passed (live, 2026-12-28)
 
         # Still something missing after that: one more round, then what is left is named to the person.
         provider.verdicts, provider.requests = [["a Play button"], ["the marker"], ["the marker's colour"], ["the marker's label"]], []

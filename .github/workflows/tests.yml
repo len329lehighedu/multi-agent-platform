@@ -19,7 +19,7 @@ jobs:
         python: ["3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os == 'macos-latest' }} # GitHub often has no Mac free; the platform is written and tested on one
-    timeout-minutes: 30
+    timeout-minutes: 50 # Windows needs about 27
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
