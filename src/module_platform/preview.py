@@ -25,7 +25,7 @@ from threading import Lock, current_thread, main_thread
 
 from . import gitinfo
 from .environment import module_env
-from .layout import LEGACY_ENTRY, entry_stem, find_entry, python_for, servable
+from .layout import LEGACY_ENTRY, OPEN_SECONDS, entry_stem, find_entry, python_for, servable
 from .workspaces import module_files
 
 LOG_TAIL = 3000
@@ -39,7 +39,7 @@ runpy.run_path("flask_app.py", run_name="__main__")"""
 
 
 class PreviewManager:
-    def __init__(self, python: str | None = None, startup_timeout: float = 60.0, max_running: int = 3):
+    def __init__(self, python: str | None = None, startup_timeout: float = OPEN_SECONDS, max_running: int = 3):
         self.python = python or sys.executable
         self.startup_timeout = startup_timeout
         self.max_running = max_running
@@ -157,13 +157,23 @@ class PreviewManager:
         while time.time() < deadline:
             if any(p.poll() is not None for p in item["processes"]):
                 break
-            if all(self._answers(url) for url in checks):
+            # Bokeh runs the whole app for every request: one request gets all the time that is left, because each new one
+            # would start the computation again (an app that needed 2.5 s to draw could never be opened).
+            answers = []
+            for url in checks:
+                answers.append(self._answer(url, max(2.0, deadline - time.time())))
+                if answers[-1] != 200:
+                    break
+            else:
                 return self.status(project_id, module_dir)
             time.sleep(0.25)
         with self._lock:
             if self._items.get(project_id) is item:
                 self._items.pop(project_id)
-        reason = "the module exited while starting" if any(p.poll() is not None for p in item["processes"]) else "the module did not answer in time"
+        reason = ("the module exited while starting" if any(p.poll() is not None for p in item["processes"]) else
+                  f"the module's page answers with an error (HTTP {answers[-1]}); the log below says why" if answers and answers[-1] else
+                  f"the module did not answer in time: it had not opened after {self.startup_timeout:.0f} seconds. Most likely it computes too much "
+                  "while it opens. Ask for this change: compute the default result once, or only when a button is pressed")
         self._terminate(item)
         return {"state": "failed", "message": reason, "url": None, "log": self._tail(item["logs"]), "mode": item["mode"]}
 
@@ -211,12 +221,15 @@ class PreviewManager:
             return sock.getsockname()[1]
 
     @staticmethod
-    def _answers(url: str) -> bool:
+    def _answer(url: str, timeout: float) -> int:
+        """The HTTP status of the page, 0 while nothing answers (a server that does not listen yet refuses at once)."""
         try:
-            with urllib.request.urlopen(url, timeout=2) as response:
-                return response.status == 200
-        except (urllib.error.URLError, OSError):
-            return False
+            with urllib.request.urlopen(url, timeout=timeout) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
+        except OSError:
+            return 0
 
     @staticmethod
     def _terminate(item: dict) -> None:

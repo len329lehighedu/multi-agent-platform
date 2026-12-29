@@ -27,7 +27,7 @@ MAX_TABS = 6
 CAPTURE = r"""
 import json, re, sys, time
 from pathlib import Path
-FIRST_REPLY, QUIET, MAX_BUTTONS = 45, 1.5, 4
+FIRST_REPLY, QUIET, MAX_BUTTONS, PRESSING = 45, 1.5, 8, 200  # after PRESSING seconds no more buttons: the screenshots still have to be made
 SKIP = re.compile(r"reset|clear|delete|remove|download|export|upload", re.I)
 WIDE, NARROW = 1720, 860
 # One call in the page, through Bokeh's shadow roots: asking for thirty boxes one by one took seconds, and waited half a
@@ -62,6 +62,7 @@ from playwright.sync_api import sync_playwright
 
 url, out, titles, browsers = sys.argv[1], Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4])
 out.mkdir(parents=True, exist_ok=True)
+began = time.monotonic()
 result = {"shots": [], "console_errors": [], "app_rendered": False, "missing_tabs": []}
 with sync_playwright() as p:
     browser = None
@@ -97,8 +98,7 @@ with sync_playwright() as p:
         pass
     result["app_rendered"] = app.locator("[class*='bk-']").count() > 0
 
-    def settle():
-        clicked = time.monotonic()
+    def settle(clicked):  # when it was pressed: a fast answer is there before click() returns, and was then waited for in vain
         while time.monotonic() - clicked < FIRST_REPLY and not any(t > clicked for t in frames):
             page.wait_for_timeout(250)
         while frames and time.monotonic() - frames[-1] < QUIET and time.monotonic() - clicked < FIRST_REPLY + 15:
@@ -122,13 +122,14 @@ with sync_playwright() as p:
         # Press the tab's actions (Train, Fit, Simulate...) the way a learner would, so plots show results and
         # callbacks run; destructive buttons are left alone.
         pressed = []
-        labels = [b.inner_text().strip() for b in app.locator(".bk-btn:visible").all()][:MAX_BUTTONS]
-        for label in labels:
-            if not label or SKIP.search(label):
-                continue
+        labels = [b.inner_text().strip() for b in app.locator(".bk-btn:visible").all()]
+        for label in [label for label in dict.fromkeys(labels) if label and not SKIP.search(label)][:MAX_BUTTONS]:
+            if time.monotonic() - began > PRESSING:
+                break
+            clicked = time.monotonic()
             try:
                 app.locator(".bk-btn:visible").filter(has_text=re.compile("^" + re.escape(label) + "$")).first.click(timeout=3000)
-                settle()
+                settle(clicked)
                 pressed.append(label)
             except Exception:
                 pass

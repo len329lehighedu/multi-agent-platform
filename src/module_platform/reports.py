@@ -16,7 +16,8 @@ from .domain import RunRecord
 FAILURE_KINDS = (
     ("bokeh_load", re.compile(r"failed to load as a Bokeh app")),
     ("page_render", re.compile(r"The Flask page .*(failed to render|does not embed)")),
-    ("timeout", re.compile(r"timed out after")),
+    ("timeout", re.compile(r"timed out after|did not finish loading|takes too long to open")),
+    ("crash", re.compile(r"Python (crashed \(|ended early)")),
     ("missing_package", re.compile(r"ModuleNotFoundError|No module named")),
     ("syntax", re.compile(r"SyntaxError|IndentationError")),
     ("import_error", re.compile(r"ImportError|cannot import name")),

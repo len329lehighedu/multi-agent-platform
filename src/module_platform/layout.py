@@ -245,14 +245,28 @@ def scaffold(module: Path) -> list[str]:
     return written
 
 
-# Runs in a subprocess with the module folder as argv[1] and the entry file as argv[2].
+OPEN_SECONDS = 60.0  # Bokeh runs the app again for every visitor, and the preview waits this long for it
+OPENS_WITH_FAULTS = 3  # exit code of the check below: the app opens, but the printed controls do not work
+CONTROLS_STEP = "the controls"
+CONTROLS_FAIL = "The app opens, but using these controls raises an error, so nothing happens when a learner changes them:"
+
+# Runs in a subprocess with the module folder as argv[1] and the entry file as argv[2]. The "[platform step]" lines say what
+# it was doing when it did not come back.
 APP_LOAD_CHECK = """
 import os
 import sys
+import threading
+import time
 import traceback
 from pathlib import Path
 
 module, entry = Path(sys.argv[1]), sys.argv[2]
+
+def step(name):
+    print("[platform step] " + name, file=sys.stderr, flush=True)
+
+step(entry)
+began = time.monotonic()
 from bokeh.application import Application
 if entry == "main.py":
     from bokeh.application.handlers.directory import DirectoryHandler
@@ -264,6 +278,11 @@ doc = Application(handler).create_document()
 if handler.failed:
     print(f"The module's {entry} failed to load as a Bokeh app: " + str(handler.error))
     print((handler.error_detail or "")[-1500:])
+    sys.exit(1)
+took, most = time.monotonic() - began, float(os.environ.get("FOUNDRY_OPEN_SECONDS", "60"))
+if took > most:
+    print(f"The module's {entry} takes too long to open: a page must be there within {most:.0f} s, and Bokeh runs {entry} again for every visitor. "
+          f"Compute the default result once and keep it (a cached function), make it smaller, or compute it when a button is pressed. It took {took:.0f} s.")
     sys.exit(1)
 
 # A colour read from a column of numbers (`color="density"`) passes every test, then BokehJS throws "invalid color
@@ -292,11 +311,13 @@ if (module / "flask_app.py").is_file():
     os.environ.setdefault("BOKEH_URL", "http://127.0.0.1:5006/" + Path(entry).stem)
     sys.path.insert(0, str(module))
     try:
+        step("flask_app.py")
         import flask_app
         client = flask_app.app.test_client()
         flask_app.app.testing = True
         pages = ["/"] + ["/fragment/" + p.stem for p in sorted((module / "templates" / "fragment").glob("*.html"))]
         for page in pages:
+            step("the page " + page)
             response = client.get(page)
             if response.status_code != 200:
                 print(f"The Flask page {page} failed to render: HTTP {response.status_code}")
@@ -317,7 +338,83 @@ if (module / "flask_app.py").is_file():
         print("The Flask page failed to render:")
         print(traceback.format_exc()[-1500:])
         sys.exit(1)
-"""
+
+# Tests often leave the sliders and selects out, and the browser check only presses buttons: a control whose callback raises
+# then does nothing, and nobody is told. Each is set to one other valid value and back, as the browser would, for a few
+# seconds at most. No button is pressed and nothing is uploaded.
+step("the controls")
+from bokeh.models import (Checkbox, CheckboxButtonGroup, CheckboxGroup, RadioButtonGroup, RadioGroup, RangeSlider, Select, Slider, Spinner, Switch, Widget)
+
+SECONDS, faults = 5, []
+
+def leave():  # a slow callback, or a thread that one started, is not waited for
+    if faults:
+        print("CONTROLS_FAIL", *faults, sep=chr(10))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(3 if faults else 0)
+
+watch = threading.Timer(2 * SECONDS, leave)
+watch.daemon = True
+watch.start()
+
+def other(w):
+    if isinstance(w, (Slider, Spinner)):
+        low = w.start if isinstance(w, Slider) else w.low
+        high = w.end if isinstance(w, Slider) else w.high
+        up, down = round(w.value + w.step, 10), round(w.value - w.step, 10)
+        return up if high is None or up <= high else down if low is None or down >= low else None
+    if isinstance(w, RangeSlider):
+        low, high = w.value
+        less, more = round(high - w.step, 10), round(high + w.step, 10)
+        return (low, less) if less >= low else (low, more) if more <= w.end else None
+    if isinstance(w, Select):
+        groups = w.options.values() if isinstance(w.options, dict) else [w.options]
+        values = [o if isinstance(o, str) else o[0] for group in groups for o in group]
+        return next((v for v in values if v != w.value), None)
+    if isinstance(w, (RadioGroup, RadioButtonGroup)):
+        return next((i for i in range(len(w.labels)) if i != w.active), None)
+    if isinstance(w, (CheckboxGroup, CheckboxButtonGroup)):
+        return sorted({*w.active} ^ {0}) if w.labels else None
+    return not w.active
+
+def set_to(w, name, value):
+    w.set_from_json(name, value)  # the way a change arrives from the browser
+    if isinstance(w, (Slider, RangeSlider)):
+        w.set_from_json("value_throttled", value)  # the learner lets go of the handle
+
+kinds = (Checkbox, CheckboxButtonGroup, CheckboxGroup, RadioButtonGroup, RadioGroup, RangeSlider, Select, Slider, Spinner, Switch)
+hidden = {w.id for box in doc.select({"visible": False}) for w in box.select({"type": Widget})}
+started = time.monotonic()
+for w in [w for kind in kinds for w in doc.select({"type": kind})]:
+    if time.monotonic() - started > SECONDS or len(faults) >= 4:
+        break
+    name = "active" if hasattr(w, "active") else "value"
+    if w.disabled or w.id in hidden or not (w._callbacks.get(name) or w._callbacks.get("value_throttled")):
+        continue
+    try:
+        old = getattr(w, name)
+        value = None if old is None and isinstance(w, (Slider, Spinner, RangeSlider)) else other(w)
+    except Exception:  # an unusual widget: left alone
+        continue
+    if value is None:
+        continue
+    try:
+        set_to(w, name, value)
+        set_to(w, name, old)
+    except Exception as error:
+        own = [f for f in traceback.extract_tb(error.__traceback__) if not any(part in f.filename for part in ("site-packages", "/lib/python", os.sep + "Lib" + os.sep, "<"))]
+        if not own:
+            continue  # nothing of the module's own is in it
+        label = getattr(w, "title", "") or getattr(w, "label", "") or getattr(w, "name", "") or ", ".join(map(str, getattr(w, "labels", [])[:3])) or "without a title"
+        place = f"{'/'.join(Path(own[-1].filename).parts[-2:])}, line {own[-1].lineno}, in {own[-1].name}: {own[-1].line}"
+        faults.append(f"- {type(w).__name__} '{label}' set to {value!r}: {type(error).__name__}: {str(error)[:300]} ({place})")
+        try:
+            set_to(w, name, old)  # the next control is tried on the app as it was
+        except Exception:
+            pass
+leave()
+""".replace("CONTROLS_FAIL", CONTROLS_FAIL)
 
 
 # -- which Python runs a module ------------------------------------------------

@@ -1,14 +1,18 @@
 """Runs a module's own tests, its app and its pages, and turns what they print into something an agent can act on.
 
 No model is called here. `run_checks` is the one way in: {"passed", "command", "output", "tests", "duration_ms"}.
+The tests run in check_hooks/foundry_run_tests.py, which writes the result of each one to a file; the printed text is for reading.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -22,38 +26,88 @@ OUTPUT_TAIL = 3500
 
 def run_checks(module: Path, only: list[str] | None = None, python: str | None = None) -> dict:
     """The module's tests, then its app and pages. `only`: just these tests ("test_file.Class.test"), nothing after them.
-    `python`: the module's interpreter, for a copy that has no environment of its own."""
+    `python`: the module's interpreter, for a copy that has no environment of its own.
+
+    Each of `tests`: name, where (file.Class), status, and doc, seconds and error (one line) when there are any. What the
+    platform itself has to say (out of time, a crash, an app that does not open) is always the first thing in `output`."""
     python = python or layout.python_for(module)
-    # -v names every test with its result, so the Tester can cite evidence per case (dots alone left every QA "blocked").
-    command = [python, "-m", "unittest", "discover", "-s", "tests", "-t", "tests", "-v"]
     shown = "python -m unittest discover -s tests" + ("" if python == sys.executable else f" (with {python})")
     if only:
-        command = [python, "-c", ONLY_THESE, *only]
         shown = f"python -m unittest, first the {len(only)} test(s) that failed"
     started = time.monotonic()
     if not (module / "tests").is_dir():
-        return {"passed": False, "command": shown, "output": "tests/ directory is missing", "duration_ms": 0}
-    # Plain output: colour codes (FORCE_COLOR in the server's environment) hide the FAIL lines the platform parses.
-    env = module_env(**{"PYTHONPATH": os.pathsep.join([str(CHECK_HOOKS), str(module)]), "FOUNDRY_STACK_AFTER": str(CHECK_TIMEOUT - 15)})
-    try:
-        done = subprocess.run(command, cwd=module, env=env, capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
-        output, passed = (done.stdout + done.stderr), done.returncode == 0
-        tests = test_results(output)
-        if passed and UNEVEN_SOURCE in output:
-            # Bokeh only warns, but the browser then draws nothing or garbage for that plot.
-            where = re.search(r"Current lengths: [^\n]*", output)
-            output, passed = output + (f"\n\nFAILED: a ColumnDataSource got columns of different lengths ({where.group(0) if where else 'see the warning above'}). "
-                                       "The plot that uses it will not draw correctly in the browser. Assign the whole `source.data = dict(...)` at once "
-                                       "with columns of equal length, never one column at a time."), False
-        if passed and not only and (opened := opens(module, python)) is not None:
+        return {"passed": False, "command": shown, "output": "tests/ directory is missing", "tests": [], "duration_ms": 0}
+    note = ""
+    with tempfile.TemporaryDirectory(prefix="foundry-tests-", ignore_cleanup_errors=True) as folder:
+        records = Path(folder) / "results.jsonl"
+        try:
+            done = subprocess.run([python, "-c", RUN_TESTS, str(records), *(only or [])], cwd=module, env=_check_env(module),
+                                  capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
+            output = reports.plain(done.stdout + done.stderr)
+            tests, finished = _recorded(records, "ERROR")
+            passed = done.returncode == 0 and finished
+            if not finished or _crash(done.returncode):
+                note = _stopped_report(done.returncode, tests, output)
+        except subprocess.TimeoutExpired as error:
+            output, passed, (tests, _) = _partial(error), False, _recorded(records, "timeout")
+            note = _timeout_report(error, tests)
+    if note:
+        text = "" if note.startswith("tests timed out") else _tail(output)  # that report has what is worth reading of it
+    else:
+        text, faults = _tail(output), [_uneven(output)] if passed else []
+        opened = opens(module, python) if passed and not only else None
+        if opened is not None:
             # Unit tests cannot see Bokeh's own checks (callback signatures, bad properties) or a broken page.
             shown += opened["shown"]
-            if not opened["passed"]:
-                output, passed = output + "\n" + opened["output"], False
-    except subprocess.TimeoutExpired as error:
-        output, passed = _timeout_report(error), False
-        tests = _finished(error)
-    return {"passed": passed, "command": shown, "output": _tail(reports.plain(output).strip()), "tests": tests, "duration_ms": int((time.monotonic() - started) * 1000)}
+            faults += [opened["output"], opened["faults"]]
+        if any(faults):
+            note, passed = "\n\n".join(filter(None, [*faults, f"(The {len(tests)} test(s) themselves ran without a failure.)"])), False
+            text = hook_reports(output)
+    output = "\n\n".join(part for part in (reports.plain(note).strip(), text.strip()) if part)
+    return {"passed": passed, "command": shown, "output": output, "tests": tests[:TESTS_READ], "duration_ms": int((time.monotonic() - started) * 1000)}
+
+
+def rerun_alone(module: Path, tests: list[dict], python: str | None = None) -> list[str]:
+    """The names of these failed `tests` (records of `run_checks`) that pass when they run once more without the others,
+    with nothing changed. Such a test depends on random numbers without a fixed seed, or on what another test left behind.
+    One that ran out of time is left out: it may only have been the one running at the end."""
+    again = {f"{t['where']}.{t['name']}": t["name"] for t in tests
+             if t.get("status") in ("FAIL", "ERROR") and t.get("where") and not t["where"].startswith("unittest.")}
+    found = run_checks(module, list(again), python)["tests"] if again else []
+    return sorted({t["name"] for t in found if t["status"] == "ok" and f"{t['where']}.{t['name']}" in again})
+
+
+def _check_env(module: Path, **extra: str) -> dict[str, str]:
+    # Plain output: colour codes (FORCE_COLOR in the server's environment) hide the FAIL lines the platform parses.
+    return module_env(PYTHONPATH=os.pathsep.join([str(CHECK_HOOKS), str(module)]), FOUNDRY_STACK_AFTER=str(max(1, CHECK_TIMEOUT - STACK_BEFORE)), **extra)
+
+
+def _recorded(path: Path, unfinished: str) -> tuple[list[dict], bool]:
+    """(every test with its result, whether unittest came to its end). The test it was in when it did not: `unfinished`."""
+    found, finished = {}, False
+    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+        try:
+            record = json.loads(line)
+        except ValueError:  # cut off in the middle of a line
+            continue
+        if record.get("done"):
+            finished = True
+        else:
+            found[record["where"], record["name"]] = record
+    for record in found.values():
+        at = record.pop("at", None)
+        if record["status"] == "running":
+            record |= {"status": unfinished, "seconds": round(max(0.0, time.time() - at), 3), "error": NOT_FINISHED}
+        if "error" in record:
+            record["error"] = _short(record["error"])
+    return list(found.values()), finished
+
+
+NOT_FINISHED = "it had not finished when the run stopped"
+
+
+def _running(tests: list[dict]) -> dict | None:
+    return next((t for t in reversed(tests) if t["status"] == "timeout" or t.get("error") == NOT_FINISHED), None)
 
 
 VERBOSE_LINE = re.compile(r"^(test\w*) \(([\w.]+)\)(?:\n(?!test\w* \()([^\n]*?))? \.\.\. ", re.M)
@@ -69,16 +123,16 @@ def test_results(output: str) -> list[dict]:
         end = heads[index + 1].start() if index + 1 < len(heads) else len(text)
         status = VERBOSE_STATUS.search(text, m.end(), end)
         if status:
-            found.append({"name": m.group(1), "where": m.group(2).rsplit(".", 1)[0],
+            found.append({"name": m.group(1), "where": m.group(2).removesuffix("." + m.group(1)),
                           **({"doc": m.group(3).strip()[:160]} if m.group(3) else {}), "status": status.group(1) or status.group(2)})
     return found[:TESTS_READ]
 
 
 TESTS_READ = 400  # test results kept of one run
-# The same names and import path as `unittest discover -s tests -t tests -v`, for a few tests by name.
-ONLY_THESE = "import os, sys, unittest; sys.path.insert(0, os.path.abspath('tests')); unittest.main(module=None, argv=['unittest', '-v', *sys.argv[1:]])"
+RUN_TESTS = "import foundry_run_tests; foundry_run_tests.main()"  # from CHECK_HOOKS
+STACK_BEFORE = 15  # seconds before the time limit at which the check hook prints what is running
 UNEVEN_SOURCE = "ColumnDataSource's columns must be of the same length"
-CHECK_HOOKS = Path(__file__).parent / "check_hooks"  # sitecustomize: errors a handler shows in a status Div reach the test output
+CHECK_HOOKS = Path(__file__).parent / "check_hooks"  # sitecustomize: errors a handler shows in a status Div reach the test output; the test runner
 
 
 def _partial(error: subprocess.TimeoutExpired) -> str:
@@ -94,31 +148,77 @@ def _finished(error: subprocess.TimeoutExpired) -> list[dict]:
     return done + ([{"name": running[0], "where": running[1].rsplit(".", 1)[0], "status": "timeout"}] if running else [])
 
 
-def _timeout_report(error: subprocess.TimeoutExpired) -> str:
-    """A suite that ran out of time: which test was running when it stopped and which had finished (from the -v output so far)."""
+def _timeout_report(error: subprocess.TimeoutExpired, tests: list[dict] | None = None) -> str:
+    """A suite that ran out of time: which test was running when it stopped, where the time went, and what had failed before."""
     partial = _partial(error)
-    done = test_results(partial)
-    started = re.findall(r"^(test\w*) \(([\w.]+)\)", partial, re.M)
-    running = next((f"{name} ({where})" for name, where in reversed(started) if name not in {t["name"] for t in done}), None)
-    stack = slow_stack(partial)
-    return (f"tests timed out after {CHECK_TIMEOUT}s" + (f" while running {running}" if running else "") + f"; {len(done)} test(s) had finished. "
-            "Every test must finish in seconds: make the slow test and the code it calls fast (fewer iterations, a smaller grid or "
-            "sample, a cached result, a warm start), without weakening what it asserts."
-            + (f"\n\nWhere the time was going when it stopped (most recent call first):\n{stack}" if stack else "")
-            + "\n\n" + partial.split("Timeout (", 1)[0][-2500:])
+    tests = _finished(error) if tests is None else tests
+    running, stack = _running(tests), slow_stack(partial)
+    timed = sorted((t for t in tests if t.get("seconds")), key=lambda t: -t["seconds"])
+    total = sum(t["seconds"] for t in timed)
+    if running is None:
+        advice = ("No test was running: the time went to importing a file, or to setUpClass or setUpModule. Nothing slow may run while a file is "
+                  "imported; move it into a function and make it fast.")
+    elif timed and timed[0]["seconds"] < total / 3:
+        advice = (f"No single test is slow: {len(timed)} tests took {total:.0f} s together, and {running['name']} only happened to be the one running. "
+                  "Make what they share fast: compute a result once for all tests (setUpClass, a cached function), with fewer iterations or a "
+                  "smaller grid or sample, without weakening what they assert.")
+    else:
+        advice = ("Every test must finish in seconds: make the slow test and the code it calls fast (fewer iterations, a smaller grid or "
+                  "sample, a cached result, a warm start), without weakening what it asserts.")
+    slowest = "".join(f"\n- {t['name']} ({t['where']}): {t['seconds']:.1f} s{', still running' if t is running else ''}" for t in timed[:5])
+    failed = "".join(f"\n- {t['status']} {t['name']} ({t['where']}): {t.get('error', '')}" for t in [t for t in tests if t["status"] in ("FAIL", "ERROR")][:10])
+    return (f"tests timed out after {CHECK_TIMEOUT}s" + (f" while running {running['name']} ({running['where']}.{running['name']})" if running else "")
+            + f"; {len(tests) - bool(running)} test(s) had finished. {advice}"
+            + (f"\n\nThe slowest tests:{slowest}" if slowest else "")
+            + (f"\n\nWhere the time was going about {STACK_BEFORE} s before it stopped (most recent call first):\n{stack}" if stack else "")
+            + (f"\n\nTests that had failed by then:{failed}" if failed else "")
+            + "\n\nThe last lines it printed:\n" + _tail_only(_short_lines(partial.split("Timeout (", 1)[0]), 1000))
+
+
+# What Windows gives as the exit code of a process that crashed, instead of a signal.
+_WINDOWS_CRASH = {0xC0000005: "a segmentation fault", 0xC00000FD: "a stack overflow", 0xC0000409: "a fatal error in a compiled library"}
+
+
+def _crash(code: int) -> str:
+    """What ended a process that crashed, "" for an ordinary exit code."""
+    if code == -9:
+        return "stopped by the computer, most often because it used too much memory: use smaller arrays"
+    if code < 0:
+        return {-11: "a segmentation fault"}.get(code) or (signal.Signals(-code).name if -code in set(signal.Signals) else f"signal {-code}")
+    return _WINDOWS_CRASH.get(code) or (f"code {code:#x}" if code >= 0xC0000000 else "")
+
+
+def _stopped_report(code: int, tests: list[dict], output: str) -> str:
+    """The Python process ended before unittest did, so no result says why."""
+    crash, running, stack = _crash(code), _running(tests), slow_stack(output)
+    where = f"while running {running['name']} ({running['where']}.{running['name']})" if running else "after the last test it ran" if tests else "before the first test"
+    return ((f"Python crashed ({crash})" if crash else f"Python ended early (exit code {code})") + f" {where}; {len(tests) - bool(running)} test(s) had finished. "
+            + ("This is no failed assertion: the whole process died, in a call into a compiled library." if crash else
+               "The output below may say why; if not, something ended the process itself (os._exit, for example).")
+            + (f"\n\nWhere it was (most recent call first):\n{stack}" if stack else ""))
+
+
+def _uneven(output: str) -> str:
+    """Bokeh only warns about it, but the browser then draws nothing or garbage for that plot."""
+    if UNEVEN_SOURCE not in output:
+        return ""
+    where = list(dict.fromkeys(re.findall(r"^\[platform uneven columns\] (.*)", output, re.M))) or re.findall(r"Current lengths: ([^\n]*)", output)
+    return ("FAILED: a ColumnDataSource got columns of different lengths:" + "".join(f"\n- {line}" for line in where[:4]) + "\n"
+            "The plot that uses it will not draw correctly in the browser. Assign the whole `source.data = dict(...)` at once "
+            "with columns of equal length, never one column at a time.")
 
 
 def slow_stack(output: str, limit: int = 10) -> str:
-    """The main thread's stack from the check hook's faulthandler dump: the module's own frames, plus the library call
-    it was inside (the first frame), so the Builder sees which line spent the time."""
-    dump = output.split("Timeout (", 1)
-    if len(dump) < 2:
+    """Where Python was, from the check hook's faulthandler dump (a time-out or a crash): the module's own frames, plus the
+    library call it was inside (the first frame), so the Builder sees which line spent the time."""
+    dump = re.search(r"(?:Timeout \(\d.*?|^Current thread 0x[^\n]*)most recent call first\):", output, re.M | re.S)
+    if not dump:
         return ""
-    thread = re.split(r"\n\s*\n|\nThread 0x", dump[1].split("most recent call first):", 1)[-1])[0]
-    frames = re.findall(r'File "([^"]+)", line (\d+) in (\w+)', thread)
+    thread = re.split(r"\n\s*\n|\n(?:Current t|T)hread 0x", output[dump.end():])[0]
+    # `<module>`: code that runs on import. Python's import machinery and the platform's own runner are of no use here.
+    frames = [f for f in re.findall(r'File "([^"]+)", line (\d+) in (\S+)', thread) if not f[0].startswith("<") and "check_hooks" not in f[0]]
     kept = [f for index, f in enumerate(frames) if index == 0 or not LIBRARY_PATH.search(f[0])]
-    return "\n".join(f"  {path.rsplit('/', 2)[-2] + '/' + path.rsplit('/', 1)[-1] if '/' in path else path}:{line} in {name}"
-                     for path, line, name in kept[:limit])
+    return "\n".join(f"  {'/'.join(path.replace(chr(92), '/').split('/')[-2:])}:{line} in {name}" for path, line, name in kept[:limit])
 
 
 def failing_names(result: dict) -> tuple[set[str], set[str]]:
@@ -142,8 +242,13 @@ def _counts(tests: list[dict]) -> dict:
 
 def failing_set(result: dict) -> frozenset:
     """What fails: each failing test with its kind of error, or the first line of the output when nothing is named
-    (a timeout, a load error)."""
+    (a load error). Running out of time is one and the same failure, whichever test it was in."""
     output = reports.plain(str(result.get("output", "")))
+    if re.search(r"^tests timed out after", output, re.M):
+        return frozenset(["tests timed out"])
+    failed = [t for t in result.get("tests") or [] if t.get("status") in ("FAIL", "ERROR")]
+    if failed and all(t.get("error") for t in failed):
+        return frozenset((t["name"], re.split(r"[:\s]", t["error"], maxsplit=1)[0]) for t in failed)
     found = set()
     for block in re.split(r"\n={60,}\n", output)[1:]:
         head = re.match(r"(FAIL|ERROR): (\w+)", block)
@@ -153,18 +258,38 @@ def failing_set(result: dict) -> frozenset:
     return frozenset(found) or frozenset([output.strip()[:160]])
 
 
+def _short(text: str, start: int = 200, end: int = 80) -> str:
+    """The start and the end of a long text: an assertion on a page or an array prints all of it."""
+    return text if len(text) <= start + end + 40 else f"{text[:start]} ... ({len(text) - start - end} characters cut) ... {text[-end:]}"
+
+
+def _short_lines(output: str) -> str:
+    return "\n".join(_short(line, 260, 120) for line in output.splitlines())
+
+
+def _error_line(body: str) -> str:
+    """The first line of the exception that ends a traceback; its message may go on for many lines that look like another."""
+    lines = body.strip().splitlines()
+    last = max((i for i, line in enumerate(lines) if re.match(r'\s+File "', line)), default=len(lines))
+    after = [line.strip() for line in lines[last + 1:] if line.strip() and not line.startswith((" ", "\t"))]
+    if after:
+        return " ".join(after[:4]) if after[0].endswith(":") else after[0]
+    return next((l.strip() for l in reversed(lines) if re.match(r"\s*\w+(\.\w+)*(Error|Exception|Warning)?:|\s*\w+Error\b", l)), "")
+
+
 def failure_digest(output: str) -> str:
     """One line per failing test: the test, the error, and the deepest line of the module's own code in its traceback.
-    The tail alone shows only the last traceback, so repairs fixed one failure per round."""
+    The tail alone shows only the last traceback, so repairs fixed one failure per round, and nothing at all of a failure
+    whose message is long (one assertIn on a page: no name, no line, no expected text)."""
     lines = []
     for block in re.split(r"\n={60,}\n", output)[1:]:
         head = re.match(r"(FAIL|ERROR): (\w+) \(([\w.]+)\)", block)
         if not head:
             continue
         body = block.split("\n" + "-" * 70, 1)[-1]
-        frames = [f for f in re.findall(r'File "([^"]+)", line (\d+), in (\w+)(?:\n    (?!File ")\s*(\S[^\n]*))?', body)
-                  if not LIBRARY_PATH.search(f[0])]
-        error = next((l.strip() for l in reversed(body.strip().splitlines()) if re.match(r"\s*\w+(\.\w+)*(Error|Exception|Warning)?:|\s*\w+Error\b", l)), "")
+        frames = [f for f in re.findall(r'File "([^"]+)", line (\d+), in (\S+)(?:\n    (?!File ")\s*(\S[^\n]*))?', body)
+                  if not LIBRARY_PATH.search(f[0]) and not f[0].startswith("<")]
+        error = _error_line(body)
         where = f" [at {Path(frames[-1][0]).name}:{frames[-1][1]} in {frames[-1][2]}]" if frames else ""
         code = frames[-1][3][:160] if frames else ""
         if code:
@@ -174,14 +299,19 @@ def failure_digest(output: str) -> str:
         wrong = re.search(r"unexpected attribute '(\w+)' to (\w+)", error)
         if wrong and code and f"{wrong.group(2)}(" not in code and f".{wrong.group(1)}" in code:
             where += f" (this line reads .{wrong.group(1)} on a {wrong.group(2)}: it holds the wrong widget, so fix how it is looked up)"
-        lines.append(f"- {head.group(1)} {head.group(2)} ({head.group(3).rsplit('.', 1)[0]}): {error[:200]}{where}")
-    return f"{len(lines)} failing test(s):\n" + "\n".join(lines[:20]) if len(lines) > 1 else ""
+        if "'generator' object is not subscriptable" in error and "select(" in code:
+            where += " (Bokeh's select() gives a generator: use list(...)[0], or select_one)"
+        elif (given := re.search(r"type object '(\w+)' has no attribute 'items'", error)):
+            where += f" (Bokeh's select() takes a dictionary: select({{'type': {given.group(1)}}}))"
+        name, full = head.group(2), head.group(3)  # Python 3.10 leaves the test's name out of the second
+        lines.append(f"- {head.group(1)} {name} ({full.removesuffix('.' + name)}): {_short(error)}{where}")
+    return f"{len(lines)} failing test(s):\n" + "\n".join(lines[:20]) if lines else ""
 
 
 def _tail(output: str) -> str:
     """The end of the output, where a failure's traceback is; with -v the long list of passing tests is cut first.
-    With several failures a digest of all of them comes first."""
-    digest = "\n\n".join(part for part in (failure_digest(output), hook_reports(output)) if part)
+    A digest of every failure comes first."""
+    digest, output = "\n\n".join(part for part in (failure_digest(output), hook_reports(output)) if part), _short_lines(output)
     if digest:
         room = max(OUTPUT_TAIL - len(digest) - 2, 1200)
         return digest + "\n\n" + _tail_only(output, room)
@@ -228,13 +358,34 @@ def _tail_only(output: str, limit: int) -> str:
 
 
 def opens(module: Path, python: str | None = None) -> dict | None:
-    """Load the app the way `bokeh serve` does, then render every page of the Flask app: {"passed", "output", "shown"}, None for a
-    module without an entry. On its own it answers whether there is something to hand over, whatever the tests say."""
+    """Load the app the way `bokeh serve` does, then render every page of the Flask app: {"passed", "output", "shown", "faults"},
+    None for a module without an entry. `passed` answers whether there is something to hand over, whatever the tests say.
+    `faults`: what is wrong in an app that does open (a slider whose callback raises), "" for none."""
     entry, python = layout.find_entry(module), python or layout.python_for(module)
     if not entry:
         return None
-    env = module_env(**{"PYTHONPATH": os.pathsep.join([str(CHECK_HOOKS), str(module)])})
-    loaded = subprocess.run([python, "-c", layout.APP_LOAD_CHECK, str(module), entry], cwd=module, env=env,
-                            capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
-    return {"passed": loaded.returncode == 0, "output": loaded.stdout + loaded.stderr,
-            "shown": f" + load {entry} as a Bokeh app" + (" + render the Flask pages" if (module / "flask_app.py").is_file() else "")}
+    result = {"passed": True, "output": "", "faults": "",
+              "shown": f" + load {entry} as a Bokeh app" + (" + render the Flask pages" if (module / "flask_app.py").is_file() else "")}
+    # FLASK_RUN_FROM_CLI: a page that calls app.run() without `if __name__ == "__main__"` works, but would never come back from the import.
+    env = _check_env(module, FOUNDRY_OPEN_SECONDS=str(layout.OPEN_SECONDS), FLASK_RUN_FROM_CLI="true")
+    try:
+        loaded = subprocess.run([python, "-c", layout.APP_LOAD_CHECK, str(module), entry], cwd=module, env=env,
+                                capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
+        output, code = reports.plain(loaded.stdout + "\n" + loaded.stderr), loaded.returncode
+    except subprocess.TimeoutExpired as error:
+        output, code = _partial(error), None
+    steps = re.findall(r"^\[platform step\] (.*)", output, re.M)
+    step, stack = steps[-1] if steps else entry, slow_stack(output)
+    output = re.sub(r"^\[platform step\] .*\n?", "", output, flags=re.M).strip()
+    if step == layout.CONTROLS_STEP and code not in (0, layout.OPENS_WITH_FAULTS):
+        return result  # the app and its pages were drawn before; trying the controls is an extra and never a reason to fail
+    if code is None or _crash(code):
+        said = f"{step} did not finish loading within {CHECK_TIMEOUT} s" if code is None else f"Python crashed ({_crash(code)}) while loading {step}"
+        advice = (" Nothing may wait or compute for long while it loads: compute the default result once and keep it, or only when a button is pressed."
+                  if code is None else "")
+        return {**result, "passed": False, "output": f"The app cannot be opened: {said}.{advice}"
+                + (f"\n\nWhere it was (most recent call first):\n{stack}" if stack else "") + ("\n\n" + _tail_only(_short_lines(output.split("Timeout (", 1)[0]), 1000)).rstrip()}
+    if code not in (0, layout.OPENS_WITH_FAULTS):
+        return {**result, "passed": False, "output": _tail_only(_short_lines(output), OUTPUT_TAIL)}
+    controls = loaded.stdout[loaded.stdout.rfind(layout.CONTROLS_FAIL):].strip() if code == layout.OPENS_WITH_FAULTS else ""
+    return {**result, "faults": "\n\n".join(part for part in (controls, _uneven(output)) if part)}

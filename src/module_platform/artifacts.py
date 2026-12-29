@@ -539,6 +539,13 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
             errors.append(f"{path}: file too large")
         if not item["content"].strip():
             errors.append(f"{path}: file is empty")
+        elif path.endswith(".py"):
+            try:
+                ast.parse(item["content"].removeprefix("\ufeff"))
+            except (SyntaxError, ValueError) as error:  # ValueError: a null character, before Python 3.12
+                line, text = getattr(error, "lineno", None), (getattr(error, "text", None) or "").strip()[:120]
+                errors.append(f"{path}{f', line {line}' if line else ''}: Python cannot read this file ({getattr(error, 'msg', None) or error})"
+                              + (f" at `{text}`" if text else ""))
     if total > MAX_SET_CHARS:
         errors.append("file_set is too large")
     for path in file_set.get("delete", []):
