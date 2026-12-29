@@ -89,9 +89,9 @@ class CriterionQuestionTests(Helpers):
         client, run_id, run = self.build(self.provider())
         client.post(f"/api/v1/runs/{run_id}/criterion", json={"decision": "stop"})
         run = self.wait_settled(client, run_id)
-        self.assertEqual(run["status"], "needs_review")
-        self.assertIn("build.failed", self.types(run))
-        self.assertNotIn("build.completed", self.types(run))
+        self.assertEqual(run["status"], "ready_for_review")
+        done = next(e["data"] for e in run["events"] if e["type"] == "build.completed")
+        self.assertEqual((done["checks_passed"], bool(done["open"])), (False, True))
 
     def test_keep_gives_the_builder_more_repairs(self):
         provider = self.provider()
@@ -99,8 +99,8 @@ class CriterionQuestionTests(Helpers):
         client.post(f"/api/v1/runs/{run_id}/criterion", json={"decision": "keep"})
         run = self.wait_settled(client, run_id)
         self.assertIn("criterion.kept", self.types(run))
-        self.assertEqual(run["status"], "needs_review")
-        self.assertEqual(self.types(run).count("criterion.question"), 1, "only one question per build")
+        self.assertEqual(run["status"], "ready_for_review")
+        self.assertEqual(self.types(run).count("criterion.question"), 1, "only one question per criterion")
         self.assertEqual(provider.proposals, 2, "the fast model's reading and the strong model's, once each")
         self.assertGreater(provider.builder_calls.count("repair"), 1)
 
@@ -127,7 +127,7 @@ class CriterionQuestionTests(Helpers):
     def test_code_bug_verdict_does_not_ask(self):
         client, run_id, run = self.build(self.provider(on_proposal=lambda: proposal(verdict="code_bug")))
         self.assertNotIn("criterion.question", self.types(run))
-        self.assertEqual(run["status"], "needs_review")
+        self.assertEqual(run["status"], "ready_for_review")
 
     def test_invented_measurement_is_rejected(self):
         client, run_id, run = self.build(self.provider(on_proposal=lambda: proposal(measured="best degree 5.5")))

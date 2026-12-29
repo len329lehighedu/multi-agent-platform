@@ -8,7 +8,7 @@ from pathlib import Path
 
 from module_platform import build as build_module
 from module_platform.workspaces import Snapshot, file_index, resolve_module_path
-from test_build import BROKEN, Scripted, reply
+from test_build import BROKEN, DEAD, Scripted, reply
 from test_projects import ENGINE
 from test_workflow import PROJECT_ROOT, Helpers, Tweaked
 
@@ -298,12 +298,12 @@ class ExternalFolderTests(Helpers):
             def generate(inner, request):
                 key = request.metadata.get("key", "")
                 if key == "file_set:repair":
-                    return reply({ENGINE: BROKEN}, "still broken")
+                    return reply({ENGINE: DEAD}, "still broken")
                 if key == "file_set:build":
                     response = super().generate(request)
                     for item in response.structured_output["artifact"]["files"]:
                         if item["path"] == ENGINE:
-                            item["content"] = BROKEN
+                            item["content"] = DEAD
                     return response
                 return super().generate(request)
 
@@ -345,12 +345,12 @@ class ExternalFolderTests(Helpers):
                     return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
                 if key == "file_set:repair":
                     inner.requests.append(request)
-                    return reply({ENGINE: inner.fixed or BROKEN}, "repair")
+                    return reply({ENGINE: inner.fixed or DEAD}, "repair")
                 if key == "file_set:build":
                     response = super().generate(request)
                     for item in response.structured_output["artifact"]["files"]:
                         if item["path"] == ENGINE:
-                            item["content"] = BROKEN
+                            item["content"] = DEAD
                     return response
                 return super().generate(request)
 
@@ -367,7 +367,7 @@ class ExternalFolderTests(Helpers):
         self.assertEqual(run["status"], "needs_review")
         self.assertEqual((folder / ENGINE).read_text(), good)  # rolled back
         restored = next(e for e in run["events"] if e["type"] == "module.restored")
-        self.assertEqual((Path(restored["data"]["attempt"]) / ENGINE).read_text(), BROKEN)  # the attempt is kept
+        self.assertEqual((Path(restored["data"]["attempt"]) / ENGINE).read_text(), DEAD)  # the attempt is kept
         detail = client.get(f"/api/v1/runs/{run_id}").get_json()
         self.assertTrue(detail["can_retry"])
         self.assertEqual(detail["recovery"]["kind"], "feature_rolled_back")

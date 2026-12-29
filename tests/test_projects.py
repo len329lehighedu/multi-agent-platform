@@ -2,7 +2,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from test_build import BROKEN, Scripted, reply
+from test_build import DEAD, Scripted, reply
 from test_workflow import Helpers, Tweaked
 
 ENGINE = "engine/sindy_model.py"
@@ -73,17 +73,17 @@ class ProjectTests(Helpers):
         self.assertEqual(response.status_code, 400)
         self.assertIn("new feature", response.get_json()["error"]["message"])
 
-    def test_failed_feature_restores_the_module(self):
+    def test_a_feature_that_does_not_open_restores_the_module(self):
         class Failing(Scripted):
             def generate(inner, request):
                 key = request.metadata.get("key", "")
                 if key == "file_set:repair":
-                    return reply({ENGINE: BROKEN}, "break the engine")
+                    return reply({ENGINE: DEAD}, "break the engine")
                 response = super().generate(request)
                 if key == "file_set:build" and "Existing module files" in request.messages[0]["content"]:
                     for item in response.structured_output["artifact"]["files"]:
                         if item["path"] == ENGINE:
-                            item["content"] = BROKEN
+                            item["content"] = DEAD
                 return response
 
         client = self.make_client({"replay": Failing()})

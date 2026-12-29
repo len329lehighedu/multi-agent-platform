@@ -335,6 +335,34 @@ class Snapshot:
     def clear(self) -> None:
         shutil.rmtree(self.folder, ignore_errors=True)
 
+    def hand_to(self, other: "Snapshot") -> None:
+        """Move what this snapshot holds into `other`, which keeps its own, older originals: undoing `other` then undoes both."""
+        if not self.active:
+            return
+        if not other.active:
+            shutil.rmtree(other.folder, ignore_errors=True)
+            other.folder.parent.mkdir(parents=True, exist_ok=True)
+            self.folder.replace(other.folder)
+            return
+        mine, kept = self._read(), other._read()
+        for path, state in mine["files"].items():
+            if path not in kept["files"]:
+                kept["files"][path] = state
+                if state == "present":
+                    copy = other.folder / "files" / path
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(self.folder / "files" / path, copy)
+        kept["wrote"] = {**kept.get("wrote", {}), **mine.get("wrote", {})}
+        kept["foreign"] = sorted({*kept.get("foreign", []), *mine.get("foreign", [])})
+        other._write(kept)
+        self.clear()
+
+    def changed(self, module: Path) -> list[str]:
+        """Recorded files that are not as they were before the change."""
+        files = self._read()["files"] if self.active else {}
+        return sorted(p for p, state in files.items()
+                      if fingerprint(Path(module) / p) != (fingerprint(self.folder / "files" / p) if state == "present" else None))
+
 
 class Baseline:
     """The module as it was uploaded, or as its first build left it: what "changed" is measured against.

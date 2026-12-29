@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from . import delivery
 from .domain import RunRecord, RunStatus
 
 COLUMNS = ("planning", "needs_you", "building", "ready", "failed")
@@ -101,9 +102,10 @@ def column_of(run: RunRecord | None, has_files: bool = False) -> tuple[str, str]
             return "planning", "Agents are planning"
         return "building", "Agents are building or changing the module"
     if run.status == RunStatus.READY_FOR_REVIEW:
-        return "ready", "Module built and checked"
+        points = len(handed.data["open"]) if (handed := delivery.open_work(run)) else 0
+        return "ready", f"Ready to open; {points} thing{'s' if points != 1 else ''} to look at" if points else "Module built and checked"
     if run.status == RunStatus.NEEDS_REVIEW:
-        return "failed", "Tests failed; the module is kept for changes"
+        return "failed", "It does not open yet; keep going from the attempt"
     error = next((e.data.get("error") or e.data.get("message") for e in reversed(run.events) if e.type in ("agent.failed", "run.interrupted")), None)
     return "failed", (str(error)[:160] if error else "The run failed")
 

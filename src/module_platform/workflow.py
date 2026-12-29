@@ -246,6 +246,12 @@ class PlanningWorkflow:
     def artifacts(self, run: RunRecord) -> dict[str, dict]:
         return {e.data["name"]: e.data["artifact"] for e in run.events if e.type == "artifact.accepted"}
 
+    def decisions(self, run: RunRecord) -> list[str]:  # STUB until fix/planning is merged
+        return []
+
+    def amend_criterion(self, *args) -> None:  # STUB until fix/planning is merged
+        return None
+
     # -- execution ---------------------------------------------------------
 
     def _execute(self, run_id: str, start: int) -> None:

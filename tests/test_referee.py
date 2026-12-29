@@ -152,6 +152,11 @@ class RefereeTests(StoppedHelpers):
         client, run_id, run = self.built(provider)
         return run, asked, self.types(run)
 
+    def not_passed(self, run):
+        """Handed over, but not as finished: the check still fails and is named."""
+        done = next(e["data"] for e in run["events"] if e["type"] == "build.completed")
+        self.assertEqual((done["checks_passed"], bool(done["open"])), (False, True))
+
     @staticmethod
     def with_delete(path, files=None):
         response = reply(files or {"README.md": "x\n"}, "cleanup")
@@ -162,14 +167,13 @@ class RefereeTests(StoppedHelpers):
         skip = lambda _t: reply({CRITERION_TEST: criterion_test(6).replace("    def test_ac1", '    @unittest.skip("slow")\n    def test_ac1')})
         for edit in (lambda _t: self.with_delete(CRITERION_TEST), skip):
             run, asked, types = self.attempt(edit)
-            self.assertNotIn("build.completed", types)
             self.assertIn("build.repair_refused", types)
-            self.assertEqual(run["status"], "needs_review")
+            self.not_passed(run)
 
     def test_a_deleted_test_of_no_criterion_goes_to_the_tester(self):
         run, asked, types = self.attempt(lambda _t: self.with_delete("tests/test_engine.py"), on_build=broken_build)
         self.assertIn("its file is deleted", asked[0])
-        self.assertNotIn("build.completed", types)
+        self.not_passed(run)
 
     def test_a_ruling_that_a_skip_is_fair_does_not_hide_it_from_the_checks(self):
         """The first build may write the skip itself: no repair, so nothing to rule on."""

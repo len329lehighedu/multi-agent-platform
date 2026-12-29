@@ -9,7 +9,8 @@ import urllib.request
 from pathlib import Path
 
 from module_platform.workspaces import Snapshot
-from test_build import Scripted, reply
+from test_self_healing import ORIGINAL
+from test_build import DEAD, ENGINE, Scripted, reply
 from test_module_folders import git
 from test_workflow import Helpers, Tweaked
 
@@ -144,7 +145,7 @@ class RunsKeepPulledWork(LinkedModule):
                 (self.mine / "engine/val.py").write_text("# BOB\ndef v():\n    return 1\n")
             return reply({"tests/test_val.py": FAILING + "# repaired\n"})
 
-        client = self.make_client({"replay": Scripted(on_build=lambda _: reply({"engine/val.py": "def v():\n    return 1\n", "tests/test_val.py": FAILING,
+        client = self.make_client({"replay": Scripted(on_build=lambda _: reply({"engine/val.py": "def v():\n    return 1\n", "tests/test_val.py": FAILING, ENGINE: DEAD,
                                                                                  TAB: tab("ALICE")}), on_repair=repair)})
         before = (self.mine / TAB).read_text()
         run = self.build(client, self.link(client))
@@ -177,9 +178,9 @@ class RunsKeepPulledWork(LinkedModule):
             if "=== attempt: " + TAB in content:
                 merged.append(content)
                 return reply({TAB: tab("BOB and ALICE")})
-            return reply({"engine/val.py": "def v():\n    return 2\n"}) if merged else reply({"engine/val.py": "def v():\n    return 1\n"})
+            return reply({"engine/val.py": "def v():\n    return 2\n", ENGINE: ORIGINAL}) if merged else reply({"engine/val.py": "def v():\n    return 1\n"})
 
-        provider = Scripted(on_build=lambda _: reply({"engine/val.py": "def v():\n    return 1\n", "tests/test_val.py": FAILING, TAB: tab("ALICE")}), on_repair=repair)
+        provider = Scripted(on_build=lambda _: reply({"engine/val.py": "def v():\n    return 1\n", "tests/test_val.py": FAILING, ENGINE: DEAD, TAB: tab("ALICE")}), on_repair=repair)
         client = self.make_client({"replay": provider})
         run = self.build(client, self.link(client))
         self.assertEqual(run["status"], "needs_review")

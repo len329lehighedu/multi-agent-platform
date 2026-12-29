@@ -33,7 +33,9 @@ class RecoveryTests(unittest.TestCase):
             for can_retry in (True, False):
                 info = recovery.explain(run_with(event), can_retry=can_retry)
                 labels = [a["label"] for a in info["actions"]]
-                self.assertNotIn("new_run", [a["action"] for a in info["actions"]], (event, labels))
+                self.assertTrue(labels or not can_retry, event)  # there is a way on
+                if can_retry or not event[1].get("rolled_back"):  # planned again only when there is no attempt left to go on from
+                    self.assertNotIn("new_run", [a["action"] for a in info["actions"]], (event, labels))
                 self.assertFalse([l for l in labels if l.startswith("Retry") or "new run" in l.lower() or "start over" in l.lower()], labels)
                 if can_retry and event[0] != "revision.failed" and "budget" not in info["kind"]:
                     self.assertEqual(labels[0], "Keep going", (event, labels))

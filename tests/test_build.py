@@ -9,6 +9,7 @@ from test_workflow import FIXTURE, Helpers, Tweaked
 
 ENGINE = "engine/sindy_model.py"
 BROKEN = "def fit_line(xs, ys):\n    return 0.0, 0.0\n"
+DEAD = "raise RuntimeError('this file does not load')\n"  # with it nothing opens, so there is nothing to hand over
 
 
 def reply(files, notes="test edit", message="Edited files."):
@@ -158,7 +159,7 @@ class BuildTests(Helpers):
         self.assertIn("build.completed", self.types(run))
         self.assertEqual(provider.builder_calls.count("repair"), 1)
 
-    def test_unfixable_build_ends_in_needs_review_not_success(self):
+    def test_unfixable_build_is_handed_over_with_what_is_not_right(self):
         def broken_build(_text):
             data = json.loads(FIXTURE.read_text())["builder"][1]
             for item in data["artifact"]["files"]:
@@ -170,13 +171,30 @@ class BuildTests(Helpers):
         client, run_id = self.planned(provider)
         client.post(f"/api/v1/runs/{run_id}/approve")
         run = self.wait_settled(client, run_id)
-        self.assertEqual(run["status"], "needs_review")
-        self.assertIn("build.failed", self.types(run))
-        self.assertNotIn("build.completed", self.types(run))
+        self.assertEqual(run["status"], "ready_for_review")
+        done = next(e["data"] for e in run["events"] if e["type"] == "build.completed")
+        self.assertFalse(done["checks_passed"])
+        self.assertIn("test_fit_recovers_known_line", [p["test"] for p in done["open"]])
+        self.assertIn("Not right yet:", run["messages"][-1]["content"])
         # 2 repair rounds, then the Builder diagnoses and repairs again on its own (2 more rounds each) before giving up
         self.assertEqual(provider.builder_calls.count("repair"), 2 + 2 * 2)
         self.assertEqual([e["data"].get("auto") for e in run["events"] if e["type"] == "build.continued"], [True, True])
         self.assertNotIn("PASSED", run["messages"][-1]["content"])
+
+    def test_a_build_that_never_opens_is_the_only_one_that_needs_review(self):
+        def dead_build(_text):
+            data = json.loads(FIXTURE.read_text())["builder"][1]
+            for item in data["artifact"]["files"]:
+                if item["path"] == ENGINE:
+                    item["content"] = DEAD
+            return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+
+        client, run_id = self.planned(Scripted(on_build=dead_build, on_repair=lambda _t: reply({ENGINE: DEAD})))
+        client.post(f"/api/v1/runs/{run_id}/approve")
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(run["status"], "needs_review")
+        self.assertNotIn("build.completed", self.types(run))
+        self.assertTrue(run["recovery"]["actions"])
 
     def test_change_request_works_after_a_build_that_failed_its_tests(self):
         original = next(i["content"] for i in json.loads(FIXTURE.read_text())["builder"][1]["artifact"]["files"] if i["path"] == ENGINE)
@@ -193,7 +211,7 @@ class BuildTests(Helpers):
         client, run_id = self.planned(provider)
         client.post(f"/api/v1/runs/{run_id}/approve")
         run = self.wait_settled(client, run_id)
-        self.assertEqual(run["status"], "needs_review")
+        self.assertEqual(run["status"], "ready_for_review")
         self.assertEqual(run["stage"], "review")
         response = client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "fix the fit so the tests pass"})
         self.assertEqual(response.status_code, 202)
@@ -201,8 +219,8 @@ class BuildTests(Helpers):
         self.assertNotIn("agent.failed", self.types(run))
         self.assertIn("revision.completed", self.types(run))
 
-    def test_revision_that_breaks_tests_is_rolled_back(self):
-        provider = Scripted(on_revision=lambda _t: reply({ENGINE: BROKEN}), on_repair=lambda _t: reply({ENGINE: BROKEN}))
+    def test_revision_that_no_longer_opens_is_rolled_back(self):
+        provider = Scripted(on_revision=lambda _t: reply({ENGINE: DEAD}), on_repair=lambda _t: reply({ENGINE: DEAD}))
         client, run_id = self.planned(provider)
         client.post(f"/api/v1/runs/{run_id}/approve")
         self.wait_settled(client, run_id)
@@ -213,7 +231,7 @@ class BuildTests(Helpers):
         self.assertIn("revision.failed", self.types(run))
         self.assertNotIn("revision.completed", self.types(run))
         self.assertEqual(client.get(f"/api/v1/runs/{run_id}/files/{ENGINE}").data.decode(), before)
-        self.assertIn("restored", run["messages"][-1]["content"])
+        self.assertIn("back to how it was", run["messages"][-1]["content"])
 
 
 class FileSetChecks(unittest.TestCase):

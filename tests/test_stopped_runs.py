@@ -14,7 +14,7 @@ from unittest import mock
 from module_platform import servers
 from module_platform.api import create_app
 from module_platform.providers.base import ProviderError
-from test_build import BROKEN, ENGINE, Scripted, reply
+from test_build import BROKEN, DEAD, ENGINE, Scripted, reply
 from test_criterion import CRITERION_TEST, CriterionScripted, build_with_strict_test, criterion_test, proposal
 from test_self_healing import ORIGINAL, broken_build
 from test_workflow import PROJECT_ROOT, Helpers, Tweaked
@@ -114,23 +114,46 @@ class SpentBudgetTests(StoppedHelpers):
     def test_a_budget_spent_in_a_repair_keeps_going_once_it_is_raised(self):
         provider = Budgeted("file_set:repair", on_build=broken_build, on_repair=lambda _t: reply({ENGINE: ORIGINAL}))
         client, run_id, run = self.built(provider)
-        self.assertEqual((run["status"], run["recovery"]["kind"]), ("failed", "budget"))
-        self.assertEqual([a["action"] for a in run["recovery"]["actions"]], ["wait"])
+        self.assertEqual((run["status"], run["recovery"]["kind"]), ("ready_for_review", "open_points"))  # what opens is handed over
+        self.assertIn("the budget ran out", run["recovery"]["reason"])
+        self.assertEqual([a["action"] for a in run["recovery"]["actions"]], ["wait", "accept"])
         for _ in range(5):  # more than the continues a failing build may use: pressing it too early costs nothing
             self.keep_going(client, run_id)
         provider.raise_budget()
         detail = client.get(f"/api/v1/runs/{run_id}").get_json()
         self.assertTrue(detail["can_retry"])
-        self.assertEqual([a["label"] for a in detail["recovery"]["actions"]], ["Keep going"])
+        self.assertEqual(detail["recovery"]["actions"][0]["label"], "Fix these")
         done = self.keep_going(client, run_id)
         self.assertEqual(done["status"], "ready_for_review", self.types(done)[-6:])
-        self.assertIn("build.completed", self.types(done))
+        self.assertTrue([e["data"] for e in done["events"] if e["type"] == "build.completed"][-1]["checks_passed"])
         self.assertIsNone(done["recovery"])
 
-    def test_a_feature_stopped_in_a_repair_is_put_back_and_its_attempt_continues(self):
-        provider = Budgeted("file_set:repair", on_build=broken_build, on_repair=lambda _t: reply({ENGINE: ORIGINAL + "# feature\n"}))
+    def test_a_feature_stopped_in_a_repair_is_handed_over_and_can_be_fixed_or_undone(self):
+        for way in ("retry", "undo", "accept"):
+            provider = Budgeted("file_set:repair", on_build=broken_build, on_repair=lambda _t: reply({ENGINE: ORIGINAL + "# feature\n"}))
+            client, run_id, run, module = self.feature(provider)
+            self.assertEqual((run["status"], (module / ENGINE).read_text()), ("ready_for_review", BROKEN))
+            provider.raise_budget()
+            self.assertIn(way, [a["action"] for a in client.get(f"/api/v1/runs/{run_id}").get_json()["recovery"]["actions"]])
+            if way == "retry":
+                done = self.keep_going(client, run_id)
+                self.assertTrue([e["data"] for e in done["events"] if e["type"] == "build.completed"][-1]["checks_passed"])
+            else:
+                self.assertEqual(client.post(f"/api/v1/runs/{run_id}/{way}").status_code, 200)
+                self.assertEqual(client.post(f"/api/v1/runs/{run_id}/{way}").status_code, 400)  # once
+            self.assertEqual((module / ENGINE).read_text(), {"retry": ORIGINAL + "# feature\n", "undo": ORIGINAL, "accept": BROKEN}[way])
+            self.assertIsNone(client.get(f"/api/v1/runs/{run_id}").get_json()["recovery"])
+
+    def test_a_feature_stopped_before_it_opens_is_put_back_and_its_attempt_continues(self):
+        def dead_build(text):
+            response = broken_build(text)
+            for item in response.structured_output["artifact"]["files"]:
+                item["content"] = DEAD if item["path"] == ENGINE else item["content"]
+            return response
+
+        provider = Budgeted("file_set:repair", on_build=dead_build, on_repair=lambda _t: reply({ENGINE: ORIGINAL + "# feature\n"}))
         client, run_id, run, module = self.feature(provider)
-        self.assertEqual(run["status"], "failed")
+        self.assertEqual(run["status"], "failed", self.types(run)[-5:])
         self.assertEqual((module / ENGINE).read_text(), ORIGINAL)
         self.assertIn("back to its previous version", run["recovery"]["reason"])
         provider.raise_budget()
@@ -160,7 +183,7 @@ class StoppedChangeTests(StoppedHelpers):
                     raise error
                 return reply({ENGINE: ORIGINAL + "# faster\n"})
 
-            client, run_id, run = self.built(Scripted(on_revision=lambda _t: reply({ENGINE: BROKEN}), on_repair=repair))
+            client, run_id, run = self.built(Scripted(on_revision=lambda _t: reply({ENGINE: DEAD}), on_repair=repair))
             client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "make the fit faster"})
             run = self.wait_settled(client, run_id)
             self.assertEqual(self.text(client, run_id), ORIGINAL, error)
@@ -169,6 +192,17 @@ class StoppedChangeTests(StoppedHelpers):
             done = self.keep_going(client, run_id)
             self.assertEqual((done["status"], self.types(done)[-2:]), ("ready_for_review", ["revision.completed", "run.stage_changed"]), error)
             self.assertEqual(self.text(client, run_id), ORIGINAL + "# faster\n")
+
+    def test_a_change_stopped_by_the_budget_is_handed_over_when_it_opens(self):
+        def spent(_text):
+            raise ProviderError(SPENT)
+
+        client, run_id, _ = self.built(Scripted(on_revision=lambda _t: reply({ENGINE: BROKEN}), on_repair=spent))
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "make the fit faster"})
+        run = self.wait_settled(client, run_id)
+        self.assertEqual((run["status"], run["recovery"]["kind"], self.text(client, run_id)), ("ready_for_review", "open_points", BROKEN))
+        self.assertEqual(client.post(f"/api/v1/runs/{run_id}/undo").status_code, 200)
+        self.assertEqual(self.text(client, run_id), ORIGINAL)
 
     def test_a_change_stopped_before_anything_was_written_is_asked_for_again(self):
         answers = [ProviderError(SPENT), reply({ENGINE: ORIGINAL + "# asked again\n"})]

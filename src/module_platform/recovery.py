@@ -1,6 +1,6 @@
 """What went wrong in a run, in plain words, and what the developer can do next.
 
-A failed step never leaves the developer at a dead end: every stopped run gets a reason a newcomer can read
+Work that opens is always handed over; what is not right yet is listed with a way to go on (`_open_points`). A failed step never leaves the developer at a dead end: every stopped run gets a reason a newcomer can read
 and actions that lead somewhere (retry, retry with a note to the agent, describe a change, start over with
 a simpler goal). Computed from run events only, so it costs no model tokens and works for old runs too.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from . import delivery
 from .domain import RunRecord
 from .native import REFUSED
 
@@ -39,17 +40,20 @@ def _kept(run: RunRecord, failure) -> str:
 
 
 def explain(run: RunRecord, can_retry: bool = False, can_spend: bool = False) -> dict | None:
-    """{"kind", "title", "reason", "detail", "actions"} for a run that stopped on a failure, else None.
+    """{"kind", "title", "reason", "detail", "actions"} for a run that stopped on a failure or was handed over with open
+    points (`open`: [{"test", "says", "before"}]), else None. There is always at least one action.
 
-    `actions[].action` is one of: retry (POST /runs/{id}/retry, optional note), change (send a change
-    request; `prefill` is a suggested text), new_run (start again, `prefill` is a suggested goal),
-    wait (nothing to do now). `can_spend`: the budget that stopped the run has room again."""
+    `actions[].action` is one of: retry (POST /runs/{id}/retry, optional note), restart (the same with "restart": true), accept
+    and undo (POST /runs/{id}/accept, /undo), change (send a change request; `prefill` is a suggested text), new_run (start
+    again, `prefill` is a suggested goal), wait (nothing to do now). `can_spend`: the budget that stopped the run has room again."""
+    if handed := delivery.open_work(run):
+        return _open_points(run, handed, can_spend)
     failure = _last(run, "agent.failed", "run.interrupted", "build.failed", "revision.failed")
     if failure is None:
         return None
     later = [e.type for e in run.events if e.sequence > failure.sequence]
     if any(t in later for t in ("workflow.retried", "build.retried", "build.continued", "build.completed", "revision.requested",
-                                "revision.completed", "plan.ready", "criterion.question")):
+                                "revision.completed", "plan.ready", "criterion.question", "build.accepted", "build.undone")):
         return None  # already recovered
     data = failure.data or {}
 
@@ -149,43 +153,76 @@ FAULT = {"code": "The module's code does not yet do what the plan says.",
          "request": "What was asked cannot be done this way with this data or method."}
 
 
+def _presses(run: RunRecord) -> int:
+    start = delivery.work_start(run)
+    return sum(e.type == "build.continued" and not e.data.get("auto") and (start is None or e.sequence > start.sequence) for e in run.events)
+
+
+def _open_points(run: RunRecord, handed, can_spend: bool) -> dict:
+    """The module is there and can be used; what is not right yet is the person's to decide on."""
+    points = handed.data["open"]
+    mine, change = [p for p in points if not p.get("before")], handed.type == "revision.completed"
+    what = "change" if change else "feature" if run.kind == "feature" else "module"
+    title = f"The {what} is ready to open. {len(mine)} thing{'s are' if len(mine) != 1 else ' is'} not right yet" if mine else f"The {what} is ready. Some older checks still fail"
+    presses, halted = _presses(run), str(handed.data.get("halted") or "")
+    reason = "You can open and use it now." if mine else "What fails was wrong before this work, so it is not caused by it. You can open and use the module now."
+    if halted:
+        reason += (" The agents stopped repairing because the budget ran out." if "budget reached" in halted else " The agents stopped repairing because the model could not be used any longer.")
+    elif presses >= 2 and mine:
+        reason += f" The Builder has tried {presses} times. If the list stays the same, tell it what you know, write the part again, or keep it as it is."
+    fix = _action("retry", "Fix these", "The Builder goes on from here. The module stays usable, and a try that makes it worse is undone.")
+    if halted and "budget reached" in halted and not can_spend:
+        fix = _action("wait", "To have them fixed, raise the budget", "The limit is set by CLAUDE_MODULE_BUDGET_USD (per project) and CLAUDE_BUDGET_USD (total) in .env. "
+                      "Restart the platform after raising it, and the Builder can go on from here.")
+    actions = [fix]
+    if fix["action"] == "retry":
+        actions.append(_action("retry", "Fix these with a hint", "Tell the Builder what you know, for example which value is right.", note=True))
+    actions.append(_action("accept", "Keep it as it is", "The list goes away. You can still ask for a change at any time."))
+    if handed.data.get("can_undo"):
+        actions.append(_action("undo", f"Undo this {what}", "The module goes back to how it was before."))
+    if presses >= 1 and fix["action"] == "retry":
+        actions.append(_action("restart", "Write this part again", "The Builder starts this part over from the approved plan, knowing what went wrong."))
+    return {"kind": "open_points", "title": title, "reason": reason, "detail": halted, "open": points, "actions": actions}
+
+
 def _after_tests(run: RunRecord, failure, data: dict, can_retry: bool) -> dict:
-    """Tests still failed after the repair rounds: say why (the Builder's diagnosis) and offer to continue from there."""
+    """The work did not end in something that opens (or, in older runs, that passed its tests): say why, and always offer a way on."""
     rolled_back = bool(data.get("rolled_back"))
     revision = failure.type == "revision.failed"
-    diagnosis = next((e.data for e in reversed(run.events)
-                      if e.type == "build.diagnosed" and e.sequence < failure.sequence and e.data.get("available")), None)
-    failing = _failing_tests(run)
+    start = delivery.work_start(run)
+    diagnosis = next((e.data for e in reversed(run.events) if e.type == "build.diagnosed" and e.sequence < failure.sequence and e.data.get("available")
+                      and (start is None or e.sequence > start.sequence)), None)
+    failing, presses = _failing_tests(run), _presses(run)
     if revision:
-        kind, title = "change_undone", "The change could not pass the tests, so it was undone"
-        state = "The module is back to its previous working version; the attempt is kept, so nothing is lost."
+        kind, title = "change_undone", "The change did not work out, so it was undone"
+        state = "The module is back to its previous version; the attempt is kept, so nothing is lost."
     elif rolled_back:
-        kind, title = "feature_rolled_back", "The new feature could not pass the tests, so the module was put back"
+        kind, title = "feature_rolled_back", "The new feature did not work out yet, so the module was put back"
         state = "Your module is exactly as it was before this feature; the attempt is kept, so nothing is lost."
     else:
-        kind, title = "tests_fail", "The module is built; a few tests still fail"
+        kind, title = "tests_fail", "The module is written, but it does not work yet"
         state = "All the files were written and kept."
     if diagnosis:
         reason = f"{state} The Builder looked into it: {diagnosis['cause']} {FAULT.get(diagnosis.get('at_fault'), '')}".strip()
     else:
         reason = state + (f" These tests still fail: {', '.join(failing[:4])}." if failing else "")
     fix = diagnosis.get("fix", "") if diagnosis else ""
+    request = str(start.data.get("request") or "") if start is not None else ""
     actions = []
     if can_retry:
-        actions.append(_action("retry", "Keep going",
-                               ("The Builder picks up the attempt and applies: " + fix) if fix
-                               else "The Builder picks up the attempt and runs two more repair rounds."))
-        actions.append(_action("retry", "Keep going with a hint", "Your hint is added to the Builder's diagnosis for this try.",
-                               note=True, prefill=f"Fix: {fix}" if fix else ""))
-    if diagnosis and diagnosis.get("at_fault") == "request":
-        actions.insert(0, _action("change" if revision else "new_run", "Change the request",
-                                  "Start again with what can be done.", prefill=fix or run.goal))
-    elif diagnosis and diagnosis.get("at_fault") == "design" and (rolled_back or revision):
-        # More repairs cannot fix a plan that is wrong: plan again, with what the Builder found, for the developer to approve.
-        actions.insert(0, _action("change" if revision else "new_run", "Plan it again with this finding",
-                                  "The team plans the feature again knowing why this plan could not work; you approve the new plan.",
-                                  prefill=f"{run.goal}\n\nAn earlier plan for this could not work: {diagnosis['cause']} Plan it so that: {fix}"))
-    if not actions and not revision and not rolled_back:
+        actions.append(_action("retry", "Keep going", ("The Builder picks up the attempt and applies: " + fix) if fix else "The Builder picks up the attempt and repairs it."))
+        actions.append(_action("retry", "Keep going with a hint", "Your hint goes to every agent that works on this.", note=True))
+        if presses >= 1:
+            actions.append(_action("restart", "Write this part again", "The Builder starts this part over from the approved plan, knowing what went wrong."))
+    again = (f"{request or run.goal}\n\nAn earlier try at this did not work: {diagnosis['cause']} {'Make it so that: ' + fix if fix else ''}".strip() if diagnosis else request or run.goal)
+    if revision:
+        actions.append(_action("change", "Ask for it another way", "Sends a new change request; say it differently, or in smaller steps.", prefill=again))
+    elif diagnosis and diagnosis.get("at_fault") in ("design", "request") or rolled_back and (presses >= 2 or not actions):
+        actions.append(_action("new_run", "Plan it again with this finding",
+                               "The team plans it again knowing why this try could not work; you approve the new plan.", prefill=again))
+    if diagnosis and diagnosis.get("at_fault") in ("design", "request"):  # more repairs cannot fix a plan that is wrong
+        actions.insert(0, actions.pop())
+    if not actions:
         actions.append(_action("change", "Ask the Builder to fix it", "Sends a change request with the failing tests named.",
                                prefill="Make the failing tests pass without loosening them: " + (", ".join(failing[:4]) or "see the last test output") + "."))
     return {"kind": kind, "title": title, "reason": reason, "detail": str(data.get("reason", "")) or fix,

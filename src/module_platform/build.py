@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from . import artifacts as checks
 from . import brief
+from . import delivery
 from . import design_kit
 from . import drawn
 from . import gitinfo
@@ -36,7 +37,7 @@ from . import reports
 from . import shared_files
 from . import test_edits
 from . import visual
-from .check_results import (_counts, _tail, _timeout_report, failing_names, failing_set, failure_digest, run_checks,  # noqa: F401
+from .check_results import (_counts, _tail, _timeout_report, failing_names, failing_set, failure_digest, opens, run_checks,  # noqa: F401
                             slow_stack, test_results, TESTS_READ)
 from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_env, module_environment_note
@@ -90,13 +91,20 @@ After a time-out, fewer iterations or a coarser grid is fair only when no criter
 A measured value just outside the old limit is no reason by itself. When unsure, it is not fair.
 An expected value that is plainly wrong (an index, a count, an arithmetic slip in the test) is corrected fairly when you get the new
 value yourself from the definition, even if the module returned it too.
+What the user asked for comes first: when their request, or what they add, names the behaviour a test pins (another unit, default, name,
+a control that goes away), a test that follows it is fair, with the new value derived from the request. A request that does not name it
+("make it faster") excuses nothing.
 Where a number comes from matters. One an acceptance criterion states belongs to the user and stays. A limit only the test plan or the
 test itself has is an estimate made before anything ran, and it can be impossible: two things that differ by definition (ridge with a
 small penalty and least squares) do not agree to 1e-6. Then work out what a correct implementation gives here; when it misses the old
-limit too, a new limit of that order is fair.
+limit too, a new limit of that order is fair. The same holds for a direction, an index or an order the test plan guessed.
+When the old expectation does not hold and the new one is right and checks the same claim, the change is fair: that the module returns it too is no objection.
 Reply with one JSON object and nothing else:
 {"message": "at most 40 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
-  "verdicts": [{"test": "name", "fair": true | false, "reason": "one or two sentences with the theory or the number that decides it"}],
+  "verdicts": [{"test": "name", "correct_value": "what is right here, worked out by you from the definition or from what the user asked for",
+    "old_expectation_holds": true | false, "new_expectation_right": true | false,
+    "same_claim_checked": true | false (at least as strictly as before),
+    "reason": "one or two sentences with the theory or the number that decides it", "fair": true | false}],
   "advice": "when something is not fair: what to change in the module (estimator, default, algorithm) so the original test passes, or
    that the original limit cannot be met and why (at most 60 words)"}}
 """
@@ -116,6 +124,7 @@ DIAGNOSE_FORMAT = """
 Diagnosis: the module's tests still fail after the repair rounds. Find the real cause from the output and the code, the way a senior
 developer would before trying again. Reply with one JSON object and nothing else:
 {"message": "at most 40 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
+  "open": [{"test": "name of a failing test", "says": "one plain sentence for someone who does not program: what in the module is not as it should be yet"}],
   "cause": "one or two plain sentences a scientist who does not program can follow: what goes wrong, and where",
   "at_fault": "code" | "test" | "design" | "request",
   "fix": "the concrete change: which file and function, and what it must do instead (at most 80 words)",
@@ -128,7 +137,7 @@ a scientific check.
 """
 UNNAMED_WAIT = 900  # seconds after which an active run that names no server (saved by an earlier version) counts as stopped
 RELEASE_WAIT = 3.0  # seconds a request waits for a run of the same project that is finishing
-CONTINUE_LIMIT = 4  # times a developer can let the Builder continue from a failed attempt in one run
+FULL_AGAIN_MS = 20_000  # a suite this quick runs whole after every repair, so what a repair breaks is seen at once
 SECOND_OPINIONS = 2  # strong-model readings of a criterion per run; after that the developer is asked
 SALVAGE_LIMIT = 5  # calls one file set may take while a cut-off answer keeps adding complete files
 GAP_LIMIT = 15  # planned test cases the Builder is asked to cover after QA, at most
@@ -329,6 +338,11 @@ class ModuleBuilder:
         return Snapshot(Path(run.workspace_path) / "snapshot")
 
     @staticmethod
+    def _undo_snapshot(run: RunRecord) -> Snapshot:
+        """What the module was before work that was handed over with open points, until the person keeps or undoes it."""
+        return Snapshot(Path(run.workspace_path) / "undo")
+
+    @staticmethod
     def _step_snapshot(run: RunRecord) -> Snapshot:
         """A step inside a change (a visual fix, the test-gap round) is undone on its own, without touching the
         change's snapshot: a feature that failed later must still go back whole, not to the state before that step."""
@@ -339,19 +353,19 @@ class ModuleBuilder:
         approved plan, or the change request."""
         return self._redo(run) is not None
 
-    def _redo(self, run: RunRecord) -> tuple | None:
-        """What `retry` runs again, with its arguments."""
-        stopped, start = self._stopped(run), self._work_start(run)
-        if stopped is None or start is None or self._wrote(run):
+    def _redo(self, run: RunRecord, restart: bool = False) -> tuple | None:
+        """What `retry` runs again, with its arguments. `restart`: also when files were written, for a person who wants this
+        part written again from the clean module instead of more repairs."""
+        stopped, start = self._stopped(run) or (delivery.open_work(run) if restart else None), self._work_start(run)
+        if stopped is None or start is None or (self._wrote(run) and not restart):
             return None
         if start.type == "revision.requested":
             return self._revise, (start.data.get("number"), start.data.get("request", ""))
+        if restart:
+            return self._build, None
         return (self._build, None) if stopped.type in self.HALTED and run.stage in (RunStage.REVIEW, RunStage.BUILDING) else None
 
-    @staticmethod
-    def _work_start(run: RunRecord) -> RunEvent | None:
-        """What the Builder was last asked for: the approved build, or a change after it."""
-        return next((e for e in reversed(run.events) if e.type in ("plan.approved", "revision.requested")), None)
+    _work_start = staticmethod(delivery.work_start)
 
     def _wrote(self, run: RunRecord) -> bool:
         start = self._work_start(run)
@@ -368,7 +382,10 @@ class ModuleBuilder:
 
     def _failure(self, run: RunRecord) -> RunEvent:
         """The failure to continue from. An exception or a closed platform (HALTED) stops a build or change half
-        way just as failing tests do, so it is read as one of those."""
+        way just as failing tests do, so it is read as one of those; so is work handed over with open points."""
+        if handed := delivery.open_work(run):
+            return RunEvent(handed.sequence, "revision.failed" if handed.type == "revision.completed" else "build.failed", handed.created_at,
+                            {"rolled_back": False, "handed_over": True, "open": handed.data["open"], "number": handed.data.get("number")})
         event = next(e for e in reversed(run.events) if e.type in ("build.failed", "revision.failed", *self.HALTED))
         if event.type not in self.HALTED:
             return event
@@ -378,17 +395,20 @@ class ModuleBuilder:
         return RunEvent(event.sequence, "revision.failed" if change else "build.failed", event.created_at,
                         {"rolled_back": restored and (change or run.kind == "feature"), **({"number": start.data.get("number")} if change else {})})
 
-    def retry(self, run_id: str) -> RunRecord:
+    def retry(self, run_id: str, note: str = "", restart: bool = False) -> RunRecord:
         self.w.claim(run_id)
         claimed = False
         try:
             run = self.store.get(run_id)
-            redo = self._redo(run)
+            redo = self._redo(run, restart)
             if redo is None:
-                raise ValueError("only a build or change that stopped while the Builder was writing can be retried")
+                raise ValueError("there is nothing here to try again: say what you want changed, or start a new feature")
             self._claim_project(run)
             claimed = True
-            run.append_event("build.retried", {"by": run.created_by})
+            if restart and self._undo_snapshot(run).active:
+                self._restore(run, "this part is written again from the start", snapshot=self._undo_snapshot(run))
+                run = self.store.get(run_id)
+            run.append_event("build.retried", {"by": run.created_by, **({"restart": True} if restart else {}), **({"note": note.strip()[:1000]} if note.strip() else {})})
             run.status = RunStatus.ACTIVE
             self.store.save(run)
             Thread(target=self._guarded, args=(run_id, *redo), daemon=True).start()
@@ -399,21 +419,54 @@ class ModuleBuilder:
             raise
         return run
 
+    def accept(self, run_id: str) -> RunRecord:
+        """The person keeps handed-over work as it is, open points included."""
+        return self._settle_open(run_id, "build.accepted", "Kept as it is. What is listed as not right yet stays as it is until you ask for it.")
+
+    def undo(self, run_id: str) -> RunRecord:
+        """The person does not want handed-over work: the module goes back to how it was before it."""
+        run = self.store.get(run_id)
+        if not self._undo_snapshot(run).active:
+            raise ValueError("there is no change to undo here")
+        return self._settle_open(run_id, "build.undone", "Undone: the module is back to how it was before this work. What the Builder wrote is kept in the platform's records.")
+
+    def _settle_open(self, run_id: str, event: str, text: str) -> RunRecord:
+        self.w.claim(run_id)
+        claimed = False
+        try:
+            run = self.store.get(run_id)
+            if not delivery.open_work(run):
+                raise ValueError("nothing here is waiting for your word")
+            self._claim_project(run)
+            claimed = True
+            undo = self._undo_snapshot(run)
+            if event == "build.undone":
+                self._restore(run, "the developer undid this work", snapshot=undo)
+                run = self.store.get(run_id)
+            undo.clear()
+            run.append_message(Message.create("agent", text, agent_id=MANAGER))
+            run.append_event(event, {"by": run.created_by})
+            self.store.save(run)
+            return run
+        finally:
+            self.w.release(run_id)
+            if claimed:
+                self._release_project(self.store.get(run_id).project_id)
+
     # -- continue after a failure ------------------------------------------
 
     HALTED = ("agent.failed", "run.interrupted")  # stopped by an exception, or by closing the platform, not by its tests
     TERMINAL = ("build.failed", "revision.failed", "build.completed", "revision.completed")
 
     def can_continue(self, run: RunRecord) -> bool:
-        """A build, feature or change that failed its tests, or was stopped by an exception or a closed platform after the
-        Builder wrote its files, can continue from where it stopped: the Builder picks up the attempt (put back from the
-        records when it was rolled back) and fixes it with the diagnosis and the developer's note. Only continues after
-        failing tests are counted: a spent budget (live audit, 2026-12-27) must not use them up."""
+        """Work that was handed over with open points, failed, or was stopped by an exception or a closed platform after the
+        Builder wrote its files, can continue from there: the Builder picks up what is in the module, or the attempt put back
+        from the records, and fixes it with the diagnosis and the developer's note. There is no limit: each press is the
+        person's own choice, has its own ceiling (REPAIR_USD), and after four of them the card used to have no button left."""
+        if delivery.open_work(run):
+            return True
         stopped = self._stopped(run)
         if stopped is None or (stopped.type in self.HALTED and not self._wrote(run)):
-            return False
-        used = sum(e.type == "build.continued" and not e.data.get("auto") and e.data.get("after") not in self.HALTED for e in run.events)
-        if stopped.type not in self.HALTED and used >= CONTINUE_LIMIT:
             return False
         if self._failure(run).data.get("rolled_back"):
             return self._attempt_dir(run) is not None
@@ -436,10 +489,10 @@ class ModuleBuilder:
             self._claim_project(run)
             claimed = True
             failure = self._failure(run)
-            run.append_event("build.continued", {"after": self._stopped(run).type, **({"note": note.strip()[:1000]} if note.strip() else {})})
+            run.append_event("build.continued", {"after": (delivery.open_work(run) or self._stopped(run)).type, **({"note": note.strip()[:1000]} if note.strip() else {})})
             run.status = RunStatus.ACTIVE
             self.store.save(run)
-            Thread(target=self._guarded, args=(run_id, self._continue_stopped, (failure.type, note.strip()[:1000])), daemon=True).start()
+            Thread(target=self._guarded, args=(run_id, self._continue_stopped, (failure, note.strip()[:1000])), daemon=True).start()
         except Exception:
             self.w.release(run_id)
             if claimed:
@@ -447,16 +500,25 @@ class ModuleBuilder:
             raise
         return run
 
-    def _continue_stopped(self, run_id: str, after: str, note: str) -> None:
+    def _continue_stopped(self, run_id: str, failure: RunEvent, note: str) -> None:
         self._undo_unfinished(self.store.get(run_id), "an unfinished change is put back before it continues")
-        self._continue(run_id, after, note)
+        if not failure.data.get("handed_over"):
+            self._continue(run_id, self._failure(self.store.get(run_id)), note)
+            return
+        try:
+            self._continue(run_id, failure, note)
+        except Exception as error:  # the person had something to open before this press, and has it still
+            self._restore(self.store.get(run_id), "the agents stopped part way")
+            run = self.store.get(run_id)
+            run.append_message(Message.create("agent", f"The agents stopped part way ({str(error)[:300].rstrip('.') or type(error).__name__}), so the module is as it was before this try.", agent_id=MANAGER))
+            run.append_event("build.try_stopped", {"error": str(error)[:400] or type(error).__name__})
+            self._to_review(run, "the try stopped")
 
-    def _continue(self, run_id: str, after: str, note: str) -> None:
-        run = self.store.get(run_id)
+    def _continue(self, run_id: str, failure: RunEvent, note: str) -> None:
+        run, after = self.store.get(run_id), failure.type
         known = self.w.artifacts(run)
         module = self.module_dir(run)
-        failure = self._failure(run)
-        rolled_back = bool(failure.data.get("rolled_back"))
+        rolled_back, handed = bool(failure.data.get("rolled_back")), bool(failure.data.get("handed_over"))
         label = f"revision {failure.data.get('number')}" if after == "revision.failed" else ("feature" if run.kind == "feature" else "build")
         snapshot = self._change_snapshot(run)
         snapshot.begin({"why": f"continue {label}"})
@@ -476,9 +538,7 @@ class ModuleBuilder:
             self._emit(run_id, "build.files_written", {"files": sorted(paths), "deleted": [], "label": f"{label}: attempt put back",
                                                         **({"skipped": moved_on} if moved_on else {})})
         diagnosis = next((e.data for e in reversed(run.events) if e.type == "build.diagnosed"), None)
-        hint = "\n".join(part for part in (
-            f"Diagnosis of the earlier attempt: {diagnosis.get('cause', '')} Fix: {diagnosis.get('fix', '')}" if diagnosis else "",
-            f"The developer adds: {note}" if note else "") if part)
+        hint = f"Diagnosis of the earlier attempt: {diagnosis.get('cause', '')} Fix: {diagnosis.get('fix', '')}" if diagnosis and diagnosis.get("cause") else ""
         if self.store.get(run_id).stage == RunStage.REVIEW:
             self._stage(run_id, RunStage.REPAIR, f"{label}: continuing")
         if self.store.get(run_id).stage in (RunStage.REPAIR, RunStage.BUILDING):
@@ -487,40 +547,22 @@ class ModuleBuilder:
             hint = "\n".join(part for part in (hint, self._merge_attempt(run_id, module, known, attempt, moved_on, label)) if part)
         written = {"files": [{"path": p} for p in (attempt and [p.relative_to(attempt).as_posix() for p in attempt.rglob("*") if p.is_file()] or [])], "notes": ""}
         # The first round runs the checks as the attempt left them; then the repair rounds follow, with the diagnosis.
-        result, written = self._check_and_repair(run_id, module, known, written, f"{label} (continued)", hint=hint,
-                                                 allow_question=after == "build.failed")
-        result, written = self._keep_fixing(run_id, module, known, result, written, f"{label} (continued)",
-                                            allow_question=after == "build.failed")
+        label_now = f"{label} (continued)"
+        result, written = self._check_and_repair(run_id, module, known, written, label_now, hint=hint, allow_question=True)
+        result, written = self._keep_fixing(run_id, module, known, result, written, label_now, allow_question=True)
         if result.get("question"):
             self._ask_criterion(run_id, result["question"], label)
             return
+        if handed and not result["passed"]:  # it opened before this press: whatever this try did, the person must not end up with less
+            names = set().union(*failing_names(result))
+            if len(names) > len(failure.data.get("open") or []) or not self._opens(module):
+                self._restore(self.store.get(run_id), "this try left more open than before")
+                self._say(run_id, "This try did not make it better, so the module is as it was before it.")
+                result = {**self._checked(module, known), **{k: result[k] for k in ("diagnosed", "halted") if k in result}}
         if after == "build.failed":
             self._finish_build(run_id, module, known, result, run.kind == "feature", restorable=rolled_back, label=label)
-            return
-        run = self.store.get(run_id)
-        number = failure.data.get("number")
-        if result["passed"]:
-            asked = next((e.data.get("request", "") for e in reversed(run.events) if e.type == "revision.requested"), "")
-            result, left, more = self._tie_ends(run_id, module, known, result, label, asked)
-            run = self.store.get(run_id)
-            files = sorted({p["path"] for p in written["files"] + more})
-            snapshot.clear()
-            run.append_message(Message.create("agent", f"Revision {number} now passes its checks after continuing from the failed attempt."
-                                              + self._still_open(left) + (self._untested(files) if not left else "") + self._gone_controls(run_id, module), agent_id=MANAGER))
-            run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": True, "continued": True,
-                                                    **({"unfinished": left} if left else {})})
         else:
-            self._diagnose(run_id, module, known, result, label)
-            self._restore(self.store.get(run_id), f"{label} failed again")
-            run = self.store.get(run_id)
-            run.append_message(Message.create("agent", f"Revision {number} still fails after continuing, so the module was restored to its previous version.", agent_id=MANAGER))
-            run.append_event("revision.failed", {"number": number, "rolled_back": True, "continued": True})
-        if run.stage == RunStage.REPAIR:
-            run.transition(RunStage.QA, f"{label} checks finished")
-        if run.stage != RunStage.REVIEW:
-            run.transition(RunStage.REVIEW, f"{label} finished")
-        run.status = RunStatus.READY_FOR_REVIEW
-        self.store.save(run)
+            self._finish_revision(run_id, failure.data.get("number"), module, known, result, written, continued=True)
 
     def _merge_attempt(self, run_id: str, module: Path, known: dict, attempt: Path, paths: list[str], label: str) -> str:
         """Files the attempt had changed and someone else has changed since: the Builder makes the attempt's change again
@@ -552,7 +594,7 @@ class ModuleBuilder:
 
         Stored as `build.diagnosed`; the failure card shows it and offers to continue with that fix. Never fatal.
         A result already diagnosed by the self-fix loop (`diagnosed`) is not diagnosed again."""
-        if result.get("diagnosed"):
+        if result.get("diagnosed") or result.get("halted"):
             return None
         run = self.store.get(run_id)
         agent = self.w.orchestrator.agents.get("builder")
@@ -561,9 +603,10 @@ class ModuleBuilder:
         written = {p for e in run.events if e.type == "build.files_written" for p in (e.data.get("files") or [])}
         context = "\n\n".join([
             f"What was being built: {run.goal[:600]}",
+            *([asked] if (asked := self._asked(run)) else []),
             f"Real test output (tail):\n{str(result.get('output', ''))[-6000:]}",
             "Code (the failing tests, what they exercise, and what this change wrote):\n" + self._repair_files(module, existing, str(result.get("output", "")), written),
-            *([TRIED_NOTE + "\n".join(f"{n}. [{d['at_fault']}] {d['cause'][:300]}" for n, d in enumerate(tried, 1))] if tried else []),
+            *([_tried_note(tried)] if tried else []),
             "Reply with the JSON object described in your instructions.",
         ])
         self._emit(run_id, "agent.started", {"agent_id": "builder", "step": "diagnosis", "skills": list(composed.skills),
@@ -572,7 +615,7 @@ class ModuleBuilder:
         try:
             response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
                 run_id, "builder", f"{composed.text}\n\n{DIAGNOSE_FORMAT}", ({"role": "user", "content": context},),
-                metadata={"json": True, "tier": agent.tier, "purpose": "diagnosis", "key": "diagnosis", "project_id": run.project_id}))
+                metadata={"json": True, "tier": "strong" if tried else agent.tier, "purpose": "diagnosis", "key": "diagnosis", "project_id": run.project_id}))
             artifact = parse_agent_reply(response).get("artifact")
         except Exception as error:
             self._emit(run_id, "build.diagnosed", {"label": label, "available": False, "error": str(error)[:200]})
@@ -584,7 +627,8 @@ class ModuleBuilder:
             return None
         at_fault = artifact.get("at_fault") if artifact.get("at_fault") in ("code", "test", "design", "request") else "code"
         diagnosis = {"label": label, "available": True, "cause": str(artifact["cause"])[:600], "at_fault": at_fault,
-                     "fix": str(artifact.get("fix", ""))[:800], "files": [str(f) for f in artifact.get("files", []) if isinstance(f, str)][:8]}
+                     "fix": str(artifact.get("fix", ""))[:800], "files": [str(f) for f in artifact.get("files", []) if isinstance(f, str)][:8],
+                     "open": [{"test": str(p.get("test", "")), "says": str(p.get("says", ""))[:400]} for p in artifact.get("open") or [] if isinstance(p, dict)][:12]}
         self._emit(run_id, "build.diagnosed", diagnosis)
         return diagnosis
 
@@ -742,7 +786,7 @@ class ModuleBuilder:
         try:
             target(run_id, *(args if args is not None else ()))
         except Exception as error:
-            text = str(error)[:400]
+            text = str(error)[:400] or type(error).__name__
             try:
                 self._undo_unfinished(self.store.get(run_id), "failed feature" if target == self._build else "the agents stopped part way")
             except Exception as failure:  # its snapshot stays, and the next try puts the module back first
@@ -839,8 +883,8 @@ class ModuleBuilder:
         feature = run.kind == "feature"
         label = "feature" if feature else "build"
         module = self.module_dir(run)
-        if feature:
-            self._change_snapshot(run).begin({"why": "feature"})
+        if feature or self._wrote(run):  # written again on request: what is there now is kept until the new one opens
+            self._change_snapshot(run).begin({"why": "feature" if feature else "build again"})
         self._build_files(run_id, run, feature, label, module)  # an exception puts a feature back (_guarded)
 
     def _build_files(self, run_id: str, run: RunRecord, feature: bool, label: str, module: Path) -> None:
@@ -849,7 +893,9 @@ class ModuleBuilder:
         self._stage(run_id, RunStage.BUILDING, "plan approved")
         self._handoff(run_id, "builder", "Write the files from the approved design, then the orchestrator will run the tests." if not feature
                       else "Add the approved feature to the existing module, then the orchestrator will run all tests.")
-        context = self._design_context(run, known)
+        look = self._look_before(module) if feature else None
+        asked = self._asked(run)
+        context = self._design_context(run, known) + (f"\n\n{asked}" if asked else "") + self._earlier_try(run)
         if feature:
             existing = {f["path"] for f in self.list_files(run)}
             planned = {f["path"] for f in known["design_spec"]["files"]}
@@ -865,6 +911,9 @@ class ModuleBuilder:
         # A feature's design lists existing files it builds on: they need not be rewritten.
         file_set = self._builder(run_id, label, context, known, initial=True,
                                  existing={f["path"] for f in self.list_files(run)} if feature else None)
+        if look is not None:
+            self._note_before(run_id, look)
+            file_set = self._first_test_edits(run_id, module, known, file_set, label)
         self._apply(run_id, module, file_set, label)
         checks_result, file_set = self._check_and_repair(run_id, module, known, file_set, label, allow_question=True)
         if checks_result.get("question"):
@@ -874,23 +923,53 @@ class ModuleBuilder:
         if checks_result.get("question"):
             self._ask_criterion(run_id, checks_result["question"], label)
             return
-        self._finish_build(run_id, module, known, checks_result, feature, feature)
+        self._finish_build(run_id, module, known, checks_result, feature, self._change_snapshot(run).active)
+
+    def _earlier_try(self, run: RunRecord) -> str:
+        """For a part written again from the start: why the last try did not work."""
+        start, last = self._work_start(run), next((e for e in reversed(run.events) if e.type == "build.retried"), None)
+        if last is None or not last.data.get("restart") or start is None or last.sequence < start.sequence:
+            return ""
+        return "\n\nAn earlier try at this did not work out, so you write it again from the start. What was found then:\n" + "\n".join(
+            f"- {d.get('cause', '')} {d.get('fix', '')}"[:500] for d in self._tried(run.id))
+
+    def _first_test_edits(self, run_id: str, module: Path, known: dict, file_set: dict, label: str) -> dict:
+        """What the first answer does to tests that exist: always recorded, so the summary lists it. When one is gone or asserts
+        less, the Tester rules on it, knowing what the user asked for; a refused test goes back to what it was. Three real
+        tests once became one that checked nothing, and the message said PASSED (audit, 2026-12-28)."""
+        nothing = {"output": "(no test was failing before this change)", "tests": []}
+        weight = lambda text: len(re.findall(r"\bassert", text))
+        changes = self._test_changes(module, nothing, file_set, every=True)
+        if any(weight(c["after"]) < weight(c["before"]) for c in changes):
+            ruling = self._judge_tests(run_id, module, known, nothing, file_set, every=True)
+            if ruling and ruling["unfair"]:
+                file_set = self._without(module, nothing, file_set, set(ruling["unfair"]), set(ruling["paths"]), fair=set(ruling["fair"]))
+                self._emit(run_id, "build.repair_refused", {"label": label, "round": 0, "tests": ruling["unfair"], "reason": ruling["reason"],
+                                                            "kept": [f["path"] for f in file_set["files"]]})
+        self._record_test_changes(run_id, module, file_set, label)
+        return file_set
 
     def _finish_build(self, run_id: str, module: Path, known: dict, checks_result: dict, feature: bool, restorable: bool,
                       label: str = "build") -> None:
-        if not checks_result["passed"]:
-            self._diagnose(run_id, module, known, checks_result, label)
+        points = self._still_wrong(run_id, module, known, checks_result, label)
+        if points is None:  # nothing opens: the only case in which there is nothing to hand over
             if restorable:
-                self._restore(self.store.get(run_id), "failed feature")
-            self._finish_failed(run_id, "The feature does not pass its tests yet, so the module was put back to its previous version; the attempt is kept. Keep going and the Builder picks it up with its diagnosis." if feature
-                                else "A few tests still fail after the automatic repairs. The files are kept; keep going and the Builder picks up from here with its diagnosis.",
+                self._restore(self.store.get(run_id), "failed feature" if feature else "the module written again does not open")
+            self._finish_failed(run_id, "The feature does not open yet, so the module was put back to its previous version; the attempt is kept. Keep going and the Builder picks it up with its diagnosis." if feature
+                                else "The module does not open yet after the automatic repairs. The files are kept; keep going and the Builder picks up from here with its diagnosis.",
                                 rolled_back=feature)
             return
-        checks_result, left, _ = self._tie_ends(run_id, module, known, checks_result, label, self.store.get(run_id).goal)
-        checks_result, seen = self._visual_check(run_id, module, known, checks_result)
+        left: list[str] = []
+        if not points:
+            checks_result, left, _ = self._tie_ends(run_id, module, known, checks_result, label, self.store.get(run_id).goal)
+        checks_result, seen, faults = self._visual_check(run_id, module, known, checks_result)
+        if points:  # a fix for the look may have settled one of them
+            names = set().union(*failing_names(checks_result))
+            points = [p for p in points if not checks_result["passed"] and (not p["test"] or p["test"] in names)]
+        points += [{"test": "", "says": f"{str(i.get('where') or 'The page')}: {i.get('problem', '')}"[:400], "before": False} for i in faults][:6]
         files = [f["path"] for f in self.list_files(self.store.get(run_id))]
         qa = self._verify_healing(run_id, known, checks_result, files)
-        gaps = self._gaps(known, qa)
+        gaps = self._gaps(known, qa) if not points else []
         if gaps:
             # The Tester found planned cases no test exercises: the Builder writes those tests, then the Tester looks again.
             closed = self._close_gaps(run_id, module, known, gaps)
@@ -902,6 +981,9 @@ class ModuleBuilder:
         run = self.store.get(run_id)
         version = self._version(run)
         text = checks.render_build_summary(known["task_spec"], qa, files, checks_result, version)
+        if points:
+            text = delivery.render("The feature" if feature else "The module", points, _counts(checks_result.get("tests", [])),
+                                   str(checks_result.get("halted") or "")) + "\n\n" + text
         features = brief.feature_report(run, known, qa, checks_result.get("tests"))
         if features:
             text += "\n\n" + brief.render_features(features)
@@ -923,19 +1005,45 @@ class ModuleBuilder:
         if moved:
             text += "\n\nParts that were there before and now start differently (say so if you do not want this):\n" + "\n".join(f"- {line}" for line in moved)
         run.append_message(Message.create("agent", text, agent_id=MANAGER))
-        if run.stage != RunStage.REVIEW:
-            run.transition(RunStage.REVIEW, "build verified")
-        run.status = RunStatus.READY_FOR_REVIEW
-        self._change_snapshot(run).clear()
-        self._step_snapshot(run).clear()
+        self._to_review(run, "build verified", save=False)  # saved once, below: whoever sees it ready also sees what was built
+        self._keep_undo(run, bool(points) and feature)
         if run.project_id:  # changes are shown against the first build (an uploaded module has its baseline already)
             baseline = Baseline(self.w.orchestrator.workspaces.project_dir(run.project_id) / "baseline")
             if not baseline.active:
                 baseline.take(module, "first build")
-        run.append_event("build.completed", {"version": version, "files": files, "checks_passed": True, "kind": run.kind,
+        run.append_event("build.completed", {"version": version, "files": files, "checks_passed": checks_result["passed"], "kind": run.kind,
                                               "verdict": qa["verdict"] if qa else None, "module_path": str(module),
-                                              **({"features": features} if features else {}), **({"unfinished": left} if left else {})})
+                                              **({"features": features} if features else {}), **({"unfinished": left} if left else {}),
+                                              **({"open": points, "can_undo": self._undo_snapshot(run).active} if points else {}),
+                                              **({"halted": str(checks_result["halted"])[:400]} if points and checks_result.get("halted") else {})})
         self.store.save(run)
+
+    def _still_wrong(self, run_id: str, module: Path, known: dict, result: dict, label: str) -> list[dict] | None:
+        """[] when every check passes; what is open, in plain words, when some do not and the module opens; None when it does not open."""
+        if result["passed"]:
+            return []
+        if not self._opens(module):
+            self._diagnose(run_id, module, known, result, label)
+            if result.get("halted"):  # nothing to hand over, and the reason is not the module: the card says what stopped the agents
+                raise result["halted"]
+            return None
+        before, names = self._failed_before(run_id), set().union(*failing_names(result))
+        if not (names and names <= before):
+            self._diagnose(run_id, module, known, result, label)
+        run = self.store.get(run_id)
+        start = self._work_start(run)
+        diagnosis = next((e.data for e in reversed(run.events) if e.type == "build.diagnosed" and e.data.get("available") and (start is None or e.sequence > start.sequence)), None)
+        return delivery.open_points(names, result, known, diagnosis, before)
+
+    def _keep_undo(self, run: RunRecord, keep: bool) -> None:
+        """`keep`: the person may still want this work undone; the snapshot of an earlier part of it is joined to this one."""
+        change, undo = self._change_snapshot(run), self._undo_snapshot(run)
+        if keep:
+            change.hand_to(undo)
+        else:
+            undo.clear()
+        change.clear()
+        self._step_snapshot(run).clear()
 
     def _note_for_the_team(self, run_id: str, module: Path) -> None:
         """A linked module carries a short note about what was built and why: this platform's records stay on this computer."""
@@ -1134,13 +1242,13 @@ class ModuleBuilder:
         self._emit(run_id, "qa.gaps_closed", {"passed": True, "files": [f["path"] for f in fix["files"]]})
         return result
 
-    def _restore(self, run: RunRecord, why: str, step: bool = False) -> None:
+    def _restore(self, run: RunRecord, why: str, step: bool = False, snapshot: Snapshot | None = None) -> None:
         """Undo this change (or, with `step`, only the step inside it): every file it wrote goes back to its earlier
         content, files it created are removed.
 
         Files the change never touched (the developer's own work, data, git) are left exactly as they are, and so are
         files someone else changed after the platform wrote them: their earlier content would undo that work."""
-        snapshot, module = (self._step_snapshot(run) if step else self._change_snapshot(run)), self.module_dir(run)
+        snapshot, module = snapshot or (self._step_snapshot(run) if step else self._change_snapshot(run)), self.module_dir(run)
         attempt = Path(run.workspace_path) / "attempts" / str(sum(e.type == "module.restored" for e in run.events) + 1)
         skipped = snapshot.foreign(module)
         kept = snapshot.keep_attempt(module, attempt)
@@ -1170,42 +1278,118 @@ class ModuleBuilder:
         self._stage(run_id, RunStage.BUILDING, f"revision {number}")
         self._handoff(run_id, "builder", f"Revision {number}: {request[:160]}")
         existing = {f["path"] for f in self.list_files(run)}
-        context = (self._design_context(run, known, condensed=True) + "\n\nCurrent module files:\n" + self._read_for(run_id, module, existing, known, request)
-                   + f"\n\nChange request from the user:\n{request}\n\nYour task: apply exactly this change with the smallest edit. Return only the files you change or add (complete content) and list removed files in `delete`. Do not alter behaviour the user did not mention; keep the existing tests passing and update a test only if the behaviour it checks was requested to change. "
+        earlier, said = delivery.just_before(run, number), delivery.notes(run)
+        look = self._look_before(module)
+        context = (self._design_context(run, known, condensed=True) + "\n\nCurrent module files:\n"
+                   + self._read_for(run_id, module, existing, known, request + (f"\n{earlier}" if earlier else "")) + (f"\n\n{earlier}" if earlier else "") + self._earlier_try(run)
+                   + f"\n\nChange request from the user:\n{request}" + ("\nThey add: " + " ".join(said) if said else "") + "\n\nWhen this only asks something, or nothing in the module has to "
+                     "change, answer in `message` (up to 150 words, plain language) and return `files` as an empty list.\n\nYour task: apply exactly this change with the smallest edit. Return only the files you change or add (complete content) and list removed files in `delete`. Do not alter behaviour the user did not mention; keep the existing tests passing and update a test only if the behaviour it checks was requested to change. "
                    + FLOW_TEST + " Reply with the JSON object described in your instructions.")
+        label = f"revision {number}"
         try:
-            file_set = self._builder(run_id, f"revision {number}", context, known, initial=False, existing=existing, kind="revision")
-            self._apply(run_id, module, file_set, f"revision {number}")
-            result, file_set = self._check_and_repair(run_id, module, known, file_set, f"revision {number}")
-            result, file_set = self._keep_fixing(run_id, module, known, result, file_set, f"revision {number}")
-            ok = result["passed"]
+            file_set = self._builder(run_id, label, context, known, initial=False, existing=existing, kind="revision")
         except ArtifactRejected as error:
-            ok, file_set, result = False, None, {"output": str(error)}
-        left: list[str] = []
-        if ok:
-            result, left, more = self._tie_ends(run_id, module, known, result, f"revision {number}", request)
-            file_set = {**file_set, "files": file_set["files"] + more}
+            look.join()
+            self._revision_failed(run_id, number, f"the Builder's answer could not be used ({str(error)[:300]})")
+            return
+        self._note_before(run_id, look)
+        if not file_set["files"] and not file_set.get("delete"):
+            self._answered(run_id, number)
+            return
+        self._undo_snapshot(run).clear()  # from here on this change is the one that can be undone
+        try:
+            file_set = self._first_test_edits(run_id, module, known, file_set, label)
+            self._apply(run_id, module, file_set, label)
+            result, file_set = self._check_and_repair(run_id, module, known, file_set, label, allow_question=True)
+            result, file_set = self._keep_fixing(run_id, module, known, result, file_set, label, allow_question=True)
+        except ArtifactRejected as error:
+            self._revision_failed(run_id, number, str(error)[:400])
+            return
+        if result.get("question"):
+            self._ask_criterion(run_id, result["question"], label)
+            return
+        self._finish_revision(run_id, number, module, known, result, file_set)
+
+    def _answered(self, run_id: str, number: int) -> None:
+        """The message was a question: the Builder's words are the answer, and nothing in the module changed."""
+        self._change_snapshot(self.store.get(run_id)).clear()
         run = self.store.get(run_id)
-        if not ok:
-            if file_set is not None:
-                self._diagnose(run_id, module, known, result, f"revision {number}")
-            self._restore(self.store.get(run_id), f"revision {number} failed")
-            run = self.store.get(run_id)
-            run.append_message(Message.create("agent", f"Revision {number} could not be applied safely, so the module was restored to its previous version. Reason: {str(result.get('output', ''))[-400:].strip()}\nThe attempt is kept; keep going and the Builder picks it up.", agent_id=MANAGER))
-            run.append_event("revision.failed", {"number": number, "rolled_back": True})
-        else:
-            files = list(dict.fromkeys(f["path"] for f in file_set["files"]))
-            run.append_message(Message.create("agent", f"Revision {number} applied to {len(files)} file(s): {', '.join(files)}. Automated checks: PASSED."
-                                              + self._still_open(left) + (self._untested(files) if not left else "") + " Anything else to change?"
-                                              + self._gone_controls(run_id, module) + self._changed_expectations(run, module), agent_id=MANAGER))
-            run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": True, **({"unfinished": left} if left else {})})
-            self._change_snapshot(run).clear()
-        if run.stage == RunStage.REPAIR:
-            run.transition(RunStage.QA, f"revision {number} checks finished")
+        run.append_event("revision.answered", {"number": number})
+        run.append_message(Message.create("agent", "Nothing in the module was changed. If you did want a change, say what should be different.", agent_id=MANAGER))
+        self._to_review(run, f"revision {number} answered")
+
+    def _to_review(self, run: RunRecord, why: str, save: bool = True) -> None:
+        if run.stage in (RunStage.REPAIR, RunStage.BUILDING):
+            run.transition(RunStage.QA, why)
         if run.stage != RunStage.REVIEW:
-            run.transition(RunStage.REVIEW, f"revision {number} finished")
+            run.transition(RunStage.REVIEW, why)
         run.status = RunStatus.READY_FOR_REVIEW
-        self.store.save(run)
+        if save:
+            self.store.save(run)
+
+    def _revision_failed(self, run_id: str, number: int, why: str, continued: bool = False) -> None:
+        self._restore(self.store.get(run_id), f"revision {number} failed")
+        run = self.store.get(run_id)
+        run.append_message(Message.create("agent", f"Change {number} did not work out, so the module is back to how it was before it: {why.rstrip('.')}.\n"
+                                          "What was written is kept; keep going and the Builder picks it up.", agent_id=MANAGER))
+        run.append_event("revision.failed", {"number": number, "rolled_back": True, "reason": why[:400], **({"continued": True} if continued else {})})
+        self._to_review(run, f"revision {number} finished")
+
+    def _finish_revision(self, run_id: str, number: int, module: Path, known: dict, result: dict, file_set: dict, continued: bool = False) -> None:
+        """A change is handed over when the module opens, with what is not right yet named; it is undone only when nothing opens."""
+        label, run = f"revision {number}", self.store.get(run_id)
+        points = self._still_wrong(run_id, module, known, result, label)
+        if points is None:
+            self._revision_failed(run_id, number, "the module no longer opened with it", continued)
+            return
+        snapshot, code = self._change_snapshot(run), lambda paths: [p for p in paths if not p.startswith("tests/")]
+        if code(f["path"] for f in file_set["files"]) and snapshot.active and not self._undo_snapshot(run).active and not snapshot.changed(module):
+            self._revision_failed(run_id, number, "the repairs put everything back to how it was, so nothing in the module changed", continued)
+            return
+        left: list[str] = []
+        if not points:
+            asked = next((e.data.get("request", "") for e in reversed(run.events) if e.type == "revision.requested"), "")
+            result, left, more = self._tie_ends(run_id, module, known, result, label, asked)
+            file_set = {**file_set, "files": file_set["files"] + more}
+        if run.kind == "module" and "task_spec" in known and not any(e.type == "build.completed" for e in run.events):
+            # The first time this module is whole: it gets the browser, the Designer and the Tester, like any first build.
+            self._emit(run_id, "revision.completed", {"number": number, "files": sorted({f["path"] for f in file_set["files"]}), "checks_passed": result["passed"]})
+            self._finish_build(run_id, module, known, result, False, False, label=label)
+            return
+        points += [{"test": "", "says": f"{fault['where']}: {fault['problem']}"[:400], "before": False} for fault in self._browser_faults(run_id, module, known)]
+        run = self.store.get(run_id)
+        files = list(dict.fromkeys(f["path"] for f in file_set["files"]))
+        if points:
+            text = delivery.render(f"Change {number}", points, _counts(result.get("tests", [])), str(result.get("halted") or "")) + f"\n\nChanged: {', '.join(files)}."
+        else:
+            text = (f"Change {number} is in {len(files)} file(s): {', '.join(files)}. "
+                    + ("This module has no tests the platform can run, so only opening it was checked." if result.get("untested") else "Automated checks: PASSED."))
+        text += (self._still_open(left) + (self._untested(files) if not left and not points and not result.get("untested") else "")
+                 + ("" if points else " Anything else to change?") + self._gone_controls(run_id, module) + self._changed_expectations(run, module))
+        run.append_message(Message.create("agent", text, agent_id=MANAGER))
+        self._keep_undo(run, bool(points))
+        run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": result["passed"], **({"continued": True} if continued else {}),
+                                                **({"unfinished": left} if left else {}), **({"untested": True} if result.get("untested") else {}),
+                                                **({"open": points, "can_undo": self._undo_snapshot(run).active} if points else {}),
+                                                **({"halted": str(result["halted"])[:400]} if points and result.get("halted") else {})})
+        self._to_review(run, f"revision {number} finished")
+
+    def _browser_faults(self, run_id: str, module: Path, known: dict) -> list[dict]:
+        """After a change: what the browser shows without a model (the app not drawn, an error, a tab that is gone). A change that
+        passes its tests can still leave a blank page. How it looks is the user's to judge."""
+        run = self.store.get(run_id)
+        if self.screenshots is None or not run.project_id or self.w._provider_id(run) == "replay" or not layout.has_page(module):
+            return []
+        try:
+            shots = self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [])
+        except Exception as error:
+            shots = {"error": str(error)}
+        if shots.get("error"):
+            self._emit(run_id, "visual.skipped", {"reason": str(shots["error"])[:300]})
+            return []
+        self._emit(run_id, "visual.captured", {"round": 1, "shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"], "missing_tabs": shots["missing_tabs"],
+                                               "console_errors": shots["console_errors"][:5], "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", [])})
+        return self._seen_by_code(module, {**shots, "layout": {}})
 
     # -- steps -------------------------------------------------------------
 
@@ -1256,7 +1440,7 @@ class ModuleBuilder:
             errors = (self._validate_file_set(fix, None, existing) if fix["files"] else []) or (checks.check_kit_usage(fix) if run.kind == "module" else [])
             if errors:
                 return "Not accepted yet:\n- " + "\n- ".join(errors[:8])
-            moved = self._weakened(module, known, result, fix, redesign)
+            moved = self._moved_limits(run_id, module, known, result, fix, redesign)
             ruling = None if moved else self._judge_tests(run_id, module, known, result, fix, hint, every=True)
             if (moved or (ruling and ruling["unfair"])) and refused < REFUSALS:
                 refused += 1
@@ -1316,17 +1500,57 @@ class ModuleBuilder:
     def _only_old_failures(self, run_id: str, result: dict) -> bool:
         """What still fails failed before the work began: worth one repair in passing, not a hunt."""
         before = self._failed_before(run_id)
-        names, unloaded = failing_names(result) if before else (set(), set())
-        return bool(names) and not unloaded and names <= before
+        names = set().union(*failing_names(result)) if before else set()
+        return bool(names) and names <= before
 
-    def _check_before(self, run_id: str, module: Path) -> None:
-        """Run the module's checks before anything is changed, so a test that fails already is not blamed on this request."""
-        if not (module / "tests").is_dir():
+    @staticmethod
+    def _no_worse(result: dict, settled: set[str]) -> bool:
+        names = set().union(*failing_names(result))
+        return result["passed"] or (bool(names) and names <= settled and not result.get("partial"))
+
+    def _asked(self, run: RunRecord) -> str:
+        return delivery.asked(run, self.w.decisions(run))
+
+    def _opens(self, module: Path) -> bool:
+        """There is something to hand over: the app loads and its pages render, whatever the tests say."""
+        try:
+            return bool((opens(module) or {}).get("passed"))
+        except Exception:  # it did not finish loading
+            return False
+
+    def _look_before(self, module: Path) -> Thread:
+        """Run the module's checks before anything is changed, while the Builder writes: a test that fails already is not
+        blamed on this request (two merged pull requests can break each other's test). `_note_before` takes the result."""
+        found: dict = {}
+        thread = Thread(target=lambda: found.update(self._run_checks(module)), daemon=True)
+        thread.found = found
+        thread.start()
+        return thread
+
+    def _note_before(self, run_id: str, look: Thread) -> None:
+        look.join()
+        result = look.found
+        if not result:  # the checks themselves could not run: nothing is known, and nothing is excused
             return
-        result = self._run_checks(module)
         names, unloaded = failing_names(result) if not result["passed"] else (set(), set())
-        self._emit(run_id, "checks.before", {"passed": result["passed"], "failing": sorted(names | unloaded)[:60], "output": "" if result["passed"] else result["output"][-1500:],
-                                             "duration_ms": result["duration_ms"]})
+        ran = [t for t in result.get("tests") or [] if not str(t.get("where", "")).startswith("unittest.")]
+        none = not ran and bool(re.search(r"tests/ directory is missing|NO TESTS RAN|Ran 0 tests|No module named '?pytest", str(result.get("output", ""))))
+        self._emit(run_id, "checks.before", {"passed": result["passed"], "failing": sorted(names | unloaded)[:60], **({"no_tests": True} if none else {}),
+                                             "output": "" if result["passed"] else result["output"][-1500:], "duration_ms": result["duration_ms"]})
+
+    def _without_tests(self, run_id: str, module: Path, result: dict) -> dict:
+        """A module that had no test the platform can run (none at all, or pytest without pytest) is judged by loading it: a
+        change of wording used to be undone for "tests/ directory is missing". Only when it was so before the change."""
+        if result["passed"] or any(not str(t.get("where", "")).startswith("unittest.") for t in result.get("tests") or []):
+            return result
+        last = next((e for e in reversed(self.store.get(run_id).events) if e.type in ("checks.before", "plan.approved", "revision.requested")), None)
+        if last is None or not last.data.get("no_tests") or not re.search(r"tests/ directory is missing|NO TESTS RAN|Ran 0 tests|No module named '?pytest", result["output"]):
+            return result
+        try:
+            loaded = opens(module) or {"passed": True, "output": "", "shown": ""}
+        except Exception as error:
+            loaded = {"passed": False, "output": f"The app did not finish loading: {error}", "shown": ""}
+        return {**result, "passed": loaded["passed"], "untested": True, "output": loaded["output"][-3500:], "command": "no tests to run" + loaded["shown"]}
 
     def _on_current_files(self, run_id: str, label: str, context: str, ask) -> dict:
         """The Builder's answer, made from the files as they are now: when one it wants to write changed meanwhile, it is
@@ -1367,6 +1591,15 @@ class ModuleBuilder:
                 gone = (test_edits.test_names((module / path).read_text(encoding="utf-8", errors="replace")) & failing) - written
                 found |= {name: "its file is deleted" for name in sorted(gone)}
         return found
+
+    def _moved_limits(self, run_id: str, module: Path, known: dict, result: dict, fix: dict, redesign: bool) -> dict[str, str]:
+        """`_weakened`, unless the user asked for a change: then a criterion's number may be just what the request replaces
+        ("show it in feet"), and the Tester rules with the request in front of it. A changed seed or a deleted test stays refused."""
+        found = self._weakened(module, known, result, fix, redesign)
+        start = self._work_start(self.store.get(run_id))
+        if start is None or start.type != "revision.requested":
+            return found
+        return {test: why for test, why in found.items() if "no longer uses" not in why}
 
     def _test_changes(self, module: Path, result: dict, fix: dict, every: bool = False) -> list[dict]:
         """The failing tests this repair changes, deletes or takes the support out from under (see test_edits). `every`: also
@@ -1437,16 +1670,24 @@ class ModuleBuilder:
                    if any(c["test"].startswith(case_test_name(case["id"])) for c in changes)]
         # Three refusals in a row of the same right correction (live, 2026-12-27): the plan had asked for agreement to 1e-6
         # of two estimators that differ by definition, and the referee was not told where the number came from.
-        refused = sum(bool({c["test"] for c in changes} & set(e.data.get("unfair") or [])) for e in run.events if e.type == "tests.judged")
+        rulings = [e.data for e in run.events if e.type == "tests.judged" and {c["test"] for c in changes} & set(e.data.get("unfair") or [])]
+        refused = len(rulings)
+        before_us = self._failed_before(run_id)
+        old = sorted({c["test"] for c in changes} & before_us)
+        since = self._code_since(run, module)
         context = "\n\n".join(part for part in [
             f"Acceptance criteria:\n{criteria}", "Real failures before the change, with the measured values:\n" + "\n".join(digest[:12]),
             *(shown[c["test"]][:JUDGED_CHARS] for c in changes),
+            self._asked(run),
+            "These tests failed already before this work began: " + ", ".join(old[:12]) if old else "",
             f"The Builder's explanation: {str(fix.get('notes', ''))[:900]}", f"Diagnosis it was given: {hint[:900]}" if hint else "",
             f"An earlier check of the criterion advised: {advised}" if advised else "",
             "What the test plan asks of these tests:\n" + "\n".join(planned) if planned else "",
             (f"You refused {refused} earlier change(s) to these tests, and the module still misses the original limit. Do not repeat yourself: work out the value a "
              "correct implementation gives in this case, from the code and the numbers in the test. If it misses the original limit too, the limit was wrong and a new "
-             "one of that order is fair; if it does not, name the exact line of the module that is wrong.") if refused else "",
+             "one of that order is fair; if it does not, name the exact line of the module that is wrong. What you said: "
+             + " | ".join(str(ruling.get("reason", ""))[:400] for ruling in rulings[-3:])) if refused else "",
+            "What the module's code changed since the user asked:\n" + since if since else "",
             "Changes to the module in the same repair:\n" + ("\n".join(others) or "(none)"),
             "Code under test (before the change):\n" + "\n".join(code) if code else "", "Reply with the JSON object described in your instructions."] if part)
         self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "test change review", "skills": [], "references": [],
@@ -1467,8 +1708,13 @@ class ModuleBuilder:
                                                    "attempts": 1, "outcome": "unavailable", "error": str(error)[:200]})
             artifact, verdicts = {}, {}
         verdicts |= {name: {"reason": "the change is too long to rule on; change only the lines that are wrong"} for name in too_long}
-        unfair = [name for name in names if verdicts.get(name, {}).get("fair") is not True]
-        reason = "; ".join(f"{name}: {str(verdicts.get(name, {}).get('reason') or 'no ruling, so the original stands')[:300]}" for name in (unfair or names))
+        # A ruling that says the old value is wrong and the new test checks the same claim, and then "not fair", contradicts itself:
+        # five of six rulings on one correct index did (audit, 2026-12-28), and the module could not get out.
+        agrees = lambda v: v.get("fair") is True or ((v.get("old_expectation_holds"), v.get("new_expectation_right"), v.get("same_claim_checked")) == (False, True, True))
+        unfair = [name for name in names if name in too_long or not agrees(verdicts.get(name, {}))]
+        reason = "; ".join(f"{name}: {str(verdicts.get(name, {}).get('reason') or 'no ruling, so the original stands')[:300]}"
+                           + (f" The right value here: {str(value)[:120]}." if name in unfair and (value := verdicts.get(name, {}).get("correct_value")) else "")
+                           for name in (unfair or names))
         ruling = {"unfair": unfair, "paths": sorted({c["path"] for c in changes if c["test"] in unfair}), "reason": reason,
                   "advice": str(artifact.get("advice") or "")[:500] if unfair else "",
                   "fair": {name: str(verdicts[name].get("reason") or "")[:300] for name in names if name not in unfair}}
@@ -1480,12 +1726,19 @@ class ModuleBuilder:
         """Tests still failing after the repair rounds: diagnose why, then repair again with that diagnosis, up to
         AUTO_CONTINUES times, before the run is reported as failed. Stops early when the diagnosis says the request
         itself cannot be met as written (only the developer can change that)."""
-        attempt, limit, seen, tried, pending = 0, AUTO_CONTINUES, {failing_set(result)}, [], None
+        # A person who presses Keep going gets one more diagnosis, by the strong model and told what was tried: the same
+        # three rounds from the start, four presses in a row, cost $2.40 and changed nothing (live, 2026-12-28).
+        tried = self._tried(run_id)
+        attempt, limit, seen, pending = 0, 1 if "(continued" in label else AUTO_CONTINUES, {failing_set(result)}, None
         while attempt < limit:
             attempt += 1
-            if result.get("passed") or result.get("question") or self._repairs_cost(run_id) >= REPAIR_USD or self._only_old_failures(run_id, result):
+            if result.get("passed") or result.get("question") or result.get("halted") or self._repairs_cost(run_id) >= REPAIR_USD or self._only_old_failures(run_id, result):
                 break
-            if allow_question and attempt == 1 and not self._asked_before(run_id):
+            if result.get("partial"):  # the diagnosis must know what else the repairs broke
+                result = self._whole(run_id, module, known, result, label)
+                if result["passed"]:
+                    break
+            if allow_question and attempt == 1:
                 # Only a criterion test still fails: if the threshold, not the code, is the problem, that is the developer's call.
                 proposal = self._criterion_proposal(run_id, module, known, result)
                 if proposal:
@@ -1494,8 +1747,7 @@ class ModuleBuilder:
             if diagnosis and diagnosis.get("at_fault") == "request":
                 result = {**result, "diagnosed": True}
                 break
-            if diagnosis:
-                tried.append(diagnosis)
+            refusals = self._refusals(run_id)
             redesign = bool(diagnosis and diagnosis.get("at_fault") == "design")
             self._emit(run_id, "build.continued", {"after": label, "auto": True, "attempt": attempt, **({"redesign": True} if redesign else {})})
             hint = (f"Diagnosis of why the tests still fail after the earlier repairs: {diagnosis.get('cause', '')}\n"
@@ -1510,7 +1762,9 @@ class ModuleBuilder:
             result, file_set = self._check_and_repair(run_id, module, known, file_set, f"{label} (self-fix {attempt})", hint=hint, result=result,
                                                       allow_question=allow_question, redesign=redesign)
             after = failing_set(result)
-            if not result.get("passed") and not result.get("question") and attempt == limit and limit < AUTO_CONTINUES_MAX:
+            if diagnosis:
+                tried.append({**diagnosis, "refused": self._refusals(run_id) > refusals})
+            if not result.get("passed") and not result.get("question") and not result.get("halted") and attempt == limit and limit < AUTO_CONTINUES_MAX:
                 if after not in seen:
                     limit += 1  # still moving (a failure not seen before): one more diagnosis and repair
                 else:
@@ -1522,11 +1776,32 @@ class ModuleBuilder:
                         result = {**result, "diagnosed": True}
             seen.add(after)
         if not result.get("passed") and not result.get("question") and result.get("partial"):
-            # Before the run is reported as failed: a test can fail alone and pass among the others.
-            result = {**self._checked(module, known), **({"diagnosed": True} if result.get("diagnosed") else {})}
-            self._emit(run_id, "build.checks", {"label": label, "round": MAX_REPAIRS, **{k: v for k, v in result.items() if k not in ("tests", "question")},
-                                                "counts": _counts(result.get("tests", []))})
+            # Before it is handed over: a test can fail alone and pass among the others.
+            result = self._whole(run_id, module, known, result, label)
         return result, file_set
+
+    def _whole(self, run_id: str, module: Path, known: dict, result: dict, label: str) -> dict:
+        """Every check, after rounds that only ran the tests that failed."""
+        whole = {**self._without_tests(run_id, module, self._checked(module, known)), **{k: result[k] for k in ("diagnosed", "halted") if k in result}}
+        self._emit(run_id, "build.checks", {"label": label, "round": MAX_REPAIRS, **_event(whole), "counts": _counts(whole.get("tests", []))})
+        return whole
+
+    def _refusals(self, run_id: str) -> int:
+        return sum(e.type in ("build.repair_refused", "build.edit_refused") for e in self.store.get(run_id).events)
+
+    def _tried(self, run_id: str) -> list[dict]:
+        """The diagnoses made for this request so far, each with whether its fix was refused rather than applied: a fix that
+        was never applied may well be the right one."""
+        run = self.store.get(run_id)
+        start, tried = self._work_start(run), []
+        for event in run.events:
+            if start is not None and event.sequence <= start.sequence:
+                continue
+            if event.type == "build.diagnosed" and event.data.get("available"):
+                tried.append({**event.data, "refused": False})
+            elif event.type in ("build.repair_refused", "build.edit_refused") and tried:
+                tried[-1]["refused"] = True
+        return tried[-6:]
 
     def _call_builder(self, run_id: str, label: str, context: str, known: dict, initial: bool, existing: set[str] | None = None,
                       messages: list | None = None, kind: str = "build") -> dict:
@@ -1575,6 +1850,9 @@ class ModuleBuilder:
                 dropped = checks.drop_kit_files(reply["artifact"], self.module_dir(run))
                 if dropped:
                     self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: the platform's own file, left as it is" for path in dropped]})
+            if kind == "revision" and (reply["message"] or "").strip() and not (reply["artifact"] or {}).get("files") and not (reply["artifact"] or {}).get("delete"):
+                reply["artifact"] = {"files": [], "notes": "(answered)"}  # a question: the message is the answer
+                break
             errors = self._validate_file_set(reply["artifact"], design, existing)
             if not errors and run.kind == "module":
                 errors = checks.check_kit_usage(reply["artifact"])
@@ -1675,17 +1953,18 @@ class ModuleBuilder:
 
     def _check_and_repair(self, run_id: str, module: Path, known: dict, file_set: dict, label: str,
                           allow_question: bool = False, hint: str = "", result: dict | None = None,
-                          redesign: bool = False) -> tuple[dict, dict]:
+                          redesign: bool = False, settled: set[str] = frozenset()) -> tuple[dict, dict]:
+        """`settled`: tests that were failing when this step began and are not its concern."""
+        check = lambda *earlier: self._without_tests(run_id, module, self._checked(module, known, *earlier))
         self._stage(run_id, RunStage.QA, f"{label}: running tests")
-        result = result if result is not None else self._checked(module, known)
+        result = result if result is not None else check()
         asked, excused = False, set()  # excused: failing tests the Tester agreed to see changed or removed
         for round_number in range(0, MAX_REPAIRS + 1):
-            self._emit(run_id, "build.checks", {"label": label, "round": round_number, **{k: v for k, v in result.items() if k not in ("tests", "question")},
-                                                "counts": _counts(result.get("tests", []))})
-            if result["passed"]:
+            self._emit(run_id, "build.checks", {"label": label, "round": round_number, **_event(result), "counts": _counts(result.get("tests", []))})
+            if result["passed"] or (settled and self._no_worse(result, settled)):
                 break
             # After at least one honest repair, a failure that is only a criterion threshold goes to the human.
-            if allow_question and not asked and round_number >= 1 and not self._asked_before(run_id):
+            if allow_question and not asked and round_number >= 1:
                 asked = True
                 proposal = self._criterion_proposal(run_id, module, known, result)
                 if proposal:
@@ -1695,7 +1974,8 @@ class ModuleBuilder:
             self._stage(run_id, RunStage.REPAIR, f"{label}: repair round {round_number + 1}")
             existing = {f["path"] for f in self.list_files(self.store.get(run_id))}
             before = self._failed_before(run_id)
-            context = (self._design_context(self.store.get(run_id), known, condensed=True)
+            asked_for = self._asked(self.store.get(run_id))
+            context = (self._design_context(self.store.get(run_id), known, condensed=True) + (f"\n\n{asked_for}" if asked_for else "")
                        + f"\n\nThe module's automated checks failed. Real output (tail):\n{result['output']}\n\nRelevant files:\n"
                        + self._repair_files(module, existing, result["output"], {f["path"] for f in file_set["files"]})
                        + self._same_failure_note(run_id, result["output"])
@@ -1711,16 +1991,17 @@ class ModuleBuilder:
                 else:
                     fix = self._builder(run_id, f"{label} repair {round_number + 1}", context + task, known, initial=False, existing=existing, kind="repair")
             except Exception as error:
-                if not healing.retryable(error):
-                    raise
-                # A repair answer that never passed its checks loses this round only; the next round starts fresh.
                 self._emit(run_id, "build.repair_skipped", {"label": label, "round": round_number + 1, "error": str(error)[:400]})
-                continue
+                if not healing.retryable(error):
+                    if not isinstance(error, ProviderError):
+                        raise
+                    return {**result, "halted": error}, file_set  # a spent budget, a refused key: what opens is handed over as it is
+                continue  # a repair answer that never passed its checks loses this round only; the next round starts fresh
             # Moving a criterion test's seed or threshold until it passes is not a fix (a live SEIR run swapped seed 42
             # for 0): refuse it, and let the developer decide on the threshold when the Builder thinks it is the problem.
             # Only the tests that do so are refused; the rest of the repair is kept, and its test edits go to the Tester.
             worked, ruling = fix.pop("worked", False), fix.pop("ruling", None)
-            moved = {} if ruling else self._weakened(module, known, result, fix, redesign)
+            moved = {} if ruling else self._moved_limits(run_id, module, known, result, fix, redesign)
             if moved:
                 fix = self._without(module, result, fix, set(moved), set(moved))
             if not ruling and (fix["files"] or fix.get("delete")):
@@ -1733,7 +2014,7 @@ class ModuleBuilder:
                 reason = "; ".join([*(f"{name}: {why}" for name, why in moved.items()), *([ruling["reason"]] if unfair else [])])
                 self._emit(run_id, "build.repair_refused", {"label": label, "round": round_number + 1, "tests": names, "reason": reason,
                                                             **({"kept": [f["path"] for f in kept]} if kept else {})})
-                if not kept and allow_question and not asked and not self._asked_before(run_id):
+                if not kept and allow_question and not asked:
                     asked = True
                     proposal = self._criterion_proposal(run_id, module, known, result)
                     if proposal:
@@ -1749,10 +2030,10 @@ class ModuleBuilder:
             except ModuleChanged as error:  # changed while the repair was judged: the next round reads the new files
                 self._emit(run_id, "build.repair_skipped", {"label": label, "round": round_number + 1, "error": str(error)[:400]})
                 self._stage(run_id, RunStage.QA, f"{label}: re-running tests")
-                result = self._run_checks(module)
+                result = check()
                 continue
             self._stage(run_id, RunStage.QA, f"{label}: re-running tests")
-            result = self._checked(module, known, result, excused)
+            result = check(result, excused)
             file_set = {"files": file_set["files"] + fix["files"], "notes": fix["notes"]}
         return result, file_set
 
@@ -1868,12 +2149,18 @@ class ModuleBuilder:
         `partial` says nothing about the other tests, and only a failing one is ever partial."""
         again = [f"{t['where']}.{t['name']}" for t in (before or {}).get("tests") or []
                  if t.get("status") in ("FAIL", "ERROR", "timeout") and t.get("where") and not t["where"].startswith("unittest.")]
-        everything = not (before or {}).get("partial") and len(again) == len((before or {}).get("tests") or [])
+        everything = ((not (before or {}).get("partial") and len(again) == len((before or {}).get("tests") or []))
+                      or (before or {}).get("full_ms", FULL_AGAIN_MS) < FULL_AGAIN_MS)
         result = self._run_checks(module, again) if again and not everything else {"passed": True}
         if result["passed"] or not result.get("tests") or any(str(t.get("where", "")).startswith("unittest.") for t in result["tests"]):
             result = self._run_checks(module)  # they pass now, or were renamed: every test, the app and its pages
         else:
             result["partial"] = True
+        result["full_ms"] = (before or {}).get("full_ms", FULL_AGAIN_MS) if result.get("partial") else result.get("duration_ms", 0)
+        if before and not before["passed"] and not before.get("partial") and not result["passed"] and not result.get("partial"):
+            broke = sorted(set().union(*failing_names(result)) - set().union(*failing_names(before)))
+            if broke:
+                result["output"] = f"Your last repair broke these, which passed before it: {', '.join(broke[:12])}\n\n{result['output']}"
         tests = result.get("tests") or []
         if not tests:
             return result
@@ -1894,16 +2181,16 @@ class ModuleBuilder:
 
     # -- visual review -------------------------------------------------------
 
-    def _visual_check(self, run_id: str, module: Path, known: dict, checks_result: dict) -> tuple[dict, str]:
+    def _visual_check(self, run_id: str, module: Path, known: dict, checks_result: dict) -> tuple[dict, str, list[dict]]:
         """Open the built module in a browser; the Designer reviews the screenshots; the Builder fixes what was found.
 
         What code can see (the app missing from the page, a browser or server error, a missing tab) is looked at again
         after each fix, up to VISUAL_ROUNDS fixes: a module that passes its tests but is blank in the browser is not done
-        (a live GP module's plots never drew: "expected a 2D array"). Returns the checks result to verify against and a
-        line for the build summary."""
+        (a live GP module's plots never drew: "expected a 2D array"). Returns the checks result to verify against, a
+        line for the build summary, and the problems that are still there."""
         run = self.store.get(run_id)
         if self.screenshots is None or not run.project_id or self.w._provider_id(run) == "replay" or not layout.has_page(module):
-            return checks_result, ""
+            return checks_result, "", []
         ui, spec = known.get("ui_spec") or {}, known.get("task_spec") or {}
         fixed: list[str] = []
         designer_issues: list[dict] = []
@@ -1916,7 +2203,7 @@ class ModuleBuilder:
             if shots.get("error"):
                 self._step_snapshot(self.store.get(run_id)).clear()  # nothing to judge the last fix by: it stands
                 self._emit(run_id, "visual.skipped", {"reason": str(shots["error"])[:300]})
-                return checks_result, ""
+                return checks_result, f"Nobody has looked at the page: it could not be opened in a browser here ({str(shots['error'])[:160].rstrip('.')}). Open it once yourself.", []
             found = self._seen_by_code(module, shots)
             self._emit(run_id, "visual.captured", {"round": round_number, "shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"],
                                                    "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5],
@@ -1929,19 +2216,19 @@ class ModuleBuilder:
                     self._restore(self.store.get(run_id), "visual fix broke the app in the browser: " + broke, step=True)
                     done = f" {len(pending['fixed'])} earlier fix(es) are kept." if pending["fixed"] else ""
                     return pending["checks"], (f"Visual review: a fix for the look made the app stop working in the browser ({broke}), "
-                                               f"so it was undone and the module is as it was before that fix.{done}")
+                                               f"so it was undone and the module is as it was before that fix.{done}"), pending["issues"]
                 self._step_snapshot(self.store.get(run_id)).clear()
                 pending = None
             if round_number > VISUAL_ROUNDS:
                 if found:
                     return checks_result, (f"Visual review: after {len(fixed)} fix(es) the app still has problems in the browser: "
-                                           + "; ".join(i["problem"] for i in found[:3]))
+                                           + "; ".join(i["problem"] for i in found[:3])), found
                 if designer_issues:  # the last fix's look is checked once more, with nothing left to fix it
                     still = (self._designer_review(run_id, shots, ui, found, earlier=designer_issues, spec=spec) or {}).get("issues", [])
                     self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if still else "looks_right", "issues": still})
                     if still:
                         return checks_result, (f"Visual review: after {len(fixed)} fix(es) the Designer still sees: "
-                                               + "; ".join(str(i.get("problem", "")) for i in still[:3]))
+                                               + "; ".join(str(i.get("problem", "")) for i in still[:3])), still
                 break
             # The Designer judges the look; after a fix of what it found it looks again at those issues only.
             review = (self._designer_review(run_id, shots, ui, found, spec=spec) if round_number == 1 else
@@ -1951,16 +2238,16 @@ class ModuleBuilder:
             self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if issues else "looks_right", "issues": issues})
             if not issues:
                 break
-            before = {"shots": shots, "checks": checks_result, "fixed": list(fixed)}
-            result = self._visual_fix(run_id, module, known, issues, shots)
+            before = {"shots": shots, "checks": checks_result, "fixed": list(fixed), "issues": issues}
+            result = self._visual_fix(run_id, module, known, issues, shots, settled=set() if checks_result["passed"] else set().union(*failing_names(checks_result)))
             if not result:
-                return checks_result, "Visual review: issues found but the fix did not pass the checks, so it was undone: " + "; ".join(i["problem"] for i in issues[:3])
+                return checks_result, "Visual review: issues found but the fix did not pass the checks, so it was undone: " + "; ".join(i["problem"] for i in issues[:3]), issues
             pending = before
             checks_result = result
             fixed += [i["problem"] for i in issues]
         if not fixed:
-            return checks_result, "Visual review: the page and every tab look as designed."
-        return checks_result, f"Visual review: {len(fixed)} issue(s) found and fixed (" + "; ".join(fixed[:3]) + ")."
+            return checks_result, "Visual review: the page and every tab look as designed.", []
+        return checks_result, f"Visual review: {len(fixed)} issue(s) found and fixed (" + "; ".join(fixed[:3]) + ").", []
 
     @staticmethod
     def broke_in_browser(before: dict, after: dict) -> str | None:
@@ -2053,7 +2340,9 @@ class ModuleBuilder:
         issues = [i for i in artifact.get("issues", []) if not NATIVE_TEXT.search(f"{i.get('where', '')} {i.get('problem', '')}")]
         return {**artifact, "issues": issues} if artifact["verdict"] == "fix" and issues else {"issues": []}
 
-    def _visual_fix(self, run_id: str, module: Path, known: dict, issues: list[dict], shots: dict | None = None) -> dict | None:
+    def _visual_fix(self, run_id: str, module: Path, known: dict, issues: list[dict], shots: dict | None = None,
+                    settled: set[str] = frozenset()) -> dict | None:
+        """`settled`: tests that failed before this fix; it only must not add to them."""
         run = self.store.get(run_id)
         snapshot = self._step_snapshot(run)
         snapshot.begin({"why": "visual fix"})
@@ -2082,12 +2371,12 @@ class ModuleBuilder:
             # A fix that breaks a test is repaired, not thrown away (a live fix changed a tab's arguments and broke the entry).
             result, _ = self._check_and_repair(run_id, module, known, fix, "visual fix",
                                                hint="These repairs follow a fix for problems seen in the browser:\n" + listing
-                                                    + "\nKeep that fix; repair only what it broke.")
+                                                    + "\nKeep that fix; repair only what it broke.", settled=settled)
         except Exception as error:  # the review is an extra: whatever goes wrong here, the passing build stands
             result, fix = {"passed": False, "output": str(error)}, {"files": []}
         if self.store.get(run_id).stage == RunStage.REPAIR:
             self._stage(run_id, RunStage.QA, "visual fix checked")
-        if not result["passed"]:
+        if not (result["passed"] or (settled and self._no_worse(result, settled))):
             self._restore(self.store.get(run_id), "visual fix broke the checks", step=True)
             self._emit(run_id, "visual.fixed", {"passed": False, "files": [f["path"] for f in fix["files"]]})
             return None
@@ -2157,8 +2446,16 @@ class ModuleBuilder:
             found.update(matched)
         return sorted(found)
 
-    def _asked_before(self, run_id: str) -> bool:
-        return any(e.type == "criterion.question" for e in self.store.get(run_id).events)
+    def _asked_before(self, run_id: str) -> set[str]:
+        """The criteria the developer was asked about since they last asked for something or pressed Keep going. Asked once per
+        run, a second limit that cannot be met only bought repairs (audit, 2026-12-28)."""
+        asked = set()
+        for event in reversed(self.store.get(run_id).events):
+            if event.type in ("plan.approved", "revision.requested") or (event.type == "build.continued" and not event.data.get("auto")):
+                break
+            if event.type == "criterion.question":
+                asked.add(event.data.get("criterion_id"))
+        return asked
 
     def _criterion_proposal(self, run_id: str, module: Path, known: dict, result: dict, first: dict | None = None) -> dict | None:
         """A question for the developer when a criterion, not the code, is the problem; None to keep repairing.
@@ -2166,7 +2463,10 @@ class ModuleBuilder:
         A fast model gives up on a threshold too soon (live A/B, 2026-12-22: it called one unreachable in half its runs; a
         better estimator met it). So before the developer is interrupted the strong model reads the same evidence
         (`first`: the fast model's proposal); when it disagrees, its reason goes to the next repair instead."""
-        find = lambda: self.criterion_failures(result["output"], known["task_spec"], known.get("test_plan"), result.get("tests"))
+        if "task_spec" not in known:  # a module written outside the platform: no plan, no criteria
+            return None
+        settled = self._asked_before(run_id)
+        find = lambda: [cid for cid in self.criterion_failures(result["output"], known["task_spec"], known.get("test_plan"), result.get("tests")) if cid not in settled]
         ids = find()
         if ids and result.get("partial"):  # another test may crash since: the developer is asked about a threshold only when it is all that is left
             result = self._checked(module, known)
@@ -2229,7 +2529,7 @@ class ModuleBuilder:
         text = (f"The tests for {proposal['criterion_id']} still fail after a repair, and the Builder thinks the threshold, not the code, is the problem.\n\n"
                 f"Criterion: {proposal['statement']}\nMeasured: {proposal['measured']}\n"
                 f"Current threshold: {proposal.get('current') or '(see the criterion)'}\nProposed: {proposal.get('proposed') or '(no proposal)'}\n"
-                f"Why: {proposal['reason']}\n\nAccept the new threshold, keep it and let the Builder try again, or stop the build.")
+                f"Why: {proposal['reason']}\n\nAccept the new threshold, keep it and let the Builder try again, or stop here and take the module as it is.")
         run.append_message(Message.create("agent", text, agent_id=MANAGER))
         run.append_event("criterion.question", {**{k: proposal.get(k) for k in ("criterion_id", "statement", "measured", "current", "proposed", "reason")}, "label": label})
         run.status = RunStatus.AWAITING_USER
@@ -2260,7 +2560,8 @@ class ModuleBuilder:
             words = {"accept": f"Accept {question['criterion_id']}: {question.get('proposed')}", "keep": f"Keep {question['criterion_id']} as it is and fix the code",
                      "stop": "Stop the build"}[decision]
             run.append_message(Message.create("user", words + (f". {note}" if note else ""), target_agent="builder"))
-            run.append_event("criterion.answered", {"decision": decision, "criterion_id": question["criterion_id"], "by": run.created_by})
+            run.append_event("criterion.answered", {"decision": decision, "criterion_id": question["criterion_id"], "by": run.created_by,
+                                                    **({"note": note.strip()[:1000]} if note.strip() else {})})
             run.status = RunStatus.ACTIVE
             self.store.save(run)
             Thread(target=self._guarded, args=(run_id, self._resume_after_criterion, (decision, question)), daemon=True).start()
@@ -2278,15 +2579,26 @@ class ModuleBuilder:
         feature = run.kind == "feature"
         restorable = feature and self._change_snapshot(run).active
         label = question.get("label") or ("feature" if feature else "build")
-        if decision == "stop":
-            self._finish_build(run_id, module, known, {"passed": False}, feature, restorable)
+        start = self._work_start(run)
+        change = start.data if start is not None and start.type == "revision.requested" else None
+
+        def finish(result: dict, file_set: dict) -> None:
+            if change is not None:
+                self._finish_revision(run_id, change.get("number"), module, known, result, file_set, continued=True)
+            else:
+                self._finish_build(run_id, module, known, result, feature, restorable)
+
+        written = {"files": [{"path": p} for p in dict.fromkeys(p for e in run.events if e.type == "build.files_written" and (start is None or e.sequence > start.sequence)
+                                                                for p in e.data.get("files") or [])], "notes": ""}
+        if decision == "stop":  # what is there is handed over as it is, without paying for another diagnosis
+            finish({**self._checked(module, known), "diagnosed": True}, written)
             return
         if decision == "accept":
             existing = {f["path"] for f in self.list_files(run)}
             context = (f"The user approved a changed acceptance threshold for {question['criterion_id']} ({question['statement']}).\n"
                        f"Measured: {question['measured']}. Change the threshold from {question.get('current')} to {question.get('proposed')}.\n\n"
                        "Test files:\n" + self._files_block(module, {p for p in existing if p.startswith("tests/")}, only_in=question["criterion_id"].lower())
-                       + "\n\nYour task: edit only the assertion(s) for this criterion so they check the approved threshold. Change nothing else. Return only the files you change (complete content). Reply with the JSON object described in your instructions.")
+                       + "\n\nYour task: edit only the assertion(s) for this criterion, in every test that checks it, so they check the approved threshold. Change nothing else. Return only the files you change (complete content). Reply with the JSON object described in your instructions.")
             try:
                 fix = self._builder(run_id, f"{label}: amend {question['criterion_id']}", context, known, initial=False, existing=existing, kind="amend")
             except Exception as error:  # nothing was changed yet, and going on without it would lose the developer's decision
@@ -2294,11 +2606,18 @@ class ModuleBuilder:
                 return
             self._apply(run_id, module, fix, f"{label}: amend {question['criterion_id']}")
             self._emit(run_id, "criterion.amended", {k: question.get(k) for k in ("criterion_id", "measured", "current", "proposed")})
+            old, current, proposed = str(question.get("statement") or ""), str(question.get("current") or ""), str(question.get("proposed") or "")
+            self.w.amend_criterion(run_id, question["criterion_id"], old.replace(current, proposed) if current and old.count(current) == 1 else
+                                   f"{old} (the user changed this limit from {current or 'the one stated'} to {proposed})", str(question.get("reason") or ""), "user")
+            known = self.w.artifacts(self.store.get(run_id))  # the repairs, the Tester and the guard read the new limit from here on
         else:
             self._emit(run_id, "criterion.kept", {"criterion_id": question["criterion_id"]})
-        result, file_set = self._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, label, allow_question=False)
-        result, _ = self._keep_fixing(run_id, module, known, result, file_set, label)
-        self._finish_build(run_id, module, known, result, feature, restorable)
+        result, file_set = self._check_and_repair(run_id, module, known, written, label, allow_question=True)
+        result, file_set = self._keep_fixing(run_id, module, known, result, file_set, label, allow_question=True)
+        if result.get("question"):
+            self._ask_criterion(run_id, result["question"], label)
+            return
+        finish(result, file_set)
 
     def _ask_again(self, run_id: str, question: dict, why: str) -> None:
         run = self.store.get(run_id)
@@ -2400,6 +2719,16 @@ class ModuleBuilder:
 
     def _emit(self, run_id: str, event_type: str, data: dict) -> None:
         self.w._emit(run_id, event_type, data)
+
+    def _code_since(self, run: RunRecord, module: Path, limit: int = 6_000) -> str:
+        """What this feature or change did to the module's own code so far, as a diff (empty for a new module)."""
+        kept, parts = self._change_snapshot(run), []
+        for path in kept.changed(module):
+            original = kept.folder / "files" / path
+            if path.startswith(("engine/", "tabs/")) and path.endswith(".py") and original.is_file() and (module / path).is_file():
+                parts.append("\n".join(difflib.unified_diff(original.read_text(encoding="utf-8", errors="replace").splitlines(),
+                                                             (module / path).read_text(encoding="utf-8", errors="replace").splitlines(), path, path, lineterm="", n=1))[:3000])
+        return "\n".join(parts)[:limit]
 
     @staticmethod
     def _design_context(run: RunRecord, known: dict, condensed: bool = False) -> str:
@@ -2583,9 +2912,23 @@ def repair_purpose(label: str) -> str:
     return "hard_repair" if "(continued" in label or (round_ and int(round_.group(1)) >= 2) else "repair"
 
 
-TRIED_NOTE = ("Earlier diagnoses in this build; their fixes were applied and these tests still fail, so the cause is "
+TRIED_NOTE = ("Earlier diagnoses in this build whose fixes were applied while these tests still fail, so the cause is "
               "elsewhere. Do not repeat them. Consider that the test itself may be wrong: how it finds plot sources or "
               "widgets (walking `.children` misses renderers; `list(layout.select({'type': ColumnDataSource}))` finds them; a class alone raises 'no attribute items'), what it calls, what it reads.\n")
+
+
+def _tried_note(tried: list[dict]) -> str:
+    listed = lambda refused: "\n".join(f"- [{d.get('at_fault')}] {str(d.get('cause', ''))[:300]}" for d in tried if bool(d.get("refused")) == refused)
+    applied, refused = listed(False), listed(True)
+    return "\n\n".join(part for part in (
+        TRIED_NOTE + applied if applied else "",
+        "Earlier diagnoses whose fix was refused by the Tester, so it was never tried in full. One of them may be right: then say how the test can check the same "
+        "claim correctly.\n" + refused if refused else "") if part)
+
+
+def _event(result: dict) -> dict:
+    """A checks result as an event records it."""
+    return {k: v for k, v in result.items() if k not in ("tests", "question", "halted")}
 
 
 def new_hypothesis(diagnosis: dict, tried: list[dict]) -> bool:

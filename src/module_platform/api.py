@@ -445,12 +445,25 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         if run.project_id:
             orchestrator.usable_module(run.project_id)
         payload = request.get_json(silent=True) or {}
-        note = str(payload.get("note", ""))[:1000] if isinstance(payload, dict) else ""
+        payload = payload if isinstance(payload, dict) else {}
+        note = str(payload.get("note", ""))[:1000]
+        if payload.get("restart") is True:  # write this part again from the clean module, with the approved plan
+            return jsonify(builder.retry(run_id, note, restart=True).to_dict()), 202
         if workflow.can_retry(run):  # a planning step failed: run it again, keeping the accepted artifacts
             return jsonify(workflow.retry(run_id, note).to_dict()), 202
         if builder.can_continue(run):  # tests failed after repairs: continue from the attempt, with the diagnosis and the note
             return jsonify(builder.continue_fix(run_id, note).to_dict()), 202
-        return jsonify(builder.retry(run_id).to_dict()), 202
+        return jsonify(builder.retry(run_id, note).to_dict()), 202
+
+    @app.post("/api/v1/runs/<run_id>/accept")
+    def accept(run_id: str):
+        """Keep work that was handed over with open points as it is."""
+        return jsonify(builder.accept(run_id).to_dict())
+
+    @app.post("/api/v1/runs/<run_id>/undo")
+    def undo(run_id: str):
+        """Put the module back to how it was before work that was handed over with open points."""
+        return jsonify(builder.undo(run_id).to_dict())
 
     @app.get("/api/v1/runs/<run_id>/files")
     def module_files(run_id: str):

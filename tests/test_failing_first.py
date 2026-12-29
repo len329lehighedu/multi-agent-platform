@@ -40,7 +40,8 @@ class CheckedTests(unittest.TestCase):
     def check(self, value, before=None):
         (self.module / "value.py").write_text(value)
         self.others.unlink(missing_ok=True)
-        return self.builder._checked(self.module, {}, before)
+        with mock.patch.object(build, "FULL_AGAIN_MS", 0):  # a suite too slow to run again after every repair
+            return self.builder._checked(self.module, {}, before)
 
     def test_the_whole_suite_waits_for_the_failing_test(self):
         first = self.check("x, ok = 0, True\n")
@@ -68,6 +69,12 @@ class CheckedTests(unittest.TestCase):
 
 
 class FailingFirstBuilds(StoppedHelpers):
+    def setUp(self):
+        super().setUp()
+        slow = mock.patch.object(build, "FULL_AGAIN_MS", 0)
+        slow.start()
+        self.addCleanup(slow.stop)
+
     def checks(self, run):
         return [(e["data"]["passed"], bool(e["data"].get("partial"))) for e in run["events"] if e["type"] == "build.checks"]
 
@@ -79,7 +86,7 @@ class FailingFirstBuilds(StoppedHelpers):
 
     def test_a_build_is_reported_as_failed_on_a_whole_run(self):
         _, _, run = self.built(Scripted(on_build=broken_build, on_repair=lambda _t: reply({ENGINE: BROKEN})))
-        self.assertEqual(run["status"], "needs_review")
+        self.assertFalse(next(e["data"] for e in run["events"] if e["type"] == "build.completed")["checks_passed"])
         self.assertEqual(self.checks(run)[-1], (False, False))
 
     def test_no_question_about_a_threshold_when_a_repair_broke_another_test(self):
