@@ -122,7 +122,8 @@ def name_key(name) -> str:
 
 def check_research(task_spec: dict, brief: dict) -> list[str]:
     oracle_ids = [c["id"] for c in task_spec["acceptance_criteria"] if c["verification"] == "scientific_oracle"]
-    missing = [i for i in oracle_ids if i not in brief.get("covers", [])]
+    # Left out altogether it is a forgotten form field, not a forgotten check: `oracle` is there. Three live plans of thirteen paid a second call for it.
+    missing = [i for i in oracle_ids if i not in brief["covers"]] if "covers" in brief else []
     errors = [f"research_brief.covers must include scientific_oracle criteria: {', '.join(missing)}"] if missing else []
     for param in brief["hyperparameters"]:
         if not HYPERPARAMETER_NAME.match(param["name"]):

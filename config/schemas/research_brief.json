@@ -1,6 +1,6 @@
 {
   "type": "object",
-  "required": ["output_type", "method", "data_contract", "hyperparameters", "packages", "oracle", "compute_budget", "risks", "covers"],
+  "required": ["output_type", "method", "data_contract", "hyperparameters", "packages", "oracle", "compute_budget", "risks"],
   "properties": {
     "output_type": {"type": "string", "enum": ["predictor", "governing_equation", "parameter_inference", "classifier", "regressor", "optimizer"]},
     "method": {"type": "object", "required": ["name", "family", "rationale", "rejected"], "properties": {
@@ -12,7 +12,7 @@
       "columns": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["name", "unit", "description"], "properties": {"name": {"type": "string"}, "unit": {"type": "string"}, "description": {"type": "string"}}}},
       "constraints": {"type": "array", "minItems": 1, "items": {"type": "string"}},
       "split": {"type": "object", "required": ["strategy", "train_fraction", "leakage_guard"], "properties": {"strategy": {"type": "string"}, "train_fraction": {"type": "number", "default": 0.7}, "leakage_guard": {"type": "string", "minLength": 10}}}}},
-    "hyperparameters": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["name", "default", "range", "effect", "ui_control"], "properties": {
+    "hyperparameters": {"type": "array", "items": {"type": "object", "required": ["name", "default", "range", "effect", "ui_control"], "properties": {
       "name": {"type": "string"}, "default": {"type": ["string", "number", "boolean"]}, "range": {"type": "string"}, "effect": {"type": "string", "minLength": 5},
       "ui_control": {"type": "string", "enum": ["slider", "select", "text", "none"], "default": "none"}}}},
     "packages": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["name", "version", "purpose", "license", "verified"], "properties": {

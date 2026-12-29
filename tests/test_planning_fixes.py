@@ -190,6 +190,15 @@ class WhoseNumbers(PlanCase):
         self.assertEqual(checks.ArtifactSchemas.load(CONFIG / "schemas").validate("task_spec", task) + checks.check_test_plan(task, BRIEF, plan), [])
 
 
+    def test_a_small_change_is_not_sent_back_for_empty_form_fields(self):
+        """Seven of twenty rejected answers in the live runs of 2026-12-28 were these: a change that adds no setting and no tab, or a
+        list of names left out."""
+        schemas = checks.ArtifactSchemas.load(CONFIG / "schemas")
+        research = {**{k: v for k, v in BRIEF.items() if k != "covers"}, "hyperparameters": []}
+        self.assertEqual(schemas.validate("research_brief", research) + checks.check_research(TASK, research), [])
+        self.assertEqual(schemas.validate("design_spec", {**DESIGN, "tabs": [], "engine_api": []}), [])
+
+
 class Sizes(PlanCase):
     def test_only_plain_arithmetic_is_worked_out(self):
         self.assertAlmostEqual(evaluate("20**2*sin(2*radians(45))/24.8"), 16.129, 3)

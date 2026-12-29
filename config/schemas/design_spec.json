@@ -44,7 +44,6 @@
     },
     "engine_api": {
       "type": "array",
-      "minItems": 1,
       "items": {
         "type": "object",
         "required": [
@@ -67,7 +66,6 @@
     },
     "tabs": {
       "type": "array",
-      "minItems": 1,
       "items": {
         "type": "object",
         "required": [
