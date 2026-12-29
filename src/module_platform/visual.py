@@ -49,7 +49,10 @@ MEASURE = r'''() => {
     const r = e.getBoundingClientRect();
     return plots.some((p) => r.left < p.left && p.left < r.right - 2 && p.top < r.bottom && r.top < p.bottom);
   };
-  const root = all.find((e) => e.matches('.bk-Tabs')), parts = plots.concat(controls.map((e) => e.getBoundingClientRect()));
+  // A panel that holds only text is no empty side. The sentence above the tab spans it all and says nothing about the plots.
+  const said = all.filter((e) => e.matches('.bk-Div') && seen(e) && e.getBoundingClientRect().width < 0.4 * box.width && e.shadowRoot
+                                 && [...e.shadowRoot.children].some((x) => x.tagName !== 'STYLE' && x.textContent.trim()));
+  const root = all.find((e) => e.matches('.bk-Tabs')), parts = plots.concat([...controls, ...said].map((e) => e.getBoundingClientRect()));
   // A width written in the code, on a box that ends past the right edge. Hidden tabs too: all tabs share one column, and a 960px text in
   // the last tab once pushed the plots of every other tab off the page, which were blamed for it.
   const fixed = (e) => {

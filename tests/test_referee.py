@@ -49,6 +49,15 @@ def changed(after, *names, **options):
 
 
 class ChangedTests(unittest.TestCase):
+    def test_a_renamed_test_is_the_same_test(self):
+        """"returns_four_tabs" became "returns_five_tabs" when a tab was added, and was refused twice as removed (live, 2026-12-28)."""
+        body = "    def test_returns_{}_tabs(self):\n        app = build_app()\n        self.assertIsNotNone(app)\n        self.assertEqual(len(app.tabs), {})\n"
+        head = "import unittest\nfrom main import build_app\nclass T(unittest.TestCase):\n"
+        change, = test_edits.changed_tests(head + body.format("four", 4), head + body.format("five", 5), None)
+        self.assertTrue(change["after"].startswith("(renamed to test_returns_five_tabs)"), change)
+        gone, = test_edits.changed_tests(head + body.format("four", 4), head + "    def test_other(self):\n        self.assertTrue(1 + 1)\n", None)
+        self.assertEqual(gone["after"], "(removed)")
+
     def test_every_way_to_check_less_is_seen(self):
         call = 'self.assertLess(err(self.n), TOL, "too far")'
         ways = {

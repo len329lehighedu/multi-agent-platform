@@ -70,6 +70,33 @@ class Planning(Helpers):
         self.assertEqual(next(e["data"]["changed"] for e in run["events"] if e["type"] == "team.answered"), ["tabs"])
         self.assertIn("plan.ready", [e["type"] for e in run["events"]])
 
+    def test_those_who_wrote_before_are_told_and_our_own_criterion_is_corrected(self):
+        """The Project Manager proved a claim of the Researcher wrong; the test plan and the criterion still held it (live, 2026-12-28)."""
+        base = {e["data"]["name"]: e["data"]["artifact"] for e in self.run_to_end(Tweaked())[2]["events"] if e["type"] == "artifact.accepted"}
+        risks = [*base["research_brief"]["risks"], "0.9 is slower than 0.5 here"]
+        ours = next(c for c in base["task_spec"]["acceptance_criteria"] if c.get("source") != "user")
+
+        class Corrects(Team):
+            def generate(inner, request):
+                response = super().generate(request)
+                if request.metadata.get("key") == "project_plan" and response.structured_output.get("artifact"):
+                    data = {**copy.deepcopy(response.structured_output), "changed_criteria": [{"criterion_id": ours["id"], "statement": "Momentum 0.5 needs fewer steps than none.", "why": "0.9 does not"}]}
+                    return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+                return response
+
+        cases = copy.deepcopy(base["test_plan"]["cases"])
+        cases[0]["description"] = "Momentum 0.5 against none, by the number of steps."
+        provider = Corrects({("project_manager", "project_plan"): ("researcher", "0.9 is slower, by the characteristic equation.")},
+                            {"researcher": answer("You are right.", {"risks": risks}, "0.5 instead of 0.9"), "builder": answer("Nothing changes."), "tester": answer("One case follows.", {"cases": cases})})
+        run, parts = self.plan(provider)
+        self.assertEqual([e["data"]["to"] for e in run["events"] if e["type"] == "team.asked"], ["researcher", "builder", "tester"])
+        told = next(r for r in provider.requests if r.metadata.get("key") == "colleague" and r.agent_id == "tester").messages[0]["content"]
+        self.assertIn("0.5 instead of 0.9", told)
+        self.assertIn(f"{ours['id']} now reads: Momentum 0.5 needs fewer steps than none.", told)
+        self.assertIn("Momentum 0.5", parts["test_plan"]["cases"][0]["description"])
+        kinds = [e["type"] for e in run["events"]]
+        self.assertLess(kinds.index("criterion.changed"), kinds.index("plan.ready"))
+
     def test_a_correction_that_breaks_the_part_is_not_taken(self):
         provider = Team({("tester", "test_plan"): ("designer", "Is there a plot?")}, {"designer": answer("No.", {"tabs": []})})
         run, parts = self.plan(provider)

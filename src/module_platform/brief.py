@@ -672,9 +672,13 @@ class GuidedSetup:
 
     def _prepare(self, run_id: str, before: dict | None, reply: dict | None) -> None:
         """Worker: the next brief, or a way on without it. A setup never ends a run: it exists to help the user."""
+        from .workflow import StoppedByUser  # workflow imports this module
+
         planning = False
         try:
             self._round_healing(run_id, before, reply)
+        except StoppedByUser:
+            self.w.stopped(run_id)
         except Exception as error:
             run = self.w.orchestrator.store.get(run_id)
             run.append_event("brief.skipped", {"round": before["round"] + 1 if before else 1, "reason": str(error)[:400]})

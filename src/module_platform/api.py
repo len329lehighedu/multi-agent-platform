@@ -466,6 +466,12 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
             return jsonify(builder.continue_fix(run_id, note).to_dict()), 202
         return jsonify(builder.retry(run_id, note).to_dict()), 202
 
+    @app.post("/api/v1/runs/<run_id>/stop")
+    def stop(run_id: str):
+        """The person changed their mind: the agents stop after what they are in the middle of, and the module goes back to how it was."""
+        orchestrator.store.get(run_id)
+        return jsonify(workflow.stop(run_id).to_dict()), 202
+
     @app.post("/api/v1/runs/<run_id>/accept")
     def accept(run_id: str):
         """Keep work that was handed over with open points as it is."""

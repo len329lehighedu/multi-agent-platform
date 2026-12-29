@@ -48,7 +48,7 @@ from .visual import layout_problems, raw_formulas
 from .workbench import TOOLS, Workbench
 from .workspaces import (Baseline, Snapshot, file_index, fingerprint, importers, module_files, provided_files, provided_files_note,
                          related_files)
-from .workflow import MANAGER, PLANNED_FROM, ArtifactRejected, PlanningWorkflow, _add_usage, condense, parse_agent_reply
+from .workflow import MANAGER, PLANNED_FROM, ArtifactRejected, PlanningWorkflow, StoppedByUser, _add_usage, condense, parse_agent_reply
 
 MAX_REPAIRS = 2
 UNREADABLE = "Python cannot read this file"  # as artifacts.check_file_set says it
@@ -180,7 +180,8 @@ You are the Project Manager and you accept or refuse work. A user asked for a ch
 diff, or all of it when it is new) is the only evidence. Split the request into the separate things it asks for (each control, picture, behaviour, fix). For each, look there
 for the code that does it, in every place the user named. It is delivered only when that code is there and is connected (a slider with a callback that
 redraws, a button that starts something). Missing means: not in the code, only in a comment or a text, or done in one of two places asked for. Judge what was
-asked, not how you would have done it; a thing the module had already is delivered.
+asked, not how you would have done it; a thing the module had already is delivered. Name everything that is missing now: a gap you see only the next
+time costs another round.
 Reply with one JSON object and nothing else:
 {"message": "one short sentence", "question": null, "handoff_summary": "one short sentence", "artifact": {"missing": ["one line for each thing that is missing: what, and in which file it belongs; [] when all is delivered"]}}
 """
@@ -212,7 +213,7 @@ NATIVE_TEXT = re.compile(r"(file input|file picker|file upload|choose file|uploa
 READ_ALL_LIMIT = 100_000
 READ_PICK_LIMIT = 90_000
 NOT_DONE = "(the change was not made)"
-FINISHES = 2  # rounds in which the Builder adds what the Project Manager finds missing
+FINISHES = 3  # rounds in which the Builder adds what the Project Manager finds missing
 LOOK = ("\nWhen the user asks for another look of the page (dark, other colours, larger text), put a <style> with the rules in "
         "`{% block head %}` of templates/index.html, which comes after the kit's stylesheet; the colours and text sizes of plots are in module_theme.py.")
 SHOWN_AS_TEXT = checks.WRITABLE_SUFFIXES | {".xml", ".yaml", ".yml", ".svg", ".tex", ".log", ".ipynb"}
@@ -836,6 +837,11 @@ class ModuleBuilder:
         agent_id = "builder"
         try:
             target(run_id, *(args if args is not None else ()))
+        except StoppedByUser:
+            try:
+                self._undo_unfinished(self.store.get(run_id), "you stopped the agents")
+            finally:
+                self.w.stopped(run_id)
         except Exception as error:
             text = str(error)[:400] or type(error).__name__
             try:

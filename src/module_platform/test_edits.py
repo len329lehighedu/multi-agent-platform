@@ -10,6 +10,7 @@ docstrings, failure messages, formatting, the name of a constant, and how a widg
 from __future__ import annotations
 
 import ast
+import difflib
 import copy
 import operator
 import re
@@ -335,19 +336,27 @@ def changed_tests(before: str, after: str | None, names: set[str] | None, elsewh
         options = [(file, owner, node) for file in places for owner, node in file.tests() if node.name == test.name]
         options.sort(key=lambda o: (o[0] is not new, o[1] != cls))
         facts = old.facts(cls, test)
+        renamed = ""
+        if not options and new is not None:
+            # "returns_four_tabs" became "returns_five_tabs" when a tab was added: a correction, which was refused twice as a removed test (live, 2026-12-28).
+            had = {node.name for _, node in old.tests()}
+            alike = lambda node: difflib.SequenceMatcher(None, old.segment(test), new.segment(node)).ratio()
+            found = max(((alike(node), owner, node) for owner, node in new.tests() if node.name not in had), key=lambda o: o[0], default=(0, None, None))
+            if found[0] >= 0.6:
+                options, renamed = [(new, found[1], found[2])], f"(renamed to {found[2].name})\n"
         if not options:
             changed.append({"test": test.name, "before": old.segment(test), "after": "(removed)" if after is not None else "(removed: its file is deleted)"})
             continue
         file, owner, node = options[0]
         now = file.facts(owner, node)
-        if _same(facts, now, loaded):
+        if _same(facts, now, loaded) and not renamed:
             continue
         differ = [k for k in dict.fromkeys((*facts["shown"], *now["shown"]))
                   if any(facts[part].get(k) != now[part].get(k) for part in ("uses", "fixed", "values"))]
         if facts["skips"] != now["skips"] and "class" not in differ:
             differ.append("class")
         text = lambda source, node, shown: "\n\n".join([source.segment(node), *(shown[k] for k in differ if shown.get(k))])
-        changed.append({"test": test.name, "before": text(old, test, facts["shown"]), "after": text(file, node, now["shown"])})
+        changed.append({"test": test.name, "before": text(old, test, facts["shown"]), "after": renamed + text(file, node, now["shown"])})
     return changed
 
 

@@ -18,7 +18,8 @@ MANAGER = "project_manager"
 OWNS = {MANAGER: "task_spec", "researcher": "research_brief", "designer": "ui_spec", "builder": "design_spec", "tester": "test_plan"}
 FOR = {MANAGER: "what the user wants and the scope", "researcher": "the science: method, data, formulas, tolerances",
        "designer": "what the learner sees: tabs, controls, plots, page", "builder": "the code design: files, engine functions", "tester": "tests, criteria and evidence"}
-PER_STEP, PER_RUN = 2, 12  # questions; each is one short call
+PER_STEP, PER_REVIEW, PER_RUN = 2, 4, 14  # questions of a specialist in a step, of the Project Manager in the review, and in all
+FOLLOWS = {"builder": "the files, engine functions, inputs and packages it needs", "tester": "the cases and sizes for what is new or different, and none for what is gone"}
 
 ASK_NOTE = ("You work in a team. When your part cannot be right because of somebody else's (a contradiction, something missing, something the user asked for that no "
             "part has), do not guess and do not pass it on (a sentence such as \"somebody should confirm this\" means that you should have asked): set `ask_colleague` to {\"to\": \"" + "|".join(OWNS) + "\", \"question\": \"what you need, why, and what you "
@@ -51,6 +52,30 @@ def agreed(run) -> list[str]:
 def asked_so_far(run, asker: str | None = None, step=None) -> int:
     """Questions of the whole run, or of one agent in one step (also when the step was tried again)."""
     return sum(e.type == "team.asked" and (asker is None or (e.data["from"], e.data.get("step")) == (asker, step)) for e in run.events)
+
+
+def limit(asker: str) -> int:
+    return PER_REVIEW if asker == MANAGER else PER_STEP
+
+
+def follow(workflow, run_id: str, since: int) -> None:
+    """Tell those who wrote their part before a correction. The Designer moved a plot and said "the test case is for its owner", whom nobody
+    told (live, 2026-12-28). `since`: the event after which corrections count."""
+    run = workflow.orchestrator.store.get(run_id)
+    news = [f"- {e.data['to']}: {e.data['decided'] or e.data['answer'][:300]}" for e in run.events if e.sequence > since and e.type == "team.answered" and e.data.get("changed")]
+    news += [f"- {e.data['criterion_id']} now reads: {e.data['statement']}" for e in run.events if e.sequence > since and e.type == "criterion.changed"]
+    changed = {e.data["to"] for e in run.events if e.sequence > since and e.type == "team.answered" and e.data.get("changed")}
+    if not news:
+        return
+    for to, what in FOLLOWS.items():
+        if OWNS[to] in workflow.artifacts(run) and changed != {to}:
+            ask(workflow, run_id, MANAGER, to, "After you wrote your part, the team agreed on this:\n" + "\n".join(news)
+                + f"\nBring your part in line: {what}. Correct it, or say that nothing has to change.", evidence=_parts(workflow, run_id, changed))
+
+
+def _parts(workflow, run_id: str, owners: set[str]) -> str:
+    known = workflow.artifacts(workflow.orchestrator.store.get(run_id))
+    return "\n".join(f"{OWNS[to]} as it is now:\n{json.dumps(known[OWNS[to]], separators=(',', ':'))}" for to in sorted(owners) if OWNS[to] in known)[:40_000]
 
 
 def ask(workflow, run_id: str, asker: str, to: str, question: str, evidence: str = "", may_correct: bool = True, step=None) -> str:

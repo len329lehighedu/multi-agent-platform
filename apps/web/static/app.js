@@ -560,6 +560,8 @@ function setPhase(phase, hint = '') {
   state.pendingFailure = null;
   const locked = phase === 'running' || phase === 'plan' || phase === 'criterion';
   $('#criterion-box').hidden = phase !== 'criterion';
+  $('#stop-run').hidden = phase !== 'running' || !state.runId;
+  $('#stop-run').disabled = false;
   $('#prompt').disabled = locked;
   $('#send').disabled = locked;
   $('#plan-gate').hidden = phase !== 'plan';
@@ -1318,7 +1320,18 @@ function handle(event) {
       if (event.sequence > state.replayUntil || brief.round === state.briefRound) showTab('brief');
       break;
     }
+    case 'run.stopping':
+      $('#stop-run').disabled = true;
+      setRunStatus('Stopping. The agents finish what they are in the middle of…');
+      addTimeline('You stopped the agents', 'amber');
+      break;
     case 'run.interrupted':
+      if (data.by === 'user') {
+        setFailure({ title: 'You stopped the agents', reason: 'Your request and the work accepted so far are kept.', actions: [{ action: 'retry' }] });
+        setPhase(state.built ? 'built' : 'failed');
+        setNode(data.agent_id, 'idle', 'Stopped');
+        break;
+      }
       setFailure({ title: 'The platform was closed while the agents were working',
         reason: 'Nothing is wrong with your request, and your files are safe. Keep going and the agents pick up where they stopped.',
         actions: [{ action: 'retry' }] });
@@ -3547,6 +3560,16 @@ async function init() {
   });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#run-pick')) showRunMenu(false); });
   $('#run-pick').addEventListener('focusout', (e) => { if (e.relatedTarget && !e.relatedTarget.closest('#run-pick')) showRunMenu(false); });
+  $('#stop-run').addEventListener('click', async () => {
+    if (!confirm('Stop the agents?\n\nThey stop after the step they are in. Your module goes back to how it was before this request, and you can keep going later.')) return;
+    $('#stop-run').disabled = true;
+    try {
+      await api(`/api/v1/runs/${state.runId}/stop`, { method: 'POST' });
+    } catch (error) {
+      $('#stop-run').disabled = false;
+      setRunStatus(error.message);
+    }
+  });
   [['accept', '#criterion-accept'], ['keep', '#criterion-keep'], ['stop', '#criterion-stop']].forEach(([decision, id]) => {
     $(id).addEventListener('click', async () => {
       if (decision === 'stop' && !confirm(state.runKind === 'feature'

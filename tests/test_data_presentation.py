@@ -248,11 +248,11 @@ class WholeChanges(Helpers):
         self.assertIn("+slider = 1", asked[0].messages[0]["content"])
 
         # Still something missing after that: one more round, then what is left is named to the person.
-        provider.verdicts, provider.requests = [["a Play button"], ["the marker"], ["the marker's colour"]], []
+        provider.verdicts, provider.requests = [["a Play button"], ["the marker"], ["the marker's colour"], ["the marker's label"]], []
         client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Add a marker"})
         run = self.wait_settled(client, run_id)
-        self.assertEqual(sum(r.metadata.get("key") == "file_set:finish" for r in provider.requests), 2)
-        self.assertIn("the marker's colour", " ".join(m["content"] for m in run["messages"][-2:]))
+        self.assertEqual(sum(r.metadata.get("key") == "file_set:finish" for r in provider.requests), 3)
+        self.assertIn("the marker's label", " ".join(m["content"] for m in run["messages"][-2:]))
 
     def test_a_claim_without_files_never_reaches_the_person(self):
         """The user: an agent that says it did what it did not do is forbidden (2026-12-28)."""

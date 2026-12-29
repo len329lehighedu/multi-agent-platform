@@ -57,6 +57,14 @@ def explain(run: RunRecord, can_retry: bool = False, can_spend: bool = False) ->
         return None  # already recovered
     data = failure.data or {}
 
+    if failure.type == "run.interrupted" and data.get("by") == "user":
+        built = any(e.type in ("build.completed", "revision.completed") for e in run.events)
+        return {"kind": "stopped", "title": "You stopped the agents", "detail": "",
+                "reason": (_kept(run, failure) or " The work accepted so far is kept.").strip(),
+                "actions": ([_action("retry", "Keep going", "The agents pick up where they stopped."),
+                             _action("retry", "Keep going with a hint", "Tell the agents what to do differently.", note=True)] if can_retry else [])
+                           + [_action("change", "Ask for something else", "Say what the module should do instead.") if built or run.kind == "change" else
+                              _action("new_run", "Start again", "Write the request again; this one stays in the list.", prefill=run.goal)]}
     if failure.type == "run.interrupted":
         return {"kind": "closed", "title": "The platform was closed while the agents were working",
                 "reason": "Nothing is wrong with your request." + (_kept(run, failure) or " The work accepted so far is kept."), "detail": "",

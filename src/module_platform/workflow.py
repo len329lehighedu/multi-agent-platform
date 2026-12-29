@@ -82,7 +82,7 @@ STEPS = (
     Step("builder", RunStage.BUILDING, "Design the system that implements the ui_spec: files, engine API, train/test/predict separation (when something is learned from data), performance. The ui_spec already fixes tabs, controls, plots and page sections; do not repeat them. Design only.", artifact="design_spec", needs=("task_spec", "research_brief", "ui_spec"), may_ask=True,
          ask_about="a code or system design choice the user must make: how tabs share state, what runs on a button versus live on a slider, or a performance trade-off (speed against accuracy)"),
     Step("tester", RunStage.QA, "Create the test plan: cases per layer, edge cases, and oracle checks. Nothing has been run yet.", artifact="test_plan", needs=("task_spec", "research_brief", "ui_spec", "design_spec"), digest=True),
-    Step(MANAGER, RunStage.REVIEW, "First lead the review of the plan: take each thing the user asked for, in their own words (what they want to see, do and understand), and find the tab, control, plot or function that gives it. When one is missing, half done or contradicted by another part, ask its owner to correct it (`ask_colleague`) before you write anything. Then synthesize the accepted artifacts into the project_plan the user will approve before any build: what the module does, the algorithm, how success is defined, and what the user can do with the MVP.",
+    Step(MANAGER, RunStage.REVIEW, "First lead the review of the plan: take each thing the user asked for, in their own words (what they want to see, do and understand), and find the tab, control, plot or function that gives it. When one is missing, half done or contradicted by another part, ask its owner to correct it (`ask_colleague`, one owner at a time) before you write anything. Check the claims too: a number or a comparison the module must show has to be true. When that corrects a criterion of ours (never a number the user gave), return it whole in a top-level field `changed_criteria`: [{\"criterion_id\", \"statement\", \"why\"}]. Then synthesize the accepted artifacts into the project_plan the user will approve before any build: what the module does, the algorithm, how success is defined, and what the user can do with the MVP.",
          artifact="project_plan", needs=("task_spec", "research_brief", "ui_spec", "design_spec", "test_plan"), only_skills=("plan-synthesis", "stage-gating-and-handoff"), digest=True),
 )
 
@@ -175,11 +175,43 @@ def _add_usage(total: dict, usage: dict) -> None:
             total[key] = value
 
 
+class StoppedByUser(BaseException):
+    """The person pressed Stop. Not an Exception: the many places that go on when one model call fails must not go on after this."""
+
+
+class Stoppable:
+    """A provider that asks before and after each model call, and before each tool, whether the person has stopped the run."""
+
+    def __init__(self, provider, check):
+        self._provider, self._check = provider, check
+
+    def __getattr__(self, name):  # everything else, and `work` only when the provider has it
+        found = getattr(self._provider, name)
+        if name != "work":
+            return found
+
+        def work(request, call, **limits):
+            def checked(tool, given):
+                self._check(request.run_id)
+                return call(tool, given)
+            self._check(request.run_id)
+            return found(request, checked, **limits)
+        return work
+
+    def generate(self, request):
+        self._check(request.run_id)
+        try:
+            return self._provider.generate(request)
+        finally:  # also when the call failed: the next step must not begin
+            self._check(request.run_id)
+
+
 class PlanningWorkflow:
     def __init__(self, orchestrator: Orchestrator, providers: dict[str, ModelProvider], default_provider: str,
                  skills: SkillLibrary, schemas: ArtifactSchemas):
         self.orchestrator = orchestrator
-        self.providers = providers
+        self.providers = {name: Stoppable(provider, self._check_stopped) for name, provider in providers.items()}
+        self._stopping: set[str] = set()
         self.default_provider = default_provider
         self.skills = skills
         self.schemas = schemas
@@ -273,9 +305,31 @@ class PlanningWorkflow:
                 raise ValueError("this run is already working")
             self._active.add(run_id)
 
+    def _check_stopped(self, run_id: str) -> None:
+        if run_id in self._stopping:
+            raise StoppedByUser()
+
+    def stop(self, run_id: str) -> RunRecord:
+        """Stop the agents after the call or the check they are in. The run can go on later from what was accepted."""
+        with self._lock:
+            if run_id not in self._active:
+                raise ValueError("nobody is working on this run right now")
+            if run_id not in self._stopping:
+                self._stopping.add(run_id)
+                self._emit(run_id, "run.stopping", {})
+        return self.orchestrator.store.get(run_id)
+
+    def stopped(self, run_id: str) -> None:
+        run = self.orchestrator.store.get(run_id)
+        agent = next((e.data.get("agent_id") for e in reversed(run.events) if e.type == "agent.started"), None) or MANAGER
+        run.status = RunStatus.FAILED
+        run.append_event("run.interrupted", {"agent_id": agent, "by": "user", "message": "You stopped the agents."})
+        self.orchestrator.store.save(run)
+
     def release(self, run_id: str) -> None:
         with self._lock:
             self._active.discard(run_id)
+            self._stopping.discard(run_id)
             self._lock.notify_all()
 
     def artifacts(self, run: RunRecord) -> dict[str, dict]:
@@ -356,15 +410,15 @@ class PlanningWorkflow:
             run.status = RunStatus.READY_FOR_REVIEW
             run.append_event("workflow.completed", {"outcome": "plan_ready", "built": False, "artifacts": sorted(self.artifacts(run))})
             self.orchestrator.store.save(run)
+        except StoppedByUser:
+            self.stopped(run_id)
         except Exception as error:
             run = self.orchestrator.store.get(run_id)
             run.status = RunStatus.FAILED
             run.append_event("agent.failed", {"agent_id": agent_id, "error": str(error)[:400]})
             self.orchestrator.store.save(run)
         finally:
-            with self._lock:
-                self._active.discard(run_id)
-                self._lock.notify_all()
+            self.release(run_id)
 
     def _run_healing(self, run_id: str, index: int, step: Step) -> bool:
         """Run a step; when its answer is rejected even after its repair, or the call fails in a way a new try can get past,
@@ -401,6 +455,7 @@ class PlanningWorkflow:
 
         if run.stage != step.stage:
             run.transition(step.stage, f"{step.agent_id} assigned")
+        first = run.events[-1].sequence if run.events else 0
         if delegated and not resumed:
             run.append_event("handoff.requested", {"from": MANAGER, "to": step.agent_id, "task": step.task})
         run.append_event("agent.started", {
@@ -448,13 +503,13 @@ class PlanningWorkflow:
                 break
             asks = colleagues.wanted(reply, agent.id) if teamwork else None
             exchanges = colleagues.asked_so_far(store.get(run_id), agent.id, index)
-            if asks and exchanges < colleagues.PER_STEP and colleagues.asked_so_far(store.get(run_id)) < colleagues.PER_RUN:
+            if asks and exchanges < colleagues.limit(agent.id) and colleagues.asked_so_far(store.get(run_id)) < colleagues.PER_RUN:
                 exchanges, attempts = exchanges + 1, attempts - 1
                 answer = colleagues.ask(self, run_id, agent.id, *asks, step=index)
                 known = self.artifacts(store.get(run_id))
                 messages += [{"role": "assistant", "content": response.text},
                              {"role": "user", "content": f"The {asks[0].replace('_', ' ')} answers:\n{answer}\n\nGo on with your part and return the JSON object with your `artifact`."
-                                                         + (" That was the last question for this step." if exchanges == colleagues.PER_STEP else "")}]
+                                                         + (" That was the last question for this step." if exchanges == colleagues.limit(agent.id) else "")}]
                 continue
             question = reply["question"] if step.may_ask and not resumed else None
             if question or not step.artifact:
@@ -515,6 +570,9 @@ class PlanningWorkflow:
                 {"role": "assistant", "content": response.text},
                 {"role": "user", "content": "The artifact failed these checks. Return the full corrected JSON object.\n- " + "\n- ".join(errors[:8] + ([sizes] if sizes else []))},
             ]
+        if step.artifact == "project_plan" and not question:  # what the review changed reaches the criteria and those who wrote their part before
+            self._own_criteria(run_id, known["task_spec"], reply.get("changed_criteria"))
+            colleagues.follow(self, run_id, first)
         return self._finish_step(run_id, index, step, reply, question, usage=usage, attempts=attempts, latency_ms=int((time.monotonic() - started) * 1000))
 
     def _finish_step(self, run_id: str, index: int, step: Step, reply: dict, question: str | None = None, notes: list[str] = (), **cost) -> bool:
@@ -580,6 +638,17 @@ class PlanningWorkflow:
         except (KeyError, TypeError, ValueError, AttributeError, IndexError):  # too far off to use: another try, or the hint card
             return None
         return {**reply, "artifact": artifact, "message": reply["message"][:2000] or f"Here is {step.artifact}."}, notes
+
+    def _own_criteria(self, run_id: str, task: dict, changes) -> None:
+        """Criteria the Project Manager corrects after a colleague showed that they are wrong. A number the user gave stays."""
+        run = self.orchestrator.store.get(run_id)
+        criteria = {c["id"]: c for c in task["acceptance_criteria"]}
+        for change in changes if isinstance(changes, list) else []:
+            if not isinstance(change, dict) or change.get("criterion_id") not in criteria or not str(change.get("statement") or "").strip():
+                continue
+            before = criteria[change["criterion_id"]]
+            if change["statement"].strip() != before["statement"] and checks.binding_numbers(before) <= checks.statement_numbers(change["statement"]):
+                self.amend_criterion(run.id, before["id"], change["statement"].strip(), str(change.get("why") or "agreed in the team"), MANAGER, quote=before.get("quote"))
 
     def _apply_answer(self, run: RunRecord, index: int, task: dict, changes) -> None:
         """Write what the person's answer changed into the criteria. The agent that asked says what it is; code checks that the
