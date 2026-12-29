@@ -322,7 +322,7 @@ member's own git identity and sign-in; it never asks for a password or token, ne
 - `POST .../team/publish` `{"remote_url"}`: the first share of a module that lives in the platform. Copies it to the
   modules folder, adds a starter `.gitignore`, commits, pushes to the empty repository, and links the project (its
   earlier runs too) to that folder. When any part fails the project keeps working on the platform's copy, which is only read.
-- `POST .../team/pull`: get latest, only onto a folder without changes. Fast-forward on the default branch, or on a work
+- `POST .../team/pull`: get latest. Refused when a file with unshared changes, or one git ignores, is among those that come in; other unshared files stay as they are. Fast-forward on the default branch, or on a work
   branch a teammate added to. When the work branch is merged (also squashed): back to the default branch, then fast-forward.
   Then the module's checks run. The update always succeeds; `done.checks`, `done.failing` (names) and `done.request` (a change request for
   the Builder, or null) say what this version fails.
@@ -331,16 +331,18 @@ member's own git identity and sign-in; it never asks for a password or token, ne
   `done.failing` and `done.request` as for `pull`, and the message says which failures the team's version already has.
 - `POST .../team/resolve`: both changed the same lines (`actions.resolve.ok`). In a copy of the repository, files where both only
   added something whole (functions, imported names, parts of a page) are combined by code; for the others an agent on the strong model
-  combines the versions of each conflicted file; code checks that nothing either side added is missing, and the module's checks run
-  there. When the two together fail a check that each passed alone, the agent tries once more and may then also correct the test that fails (a test that says "my tab is the last one").
+  combines the versions of each conflicted file; code checks that nothing either side added is missing (a line nobody had to choose about is
+  asked for once more, then named in `done.choices`), and the module's checks run there. What no agent can combine is kept by code: a file one
+  deleted and the other changed stays; of a picture or a table that is not UTF-8 the team's is used and the member's is put beside it as `<name>-<member>`. When the two together fail a check that each passed alone, the agent tries once more and may then also correct the test that fails (a test that says "my tab is the last one").
   The member's folder takes the merge over; `done.choices` says where one version had to win, `done.failing` and `done.request` what is left for the
-  Builder, as for `combine`. Otherwise 409 `cannot_resolve` and nothing changed.
+  Builder, as for `combine`. The folder also keeps the first combination when only the second try cannot be asked. Otherwise 409 `cannot_resolve` and nothing changed.
+  `pull`, `combine` and `resolve` never start a merge in the member's folder: it moves to the finished result in one step, or stays as it was.
 - `POST .../team/share` `{"message", "paths", "mode"?, "title"?, "description"?, "share_anyway"?}`: runs the module's checks (a failure the
   team's version does not have: 409 `checks_failed` with `failing`, nothing shared; points the last build handed over open: 409
   `open_points` with `open`, until sent again with `share_anyway: true`; both kinds of known failures are named in the commit message and the
   pull request text), commits exactly these paths, pushes. `mode` `pull_request` (default) starts a
   branch `<name>/<slug>` when the default branch, or a branch that is already merged, is checked out; otherwise it
-  updates the branch's pull request. `direct` pushes to the current branch. With `paths: []` it sends commits that
+  updates the branch's pull request. `direct` pushes to the default branch, when that is checked out (else it is a pull request). With `paths: []` it sends commits that
   were not sent yet. 409 `teammate_first`: the commit is made but the push was not possible; combine, then share again. Every refusal after the commit carries `saved: true`: send again with no paths, and `share-draft` returns the text it was given.
   The first commit of an empty repository always goes to its default branch.
 - `GET .../team/share-draft`: `{"message", "title", "description", "paths"}`, by code from the finished runs that wrote

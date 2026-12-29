@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from . import gitinfo
 
 IN_PROGRESS = {"MERGE_HEAD": "merge", "rebase-merge": "rebase", "rebase-apply": "rebase", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert"}
+NOBODY = ("-c", "user.name=Module Foundry", "-c", "user.email=platform@localhost")  # for commits git needs to compare; a member may have no name set yet
 MERGED_LOOKBACK = 40  # commits of the shared branch searched for a squash merge
 
 
@@ -39,6 +40,9 @@ class Repo:
     merged: bool = False
     mergeable: bool | None = None
     clashes: list[str] = field(default_factory=list)
+    clash_with: str | None = None  # the ref they clash with
+    empty: bool = False  # `merged`, but only because nothing on the branch differs from the team's version: nobody merged a pull request
+    join: str | None = None  # the team's version as a commit that also knows what it took from this branch by a squash
     in_progress: str | None = None
     changes: list[dict] = field(default_factory=list)
     unresolved: list[str] = field(default_factory=list)
@@ -55,7 +59,7 @@ class Repo:
     @property
     def missing(self) -> list[str]:
         """What the team has and this folder lacks: the refs to merge, a teammate's commits on this work branch first."""
-        return list(dict.fromkeys(ref for ref, count in ((self.own, self.own_behind), (self.base, _count(self.path, f"HEAD..{self.base}") if self.base else 0)) if ref and count))
+        return list(dict.fromkeys(self.join or ref if ref == self.base else ref for ref, count in ((self.own, self.own_behind), (self.base, _count(self.path, f"HEAD..{self.base}") if self.base else 0)) if ref and count))
 
 
 def look(path: Path) -> Repo:
@@ -93,13 +97,19 @@ def look(path: Path) -> Repo:
     if state.on_default and state.ahead and is_merged(path, "HEAD", state.base):
         state.ahead = state.unpushed = 0  # committed on `main` by hand and merged through a pull request since: nothing left to send
     state.merged = not state.on_default and bool(state.base) and is_merged(path, "HEAD", state.base)
+    if state.merged and gitinfo.read(path, "merge-base", "--is-ancestor", "HEAD", state.base) is None:
+        state.empty = gitinfo.read(path, "diff", "--quiet", f"{state.base}...HEAD") is not None
     if state.behind and state.ahead and not state.merged:
-        state.mergeable = True
-        for ref in state.missing:
-            clean, _tree, files = trial_merge(path, "HEAD", ref)
+        state.mergeable, both = True, "HEAD"
+        for ref in state.missing:  # one after the other, as they are combined: two that both fit this folder can clash with each other
+            clean, tree, files = trial_merge(path, both, ref)
+            if clean is False and ref == state.base and (joined := _join(path, ref)):
+                state.join, (clean, tree, files) = joined, trial_merge(path, both, joined)
             if clean is not True:
-                state.mergeable, state.clashes = clean, [_inside(state.prefix, f) for f in files]
+                state.mergeable, state.clashes, state.clash_with = clean, [_inside(state.prefix, f) for f in files], ref
                 break
+            if ref != state.missing[-1]:
+                both = gitinfo.read(path, *NOBODY, "commit-tree", tree, "-p", both, "-p", ref, "-m", "Trial") or both
     return state
 
 
@@ -158,6 +168,18 @@ def is_merged(path: Path, ref: str, base: str) -> bool:
         if clean and tree == gitinfo.read(path, "rev-parse", f"{commit}^{{tree}}"):
             return True
     return False
+
+
+def joined(path: Path, base: str, commit: str) -> str | None:
+    """The team's version as it is, in a commit that also names `commit` as a parent: git then knows that this work is in it."""
+    return gitinfo.read(path, *NOBODY, "commit-tree", f"{base}^{{tree}}", "-p", base, "-p", commit, "-m", "The team's version, which has this work")
+
+
+def _join(path: Path, base: str) -> str | None:
+    """A squash merge leaves none of the branch's commits on `main`, so later work on the branch clashed with itself, and "both only added
+    something" put the old text beside the new (2026-12-29). Compared from the newest own commit the team's version has, only the new work counts."""
+    own = (gitinfo.read(path, "rev-list", "--first-parent", "-n20", f"{base}..HEAD") or "").split()
+    return next((joined(path, base, commit) for commit in own if is_merged(path, commit, base)), None)
 
 
 def public_url(url: str | None) -> str | None:

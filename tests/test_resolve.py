@@ -146,8 +146,8 @@ class ResolveTests(TeamCase):
 
     def test_nothing_to_resolve_or_unshared_work_is_said_plainly(self):
         alice, _ = self.clash(BOTH)
-        alice.write({"engine/other.py": "X = 1\n"})
-        self.assertIn("not shared yet", alice.refused(alice.team("/resolve", status=409)))
+        alice.write({PATH: ALICE + "# not shared\n"})
+        self.assertIn(f"also changed {PATH}", alice.refused(alice.team("/resolve", status=409)))
         eve = self.member("Eve")
         project = eve.call("POST", "/projects", {"name": "Alone"}, 201)["id"]
         self.assertIn("lives only on this computer", eve.call("GET", f"/projects/{project}/team")["actions"]["resolve"]["why"])
@@ -162,7 +162,7 @@ class ResolveTests(TeamCase):
             alice, provider = self.clash()  # no answer scripted: a call would fail
             done = alice.team("/resolve")["done"]
         self.assertEqual(provider.asked, [])
-        self.assertIn("You both only added things", done["message"])
+        self.assertIn("are kept together", done["message"])
         self.assertEqual((alice.folder / PATH).read_text(), start.replace("import data", "import cv, data, qq")
                          + "\n    def folds(self):\n        return cv.K\n\n    def residuals(self):\n        return qq.R\n")
 

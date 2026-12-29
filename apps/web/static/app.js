@@ -2169,7 +2169,8 @@ function teamLink(url, label) {
 // Changes that can go out: blocked files (a secret, a large file) are never shared, so they do not count.
 const shareable = (t) => (t.changes || []).filter((c) => !c.blocked).length + (t.unpushed ?? t.ahead ?? 0);
 
-const inPullRequest = (t) => !!(t?.work_branch && t.pull_request && t.pull_request.pushed !== false);
+// After a merge, what comes next goes into a new pull request.
+const inPullRequest = (t) => !!(t?.work_branch && t.pull_request && t.pull_request.pushed !== false && !t.pull_request.merged);
 
 // Which step of the loop the folder is at, for the small steps on a linked project.
 function loopStep(t) {
@@ -2214,14 +2215,16 @@ function renderTeam() {
       setUpButton();
       strip.dataset.tone = 'amber';
     } else if (t.repo === false) {
-      text.textContent = 'This folder is not connected to a GitHub repo yet, so there is nothing to get or share. Your files are fine.';
+      text.textContent = 'This folder is not connected to a GitHub repo yet. To share the module, make a copy of it with New module > Upload existing module, then press Share with my team there.';
     } else {
       const pr = t.pull_request;
       const unshared = shareable(t);
-      // Both changed the same lines: git cannot combine them, the agents can (in a copy; the folder changes only if it works).
+      // Both changed the same lines: git cannot combine them, the agents can (in a copy; what the two together still fail is named, for the Builder).
       const clash = t.mergeable === false && t.behind > 0 && t.ahead > 0 && !pr?.merged && !t.in_progress;
       if (pr?.merged) {
-        text.textContent = 'Your pull request was merged. Get latest to carry on from the team\u2019s version, which now has your work.';
+        text.textContent = pr.empty ? 'Your branch has nothing that the team does not have. Get latest to go back to main.'
+          : actions.pull?.ok ? 'Your pull request was merged. Get latest to carry on from the team\u2019s version.'
+          : 'Your pull request was merged. What you have changed since goes into a new one.';
         strip.dataset.tone = 'green';
       } else if (t.in_progress) {
         text.textContent = `A ${t.in_progress} was started in this folder and is not finished, so the team buttons wait. Your files are safe.`;
@@ -2262,7 +2265,7 @@ function renderTeam() {
       if (t.conflicts?.length) strip.dataset.tone = clash ? 'amber' : 'red';
       if (clash && actions.resolve?.ok) {
         teamButton('resolve', 'Let the agents combine them', 'merge', true);
-        whys.push('They work on a copy. Your folder changes only if both parts work together.');
+        whys.push('They work on a copy and run the checks. Your folder then gets both parts together, and you see what they had to choose.');
       } else if (clash && blocked('resolve')) whys.push(blocked('resolve'));
       if (actions.pull?.ok) teamButton('pull', 'Get latest', 'download', true);
       if (actions.combine?.ok) {
@@ -2274,6 +2277,8 @@ function renderTeam() {
       if (t.behind && !t.diverged && !t.work_branch && blocked('pull')) whys.push(blocked('pull'));
       if (t.diverged && !clash && blocked('combine')) whys.push(blocked('combine'));
       if (unshared && !t.behind && blocked('share')) whys.push(blocked('share'));
+      if (pr?.merged && !actions.pull?.ok && blocked('pull')) whys.push(blocked('pull'));
+      if (!$('#team-actions').childElementCount && t.behind && t.changes?.length && blocked('share')) whys.push(blocked('share'));
     }
     const step = loopStep(t);
     document.querySelectorAll('#team-loop li').forEach((li) => {
@@ -2419,7 +2424,7 @@ function toggleMates() {
 }
 
 const TEAM_BUSY = { pull: 'Getting the newest version from GitHub and running its checks\u2026', combine: 'Bringing the team\u2019s changes in and running the checks\u2026',
-  resolve: 'The agents are combining both versions in a copy and running the checks. This can take a few minutes; your folder stays as it is until they finish.' };
+  resolve: 'The agents are combining both versions in a copy and running the checks. This can take a few minutes; your folder stays as it is until they finish. Do not edit the module meanwhile.' };
 const TEAM_DONE = { pull: 'You have the newest version', combine: 'The team\u2019s changes are in. The checks passed.', resolve: 'The agents combined both versions.' };
 
 async function runTeamAction(action) {
@@ -2432,9 +2437,9 @@ async function runTeamAction(action) {
     const result = await api(`/api/v1/projects/${state.projectId}/team/${action}`, { method: 'POST' });
     team.busy = null;
     if (action === 'resolve') team.result = { ...result.done, message: result.done?.message || TEAM_DONE.resolve };
-    else if (result.done?.failing?.length) {
+    else if (result.done?.failing?.length || result.done?.request) {
       const got = action === 'pull' ? 'You have the newest version' : 'Both versions are combined';
-      team.result = { ...result.done, title: result.done.request ? `${got}, and some checks fail` : `${got}. Something is missing on this computer` };
+      team.result = { ...result.done, title: !result.done.failing?.length ? `${got}. One thing needs a look` : result.done.request ? `${got}, and some checks fail` : `${got}. Something is missing on this computer` };
     }
     else notice(result.done?.message || TEAM_DONE[action]);
     afterTeamChange(result);
@@ -2504,7 +2509,7 @@ async function openShare() {
   $('#share-lead').textContent = updating
     ? 'Your newer changes are added to the same pull request, so teammates review the latest version.'
     : 'Your changes go to GitHub as a proposal your teammates can try and review. The team\u2019s shared version does not change until someone merges it.';
-  $('#share-other').hidden = updating;
+  $('#share-other').hidden = !!t.work_branch; // straight to main only from main
   $('#share-direct').checked = false;
   $('#share-error').textContent = '';
   let draft = {};

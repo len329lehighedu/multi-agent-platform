@@ -184,7 +184,8 @@ class PullRequestLoop(TeamCase):
 
         # Merged with a merge commit: both get latest and are on main.
         self.merge_on_github(first)
-        self.assertIn("Share it first", alice.state()["actions"]["pull"]["why"])
+        self.assertIn("engine/draft.py", [c["path"] for c in alice.state()["changes"]])
+        self.assertIsNone(alice.state()["actions"]["pull"]["why"])  # nobody else touched her draft, so it does not stop her
         (alice.folder / "engine/draft.py").unlink()
         self.assertTrue(bob.state()["pull_request"]["merged"])
         for member in (alice, bob):
@@ -201,7 +202,7 @@ class PullRequestLoop(TeamCase):
         self.merge_on_github(second, squash=True)
         self.assertTrue(bob.state()["pull_request"]["merged"])
         bob.write({TAB: tab("Fourth version")})
-        self.assertIn("Share it first", bob.refused(bob.team("/pull", status=409)))
+        self.assertIsNone(bob.state()["actions"]["pull"]["why"])  # he may go home first; he shares at once
         third = bob.share([TAB], "One more")
         self.assertNotIn(third["work_branch"], (first, second))
         self.assertEqual((third["ahead"], third["behind"]), (1, 0))  # only the new work, on top of the merged one
@@ -328,7 +329,6 @@ class Sharing(TeamCase):
         state = bob.state()
         self.assertEqual((state["branch"], state["ahead"], state["behind"], state["actions"]["share"]["ok"]), ("main", 0, 0, False))
         self.alice.write({"engine/c.py": "C = 1\n"})
-        self.alice.team("/pull", status=409)
         self.alice.share(["engine/c.py"], "C", 409, mode="direct")
         self.alice.team("/combine")
         self.alice.share([], "", mode="direct")
@@ -480,7 +480,7 @@ class Refusals(TeamCase):
         git(alice.folder, "commit", "-qm", "by hand")
         git(alice.folder, "push", "-q")
         bob.write({"logs/run.log": "Bob's own\n"})
-        self.assertIn("in its way", bob.refused(bob.team("/pull", status=409)))
+        self.assertIn("logs/run.log", bob.refused(bob.team("/pull", status=409)))
         self.assertEqual((bob.folder / "logs/run.log").read_text(), "Bob's own\n")
         bob.write({"engine/b.py": "B = 1\n"})
         bob.share(["engine/b.py"], "Bob")
