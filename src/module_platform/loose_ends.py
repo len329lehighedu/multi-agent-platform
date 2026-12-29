@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 
 from .artifacts import PLATFORM_FILES
-from .static_pass import SKIP, sources
+from .static_pass import files_of, sources
 
 DATA_SUFFIXES = (".csv", ".tsv", ".json", ".yaml", ".yml", ".toml")
 DATA_LIMIT = 200_000
@@ -52,7 +52,7 @@ class _Uses(ast.NodeVisitor):
 
     def visit_Subscript(self, node):
         key = node.slice
-        if isinstance(node.ctx, ast.Load) and isinstance(key, ast.Constant) and isinstance(key.value, str):
+        if isinstance(node.ctx, ast.Load) and isinstance(key, ast.Constant) and isinstance(key.value, str) and _holder(node.value) != "Literal":
             self._read(node, key, f'{ast.unparse(node.value)[:40]}["{key.value}"]')
         self.generic_visit(node)
 
@@ -105,6 +105,13 @@ class _Uses(ast.NodeVisitor):
     def visit_arg(self, node):
         self.other.add(node.arg)
 
+    def visit_ClassDef(self, node):  # list["Run"] names a class
+        self.other.add(node.name)
+        self.generic_visit(node)
+
+    def visit_alias(self, node):
+        self.other.add(node.asname or node.name)
+
     def visit_Attribute(self, node):
         self.other.add(node.attr)
         self.generic_visit(node)
@@ -126,23 +133,23 @@ def _pattern(fixed: list[str]) -> str:
 
 
 class _Shared(ast.NodeVisitor):
-    """What one file reads from the shared dictionary `storage`, and what it stores there. A function that gets it under another
-    name stores for it too; what it reads there is not judged."""
+    """What one file reads from the shared dictionary `storage`, and what it stores in any dictionary. What goes by another name is
+    followed through assignments and calls; `escapes` says that this is not possible everywhere."""
 
     def __init__(self, path: str, texts: dict[str, str]):
         self.path, self.texts = path, texts  # texts: names that stand for a fixed text (`RUN = "latest_run"`)
         self.reads: list[tuple[str, int, str, bool]] = []  # key, line, how it is written, whether it has a default
-        self.stores: list[tuple[str, str]] = []  # (the dictionary's name here, key)
+        self.stores: list[tuple[str, str]] = []  # (the dictionary's name here, or "", key)
         self.unknown: list[str] = []  # dictionaries that get a key only known while running
-        self.passed: list[tuple[str, int | str, str]] = []  # (function, position or keyword, the dictionary's name here)
+        self.same: list[tuple[str, str]] = []  # (another name, the dictionary's name here)
+        self.passed: list[tuple[str, int | str, ast.AST]] = []  # (function, position or keyword, what it gets)
         self.takes: list[tuple[str, list[str]]] = []  # (function or class, its parameters)
 
-    def _store(self, holder, key) -> None:
-        name = _holder(holder)
+    def _store(self, name: str, key) -> None:
         text = self._text(key)
-        if name and text is not None:
+        if text is not None:
             self.stores.append((name, text))
-        elif name and not isinstance(key, ast.Tuple):
+        elif not isinstance(key, ast.Tuple):
             self.unknown.append(name)
 
     def _text(self, key) -> str | None:
@@ -150,14 +157,16 @@ class _Shared(ast.NodeVisitor):
             return str(key.value)
         return self.texts.get(key.id) if isinstance(key, ast.Name) else None
 
-    def _filled(self, name: str, value) -> None:
+    def filled(self, name: str, value) -> None:
         """`storage = {...}` or `storage.update({...})`; a dictionary that comes from elsewhere may hold anything."""
-        if isinstance(value, ast.Dict):
+        if _holder(value):
+            self.same.append((name, _holder(value)))
+        elif isinstance(value, ast.Dict):
             for key in value.keys:
-                self._store(ast.Name(name), key) if key is not None else self.unknown.append(name)
+                self._store(name, key) if key is not None else self.unknown.append(name)
         elif isinstance(value, ast.Call) and _holder(value.func) == "dict" and not value.args:
             for word in value.keywords:
-                self._store(ast.Name(name), ast.Constant(word.arg)) if word.arg else self.unknown.append(name)
+                self._store(name, ast.Constant(word.arg)) if word.arg else self.unknown.append(name)
         elif value is not None and not isinstance(value, ast.Constant):
             self.unknown.append(name)
 
@@ -165,28 +174,35 @@ class _Shared(ast.NodeVisitor):
         self.takes.append((node.name, [a.arg for a in (*node.args.posonlyargs, *node.args.args) if a.arg not in ("self", "cls")]))
         self.generic_visit(node)
 
+    visit_AsyncFunctionDef = visit_FunctionDef
+
     def visit_ClassDef(self, node):
         self.generic_visit(node)
         self.takes += [(node.name, given) for name, given in self.takes if name == "__init__"]
 
     def visit_Assign(self, node):
         for target in node.targets:
-            if _holder(target) == "storage" and _holder(node.value) != "storage":
-                self._filled("storage", node.value)
-            elif _holder(target) and _holder(node.value) == "storage":
-                self.passed.append(("=", _holder(target), "storage"))
+            if _holder(target):
+                self.filled(_holder(target), node.value)
         self.generic_visit(node)
 
     def _one(self, node):
-        if _holder(node.target) == "storage":
-            self._filled("storage", node.value)
+        if _holder(node.target):
+            self.filled(_holder(node.target), node.value)
         self.generic_visit(node)
 
-    visit_AnnAssign = visit_AugAssign = _one
+    visit_AnnAssign = visit_AugAssign = visit_NamedExpr = _one
+
+    def visit_For(self, node):
+        if _holder(node.target):
+            self.unknown.append(_holder(node.target))
+        self.generic_visit(node)
+
+    visit_comprehension = visit_For
 
     def visit_Subscript(self, node):
         if isinstance(node.ctx, ast.Store):
-            self._store(node.value, node.slice)
+            self._store(_holder(node.value), node.slice)
         elif isinstance(node.ctx, ast.Load) and _holder(node.value) == "storage" and self._text(node.slice):
             self.reads.append((self._text(node.slice), node.lineno, f'storage["{self._text(node.slice)}"]', False))
         self.generic_visit(node)
@@ -197,22 +213,19 @@ class _Shared(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Call(self, node):
-        does, holder = (node.func.attr, node.func.value) if isinstance(node.func, ast.Attribute) else ("", None)
+        does, name = (node.func.attr, _holder(node.func.value)) if isinstance(node.func, ast.Attribute) else ("", "")
         if node.args and does in ("setdefault", "__setitem__"):
-            self._store(holder, node.args[0])
-        elif does == "update" and _holder(holder):
+            self._store(name, node.args[0])
+        elif does == "update":
             for value in node.args:
-                self._filled(_holder(holder), value)
+                self.filled(name, value)
             for word in node.keywords:
-                self._store(holder, ast.Constant(word.arg)) if word.arg else self.unknown.append(_holder(holder))
-        elif node.args and does == "get" and _holder(holder) == "storage" and self._text(node.args[0]):
+                self._store(name, ast.Constant(word.arg)) if word.arg else self.unknown.append(name)
+        elif node.args and does == "get" and name == "storage" and self._text(node.args[0]):
             self.reads.append((self._text(node.args[0]), node.lineno, f'storage.get("{self._text(node.args[0])}")', True))
         called = _holder(node.func)
-        for at, value in [*enumerate(node.args), *((word.arg, word.value) for word in node.keywords)]:
-            if called and _holder(value):
-                self.passed.append((called, at, _holder(value)))
-            elif called and at == "storage" or called == "build_tabs" and at == 1:  # the dictionary written into the call
-                self._filled("storage", value)
+        if called:
+            self.passed += [(called, at, value) for at, value in [*enumerate(node.args), *((word.arg, word.value) for word in node.keywords if word.arg)]]
         self.generic_visit(node)
 
 
@@ -221,22 +234,47 @@ def _holder(node) -> str:
     return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
 
 
-def _missing_entries(trees: dict[str, ast.AST], elsewhere: set[str], made: set[str]) -> list[dict]:
+ONLY_READ = {"len", "bool", "isinstance", "print", "list", "sorted", "set", "repr", "id"}
+
+
+def _escapes(tree: ast.AST, names: set[str], functions: set[str]) -> bool:
+    """Whether the shared dictionary goes where it cannot be followed: into `partial(keep, storage)`, `args=(storage,)`, a returned value."""
+    above = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        if _holder(node) not in names or not isinstance(node.ctx, ast.Load) or isinstance(above[node], (ast.Attribute, ast.Compare, ast.UnaryOp, ast.Expr, ast.If, ast.For)):
+            continue
+        parent = above[above[node]] if isinstance(above[node], ast.keyword) else above[node]
+        if isinstance(parent, ast.Subscript) and parent.value is node or isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            continue
+        if not (isinstance(parent, ast.Call) and (_holder(parent.func) in functions | ONLY_READ or _holder(parent.func) == "update")):
+            return True
+    return False
+
+
+def _missing_entries(trees: dict[str, ast.AST], elsewhere: set[str], made: set[str], data: str) -> list[dict]:
     texts = {t.id: n.value.value for tree in trees.values() for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
              and isinstance(n.value.value, str) for t in n.targets if isinstance(t, ast.Name)}
     files = [_Shared(path, texts) for path in trees]
     for file in files:
         file.visit(trees[file.path])
-    takes, names = [pair for f in files for pair in f.takes], {"storage"}
+    takes: dict[str, list] = {"build_tabs": [["engine", "storage"]]}
+    for function, given in [pair for f in files for pair in f.takes]:
+        takes.setdefault(function, []).append(given)
+    names = {"storage"} | {given[1] for function in takes for given in takes[function] if function.endswith("_tab_layout") and len(given) > 1}  # the kit hands it to each tab
+    for file in files:  # what a call gives a parameter, that parameter holds
+        for called, at, value in file.passed:
+            for name in {at} if isinstance(at, str) else {name for given in takes.get(called, ()) for name in given[at:at + 1]}:
+                file.filled(name, value)
+    same = [pair for f in files for pair in f.same]
     for _ in range(4):  # a helper may hand it on to the next one
-        for called, at, given in [p for f in files for p in f.passed]:
-            if given in names:
-                names |= {at} if isinstance(at, str) else {name for function, given in takes if function == called for name in given[at:at + 1]}
-    stored = {key for f in files for name, key in f.stores if name in names}
-    open_ended = any(name in names for f in files for name in f.unknown)
-    return [{"kind": "unstored", "name": key, "path": f.path, "line": line, "text": how, "default": default, "stored": sorted(stored)} for f in files if f.path not in PLATFORM_FILES
-            for key, line, how, default in f.reads
-            if key not in stored and not any(re.fullmatch(p, key) for p in made) and not (open_ended and key in elsewhere)]
+        names |= {name for pair in same if names & set(pair) for name in pair}
+    followed = not any(_escapes(tree, names, set(takes)) for path, tree in trees.items() if path not in PLATFORM_FILES)
+    stored = {key for f in files for name, key in f.stores if name in names or not followed}
+    open_ended = not followed or any(name in names for f in files for name in f.unknown)
+    return [{"kind": "unstored", "name": key, "path": f.path, "line": line, "text": how, "default": default, "stored": sorted({key for g in files for name, key in g.stores if name in names})}
+            for f in files if f.path not in PLATFORM_FILES for key, line, how, default in f.reads
+            if key not in stored and not any(re.fullmatch(p, key) for p in made)
+            and not (open_ended and (key in elsewhere or re.search(rf"\b{re.escape(key)}\b", data)))]
 
 
 CONTROLS = {"AutocompleteInput", "Button", "Checkbox", "CheckboxButtonGroup", "CheckboxGroup", "ColorPicker", "DatePicker", "DateRangeSlider", "DateSlider",
@@ -245,10 +283,23 @@ CONTROLS = {"AutocompleteInput", "Button", "Checkbox", "CheckboxButtonGroup", "C
 LAYOUTS = {"control_panel", "tab_layout", "column", "row", "layout", "gridplot", "grid", "Column", "Row", "GridBox", "Group", "GroupBox", "TabPanel", "Tabs"}
 LOOKS = {"visible", "disabled", "title", "label", "labels", "options", "width", "height", "sizing_mode", "styles", "margin", "stylesheets", "css_classes",
          "description", "name", "tags", "placeholder"}  # of a control; reading them is not using what the learner chose
+SHOWS = {"TextInput", "TextAreaInput", "NumericInput"}  # may show a result: what the code writes there is its use
 
 
-def _idle_controls(path: str, tree: ast.AST) -> list[dict]:
-    """Controls whose variable only appears where the page is laid out: nothing reads the value, nothing listens."""
+def _looked_up(trees: dict[str, ast.AST]) -> bool:
+    """Whether the code takes controls out of a finished layout: `panel.children[0]`, `panel.select({"title": "Seed"})`."""
+    for tree in trees.values():
+        filled = {node.value for node in ast.walk(tree) if isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load)}  # layout.children[1] = plot
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "children" and isinstance(node.ctx, ast.Load) and node not in filled:
+                return True
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("select", "select_one", "get_model_by_name") and "Tool" not in ast.unparse(node):
+                return True
+    return False
+
+
+def _idle_controls(path: str, tree: ast.AST, beside: set[str]) -> list[dict]:
+    """Controls that only appear where the page is laid out: nothing reads the value, nothing listens. `beside`: names other files use."""
     above = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     placing = LAYOUTS - {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}  # a `row` of the module's own may do more
 
@@ -257,29 +308,37 @@ def _idle_controls(path: str, tree: ast.AST) -> list[dict]:
             node = above[node]
         return node
 
-    def only_placed(name: ast.Name) -> bool:
-        node, parent = name, above[name]
+    def only_placed(node, kind: str) -> bool:
+        parent = above[node]
         if isinstance(parent, ast.Attribute):
-            return parent.attr in LOOKS or not isinstance(parent.ctx, ast.Load)
+            return parent.attr in LOOKS or not isinstance(parent.ctx, ast.Load) and not (parent.attr == "value" and kind in SHOWS)
         while isinstance(parent, (ast.List, ast.Tuple, ast.Starred, ast.keyword)):
             node, parent = parent, above[parent]
         return isinstance(parent, ast.Call) and node is not parent.func and _holder(parent.func) in placing
 
     found = []
     for made in ast.walk(tree):
-        if not (isinstance(made, ast.Assign) and len(made.targets) == 1 and isinstance(made.targets[0], ast.Name) and isinstance(made.value, ast.Call)
-                and _holder(made.value.func) in CONTROLS):
+        if not (isinstance(made, ast.Call) and _holder(made.func) in CONTROLS):
             continue
-        given, name = {k.arg: k.value for k in made.value.keywords}, made.targets[0].id
+        kind, given, parent = _holder(made.func), {k.arg: k.value for k in made.keywords}, above[made]
         options = given.get("options")
-        if None in given or "disabled" in given or isinstance(options, (ast.List, ast.Tuple)) and len(options.elts) < 2:
-            continue  # built from a dictionary, off for now, or with nothing to choose
-        within = around(above[made], (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module))
-        uses = [n for n in ast.walk(within) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)]
-        if uses and all(only_placed(n) for n in uses) and any(not isinstance(above[n], ast.Attribute) for n in uses):
-            title = given.get("title") or given.get("label")
-            title = title.value if isinstance(title, ast.Constant) else name
-            found.append({"kind": "idle", "name": str(title), "path": path, "line": made.lineno, "text": _holder(made.value.func)})
+        if None in given or "disabled" in given or any(word.startswith("js_") for word in given) or isinstance(options, (ast.List, ast.Tuple)) and len(options.elts) < 2:
+            continue  # built from a dictionary, off for now, connected in the browser, or with nothing to choose
+        name = ""
+        if isinstance(parent, (ast.Assign, ast.AnnAssign)) and parent.value is made:
+            target, *more = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+            within = around(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)) if isinstance(target, ast.Name) else tree
+            name = "" if more else _holder(target)
+            if not name or within is tree and name in beside:
+                continue
+            uses = [n for n in ast.walk(within) if type(n) is type(target) and _holder(n) == name and isinstance(n.ctx, ast.Load)]
+            if not all(only_placed(n, kind) for n in uses) or all(isinstance(above[n], ast.Attribute) for n in uses):
+                continue
+        elif not only_placed(made, kind):  # written straight into the layout, no name leads to it
+            continue
+        title = given.get("title") or given.get("label")
+        title = title.value if isinstance(title, ast.Constant) else name or kind
+        found.append({"kind": "idle", "name": str(title), "path": path, "line": made.lineno, "text": kind})
     return found
 
 
@@ -301,9 +360,8 @@ def find(module: Path, file_set: dict | None = None) -> list[dict]:
         seen = _Uses(path)
         seen.visit(trees[path])
         uses.append(seen)
-    for file in sorted(module.rglob("*")):
-        inside = file.relative_to(module)
-        if file.suffix in DATA_SUFFIXES and not set(inside.parts[:-1]) & SKIP and inside.parts[0] != "tests" and file.is_file():
+    for file in files_of(module):
+        if file.suffix in DATA_SUFFIXES and file.relative_to(module).parts[0] != "tests":
             data += file.read_text(encoding="utf-8", errors="replace")[:DATA_LIMIT] + "\n"
     data += "\n".join(f["content"][:DATA_LIMIT] for f in (file_set or {}).get("files", []) if Path(f["path"]).suffix in DATA_SUFFIXES)
     elsewhere, made = set().union(*(u.other for u in uses)), {p for u in uses for p in u.made if p}
@@ -313,8 +371,10 @@ def find(module: Path, file_set: dict | None = None) -> list[dict]:
     def traced(name: str) -> bool:
         return not NAME.match(name) or name in elsewhere or any(re.fullmatch(p, name) for p in made)
 
-    found = list({(e["path"], e["name"]): e for e in reversed(_missing_entries(trees, elsewhere, made))}.values())[::-1]  # the first place of each
+    found = list({(e["path"], e["name"]): e for e in reversed(_missing_entries(trees, elsewhere, made, data))}.values())[::-1]  # the first place of each
     done = {(e["path"], e["name"]) for e in found}
+    looked_up = _looked_up({path: tree for path, tree in trees.items() if path not in PLATFORM_FILES})
+    named = {path: {n.attr if isinstance(n, ast.Attribute) else n.name for n in ast.walk(tree) if isinstance(n, (ast.Attribute, ast.alias))} for path, tree in trees.items()}
     for u in uses:
         if u.path in PLATFORM_FILES:  # they count as places that store a name; the platform answers for what they read
             continue
@@ -327,7 +387,8 @@ def find(module: Path, file_set: dict | None = None) -> list[dict]:
             if key not in read and not traced(key) and (u.path, key) not in done:
                 done.add((u.path, key))
                 found.append({"kind": "unused", "name": key, "path": u.path, "line": line, "text": key})
-        found += _idle_controls(u.path, trees[u.path])
+        if not looked_up:
+            found += _idle_controls(u.path, trees[u.path], set().union(*(names for path, names in named.items() if path != u.path)))
     return found
 
 

@@ -1543,7 +1543,7 @@ class ModuleBuilder:
             if not errors and not read:  # said once: the tests of the copy have the last word
                 read, errors = True, self._not_there(run_id, fix, False)
             if errors:
-                return "Not accepted yet:\n- " + "\n- ".join(errors[:8])
+                return "Not accepted yet:\n- " + "\n- ".join(errors[:20])
             moved = self._moved_limits(run_id, module, known, result, fix, redesign)
             ruling = None if moved else self._judge_tests(run_id, module, known, result, fix, hint, every=True)
             if (moved or (ruling and ruling["unfair"])) and refused < REFUSALS:
@@ -2042,7 +2042,7 @@ class ModuleBuilder:
                     good = {**reply, "artifact": {**reply["artifact"], "files": list(reply["artifact"]["files"])}}
                     kept, limit = reply["artifact"], max(limit, attempt + 1)
                     msgs = msgs + [{"role": "assistant", "content": response.text},
-                                   {"role": "user", "content": "Your files are kept. Write only these again:\n- " + "\n- ".join(asked[:8]) + "\nReturn the same JSON object with `files` holding ONLY "
+                                   {"role": "user", "content": "Your files are kept. Write only these again:\n- " + "\n- ".join(asked[:20]) + "\nReturn the same JSON object with `files` holding ONLY "
                                     "the files that change (complete content, same functions, controls and actions, so that the tests still fit); do not repeat the others."}]
                     continue
             if not errors:

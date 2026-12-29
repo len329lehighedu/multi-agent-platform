@@ -842,7 +842,10 @@ def _plain_text(text: str) -> str:
 # Common English words that other languages do not have ("a", "in", "no" and "on" are left out).
 ENGLISH_WORDS = set("the of and is to for with that it at by from this are be or not each how which when if you your one than its have does what "
                     "shows show use between both only more into after same they then their".split())
-ENGLISH_LEAST, WORDS_LEAST = 0.10, 60  # measured: English plans 0.12 and more (700), English pages 0.18 and more (122); Spanish and Vietnamese ones 0.09 and less
+# Common words of other languages in Latin letters. Few English words alone prove nothing: short instructions, a table or a list of references have few.
+OTHER_WORDS = set("de la el los las del que en un una es se por para con der die das und ist ein eine nicht mit von auf den le les des et est une dans "
+                  "pour qui il di che per sono non della os dos ao uma com na het een van zijn og er det som til av att och yang dan ini untuk dari jest ve bir".split())
+ENGLISH_LEAST, OTHER_LEAST, WORDS_LEAST = 0.10, 0.12, 60  # measured: English plans 0.12 and more (700), English pages 0.18 and more (122); Spanish and Vietnamese ones 0.09 and less
 NOT_PROSE = {"id", "quote", "reference", "references", "source", "sources", "path", "expression", "tags", "notes"}  # names, remarks among the agents, and what the person said
 
 
@@ -852,7 +855,9 @@ UNSPACED = "[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff]"  # Thai, Japanese, Chines
 def _in_english(text: str) -> bool:
     """By the share of common English words. A short text says too little, and names or a quotation in another language do no harm."""
     words = re.findall(rf"{UNSPACED}|[^\W\d_]+", text.lower())
-    return len(words) < WORDS_LEAST or sum(word in ENGLISH_WORDS for word in words) >= ENGLISH_LEAST * len(words)
+    if len(words) < WORDS_LEAST or sum(word in ENGLISH_WORDS for word in words) >= ENGLISH_LEAST * len(words):
+        return True
+    return sum(word in OTHER_WORDS or not word.isascii() for word in words) < OTHER_LEAST * len(words)
 
 
 def _sentences(value) -> list[str]:

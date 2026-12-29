@@ -83,6 +83,22 @@ class LooseEnds(unittest.TestCase):
             app='from module_tabs import build_tabs\nbuild_tabs(None, {"i": 1})\nstorage: dict = {"k": []}\n')
         self.assertEqual(self.names(module), set())
 
+    def test_a_shared_dictionary_that_goes_ways_that_cannot_be_followed(self):
+        """Correct code in other styles: each stores `run` in the shared dictionary, under another name."""
+        keep = "def keep(kept, r=1):\n    kept['run'] = r\n"
+        for tab in ("from functools import partial\n" + keep + "def go(storage, b):\n    b.on_click(partial(keep, storage))\n",
+                    keep + "def go(storage):\n    Thread(target=keep, args=(storage,)).start()\n",
+                    "def go(storage):\n    context = {'shared': storage}\n    context['shared']['run'] = 1\n",
+                    "@dataclass\nclass State:\n    kept: dict\n    def save(self):\n        self.kept['run'] = 1\ndef go(storage):\n    State(storage).save()\n",
+                    "def go(storage):\n    s: dict = storage\n    s['run'] = 1\n", "def go(storage=None):\n    s = storage or {}\n    s['run'] = 1\n",
+                    "def go(engine, storage):\n    e, s = engine, storage\n    s['run'] = 1\n", "async def fill(kept):\n    kept['run'] = 1\nasync def go(storage):\n    await fill(storage)\n",
+                    "def b_tab_layout(engine, state):\n    state['run'] = 1\n", "from module_tabs import build_tabs\nstart = {'run': 1}\nbuild_tabs(None, start)\n"):
+            module = self.module(tabs__a_tab="def show(storage):\n    return storage['run']\n", tabs__b_tab=tab)
+            self.assertEqual(self.names(module), set(), tab)
+
+    def test_a_class_named_in_a_type_is_no_entry(self):
+        self.assertEqual(self.names(self.module(engine__a='class Run:\n    pass\n\n\ndef runs() -> list["Run"]:\n    return []\n')), set())
+
     def test_an_argument_the_tests_write_out_is_not_shared_data(self):
         module = self.module(engine__shift='def rule(change):\n    return change["pct"] if change["kind"] == "species" else 0\n', tabs__a='rule({"kind": "volume"})\n',
                              tests__test_a='rule({"kind": "species", "pct": 5})\n')
@@ -110,6 +126,21 @@ def tab(engine, storage):
         module = self.module(tabs__a_tab=self.CONTROLS)
         self.assertEqual(self.names(module), {("idle", "Seed"), ("idle", "Go")})  # not the one used through a loop, a helper, or with nothing to choose
         self.assertIn('tabs/a_tab.py:3 puts the Slider "Seed" on the page, but nothing in that file reads its value', loose_ends.line(loose_ends.find(module)[0]))
+
+    def test_also_without_a_plain_variable(self):
+        module = self.module(tabs__a_tab="class Tab:\n    def build(self):\n        self.seed = Slider(title='Seed', start=0, end=9, value=1)\n        kind: Select = Select(title='Kind', options=['a', 'b'])\n"
+                                         "        return column(self.seed, kind, Button(label='Go'))\n")
+        self.assertEqual(self.names(module), {("idle", "Seed"), ("idle", "Kind"), ("idle", "Go")})
+
+    def test_controls_reached_in_another_way_are_quiet(self):
+        seed = "def tab():\n    seed = Slider(title='Seed', name='seed', start=0, end=9, value=1)\n    panel = column(seed)\n    "
+        for code in (seed + "panel.children[0].on_change('value', refresh)\n", seed + "return panel, lambda: panel.select_one({'name': 'seed'}).value\n",
+                     "def tab():\n    out = TextInput(title='Result')\n    def show():\n        out.value = 'three'\n    return column(out), show\n",
+                     "def tab():\n    return column(Button(label='Open', js_event_callbacks={'button_click': [CustomJS(code='')]}))\n"):
+            self.assertEqual(self.names(self.module(tabs__a_tab=code)), set(), code)
+        self.assertEqual(self.names(self.module(tabs__controls="seed = Slider(title='Seed', start=0, end=9, value=1)\npanel = column(seed)\n",
+                                                tabs__a_tab="from tabs.controls import seed\nprint(seed.value)\n")), set())
+        self.assertEqual(self.names(self.module(tabs__a_tab=seed + "panel.children[0] = plot\n    return panel\n")), {("idle", "Seed")})  # putting something in is no look-up
 
     def test_the_same_controls_connected_are_quiet(self):
         module = self.module(tabs__a_tab=self.CONTROLS.replace("fit(noise.value", "fit(seed.value, noise.value").replace("    for control", "    go.on_click(refresh)\n    for control"))

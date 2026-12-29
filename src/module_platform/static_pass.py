@@ -12,6 +12,8 @@ from __future__ import annotations
 import ast
 import difflib
 import json
+import os
+import re
 import subprocess
 import time
 from functools import lru_cache
@@ -24,7 +26,7 @@ from .environment import UTF8_TEXT, module_env
 SKIP = {"__pycache__", ".git", ".venv", "venv", "env", "node_modules", "docs"}
 ASK_SECONDS = 40  # the packages asked about are imported once; the module's tests import them too
 GUARDS = {"ImportError", "ModuleNotFoundError", "AttributeError"}
-VERSION_WORDS = ("platform", "version", "hasattr", "getattr", "find_spec", "os.name", "TYPE_CHECKING")
+OTHER_WAY = re.compile(r"(?i)(?<![a-z])(platform|version|hasattr|getattr|find_spec|os\.name|TYPE_CHECKING)")  # not `conversion`
 
 # Run by the module's interpreter: which of the questions name something that is not there, and what is there instead.
 PROBE = r"""
@@ -77,7 +79,7 @@ def drawn_with(method):
     kinds = [c for n, c in vars(glyphs).items() if inspect.isclass(c) and issubclass(c, glyphs.Glyph) and n.lower() == plain]
     if not kinds:
         return None
-    own = set().union(*(c.properties() for c in kinds + ([glyphs.Scatter] if method == "circle" else [])))
+    own = set().union(*(c.properties() for c in kinds + {"circle": [glyphs.Scatter], "scatter": [glyphs.Circle]}.get(method, [])))
     looks = {n for n in own if n.split("_")[0] in ("line", "fill", "hatch", "text", "global")}
     looks |= {n.split("_", 1)[1] for n in looks if "_" in n}
     return (own | looks | {state + n for state in ("hover_", "muted_", "selection_", "nonselection_") for n in looks} | set(GlyphRenderer.properties())
@@ -142,13 +144,21 @@ def _ask(python: str, questions: tuple, _when: int) -> dict:
         return {}
 
 
+def files_of(module: Path) -> list[Path]:
+    """The module's own files; its virtual environment, with tens of thousands of others, is not even listed."""
+    found = []
+    for folder, inside, names in os.walk(module):
+        inside[:] = [name for name in inside if name not in SKIP]
+        found += [Path(folder, name) for name in names]
+    return sorted(path for path in found if path.is_file())
+
+
 def sources(module: Path, file_set: dict | None = None) -> dict[str, str]:
     """The module's Python files as they will be once `file_set` is written."""
     module, found = Path(module), {}
-    for path in sorted(module.rglob("*.py")):
-        inside = path.relative_to(module)
-        if not set(inside.parts[:-1]) & SKIP and path.is_file():
-            found[inside.as_posix()] = path.read_text(encoding="utf-8", errors="replace")
+    for path in files_of(module):
+        if path.suffix == ".py":
+            found[path.relative_to(module).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
     if file_set is not None:
         # The platform adds these when they are used, and brings an earlier plot style up to date (see build._apply).
         kit = {path: text for path, text in design_kit.KIT_FILES.items() if path.endswith(".py")}
@@ -163,7 +173,10 @@ class _File(ast.NodeVisitor):
     """One file: what its names stand for, and every use of a name that has to exist somewhere else."""
 
     def __init__(self, tree: ast.AST):
-        self.binds: dict[str, list] = {}  # name -> what it is bound to, once per place: ("module", dotted), ("from", dotted, name), _result of a call, or None
+        self.binds: dict[str, list] = {}  # name -> what it is bound to, once per place: ("module", dotted), ("from", dotted, name), ("near", level, dotted, name), _result of a call, or None
+        self.top: set[str] = set()  # the names another file can import: not those inside a function or a class
+        self.inner: set[str] = set()  # those inside
+        self.scope: list[str] = []
         self.star = False  # it has names that cannot be read
         self.imports: list[tuple] = []  # (dotted, name or None, level, line)
         self.chains: list[tuple] = []  # (["bm", "Panel"], line, whether it is read)
@@ -174,7 +187,9 @@ class _File(ast.NodeVisitor):
 
     def _bind(self, name: str | None, what=None) -> None:
         if name:  # an `except` without `as` has none
-            self.binds.setdefault(name, []).append(what)
+            if self.scope[-1:] != ["class"]:  # a method `fit` is not what `fit` means elsewhere in the file
+                self.binds.setdefault(name, []).append(what)
+            (self.inner if self.scope else self.top).add(name)
 
     def only(self, name: str):
         """What a name stands for, when all of the file agrees on it."""
@@ -196,7 +211,7 @@ class _File(ast.NodeVisitor):
         self._under(False, node.orelse + node.finalbody)
 
     def _choice(self, node):  # one way for this version or computer, another for that
-        self._under(any(word in ast.unparse(node.test) for word in VERSION_WORDS), ast.iter_child_nodes(node))
+        self._under(bool(OTHER_WAY.search(ast.unparse(node.test))), ast.iter_child_nodes(node))
 
     visit_If = visit_IfExp = _choice
 
@@ -209,7 +224,7 @@ class _File(ast.NodeVisitor):
     def visit_ImportFrom(self, node):
         for alias in node.names:
             self.star = self.star or alias.name == "*"
-            self._bind(alias.asname or alias.name, None if self.guarded or node.level else ("from", node.module, alias.name))
+            self._bind(alias.asname or alias.name, None if self.guarded else ("near", node.level, node.module or "", alias.name) if node.level else ("from", node.module, alias.name))
             if not self.guarded:
                 self.imports.append((node.module or "", alias.name, node.level, node.lineno))
 
@@ -217,7 +232,18 @@ class _File(ast.NodeVisitor):
         self._bind(node.name)
         self.generic_visit(node)
 
-    visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = visit_ExceptHandler = visit_MatchAs = visit_MatchStar = _named
+    visit_ExceptHandler = visit_MatchAs = visit_MatchStar = _named
+
+    def _within(self, node):
+        self._bind(getattr(node, "name", None))
+        self.scope.append("class" if isinstance(node, ast.ClassDef) else "function")
+        self.generic_visit(node)
+        self.scope.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = visit_Lambda = _within
+
+    def visit_Global(self, node):
+        self.top |= set(node.names)
 
     def visit_arg(self, node):
         self._bind(node.arg)
@@ -250,7 +276,8 @@ class _File(ast.NodeVisitor):
     def visit_Call(self, node):
         if not self.guarded:
             self.calls.append(node)
-        self.star = self.star or isinstance(node.func, ast.Name) and node.func.id == "globals"  # names may be made while running
+        made = node.func.id if isinstance(node.func, ast.Name) else ""  # names may be made while running
+        self.star = self.star or made in ("globals", "exec") or not self.scope and made in ("vars", "locals") and not node.args or made == "setattr" and "sys.modules" in ast.unparse(node)
         if isinstance(node.func, ast.Name) and node.func.id == "len" and node.args:
             self.listed.append((node.args[0], node.lineno))
         self.generic_visit(node)
@@ -268,8 +295,10 @@ def _chain(node) -> list[str] | None:
 def _result(call: ast.Call) -> tuple:
     """What a call gives: ("select", "Slider") for `x.select({"type": Slider})`, otherwise ("made", the name that is called)."""
     called = tuple(_chain(call.func) or ())
-    if called and called[-1] == "select" and len(call.args) == 1 and isinstance(call.args[0], ast.Dict):
-        for key, value in zip(call.args[0].keys, call.args[0].values):
+    if called and called[-1] == "select" and len(call.args) == 1:
+        given = call.args[0]
+        pairs = zip(given.keys, given.values) if isinstance(given, ast.Dict) else [(ast.Constant(k.arg), k.value) for k in given.keywords] if isinstance(given, ast.Call) and _chain(given.func) == ["dict"] else ()
+        for key, value in pairs:
             if isinstance(key, ast.Constant) and key.value == "type" and _chain(value):
                 return "select", ast.unparse(value)
     return "made", called
@@ -299,13 +328,13 @@ class _Module:
         if file not in self.files:
             return set()
         found = self.files[file]
-        return None if found is None or found.star or "__getattr__" in found.binds else set(found.binds)
+        return None if found is None or found.star or "__getattr__" in found.top else found.top
 
 
 def find(texts: dict[str, str], python: str) -> list[dict]:
     """[{"kind", "name", "path", "line", "text"}]: every use of something that is not there, in files as `sources` gives them."""
     module, found, asked = _Module(texts), [], []
-    given = {chain[-1] for f in module.files.values() if f for chain, _, read in f.chains if not read and (f.only(chain[0]) or ("",))[0] in ("module", "from")}  # model.LIMIT = 3
+    given = {chain[-1] for f in module.files.values() if f for chain, _, read in f.chains if not read and (f.only(chain[0]) or ("",))[0] in ("module", "from", "near")}  # model.LIMIT = 3
 
     def say(name, path, line, text):
         found.append({"kind": "missing", "name": name, "path": path, "line": line, "text": f"{path}:{line} {text}"})
@@ -319,7 +348,8 @@ def find(texts: dict[str, str], python: str) -> list[dict]:
         if not level and top not in module.tops:
             return False
         # The module's folder, and those around the file: a test also finds what lies beside it, and an app may lie in a folder of its own.
-        starts = ["/".join(folders[:len(folders) - level + 1])] if level else ["/".join(folders[:n]) for n in range(len(folders) + 1)]
+        # Not the file's own folder when that is the package asked for: `engine` in engine/engine.py is the folder, not the file.
+        starts = ["/".join(folders[:len(folders) - level + 1])] if level else ["/".join(folders[:n]) for n in range(len(folders) + (folders[-1:] != (top,)))]
         if not dotted and not starts[0] or not (level or top in ("engine", "tabs") or module.place(top, "") or path.startswith("tests/") and module.place(top, "tests")):
             return True  # beside the start file, or a name that lies elsewhere in the module: how it is found cannot be told
         places = [p for p in dict.fromkeys((module.place(dotted, start) if dotted else start) for start in starts) if p]
@@ -329,9 +359,13 @@ def find(texts: dict[str, str], python: str) -> list[dict]:
         gaps = [gap(place, names) for place in places]
         if all(gaps):
             place, name, there = gaps[0]
-            say(f"{dotted}.{name}", path, line, f'uses "{name}" from {place}, which does not define it' + (f" (it has {', '.join(there)})" if there else "")
-                + ": define it there, or use the name that is there")
+            say(f"{dotted}.{name}", path, line, f'uses "{name}" from {place}, which does not define it{inner(place, name)}' + (f" (it has {', '.join(there)})" if there else "")
+                + (": the platform writes that file, so use a name it has, or define your own in another file" if place in PLATFORM_FILES else ": define it there, or use the name that is there"))
         return True
+
+    def inner(place: str, name: str) -> str:
+        file = module.files.get(place)
+        return " at its top level, only inside a function or class" if file and name in file.inner else ""
 
     def gap(place: str, names: list[str]) -> tuple[str, str, list[str]] | None:
         """The first of `names`, each in the one before it, that this file or package does not have."""
@@ -378,6 +412,8 @@ def find(texts: dict[str, str], python: str) -> list[dict]:
                 names = [*what[2:], *chain[1:]]
                 if read and not own(path, what[1], names, 0, line):
                     ask(("name", what[1], tuple(names)), ".".join([what[1], *names]), path, line, f'uses "{".".join(chain)}", which {what[1].split(".")[0]} does not have')
+            elif what and what[0] == "near" and read:  # `from . import x`: x.fit
+                own(path, what[2], [what[3], *chain[1:]], what[1], line)
             elif (made := widget(chain[0])) and not chain[1].startswith("_"):
                 ask(("member", *made, chain[1]), f"{made[1]}.{chain[1]}", path, line, f'uses "{chain[0]}.{chain[1]}", but a {made[1]} has no "{chain[1]}"')
         for call in file.calls:
@@ -392,7 +428,7 @@ def find(texts: dict[str, str], python: str) -> list[dict]:
             if holds and holds[1] == "figure":
                 for word in words:
                     ask(("drawn", chain[1], word), f"{chain[1]}({word}=)", path, call.lineno, f'gives {chain[1]}() the keyword "{word}", which it does not have')
-            elif chain[-1] in ("select", "select_one") and len(call.args) == 1 and (kind := _chain(call.args[0])) and (cls := library(kind)):
+            elif chain[-1] in ("select", "select_one") and (given := call.args or [k.value for k in call.keywords if k.arg == "type"]) and (kind := _chain(given[0])) and (cls := library(kind)):
                 ask(("shown", *cls), f"select({kind[-1]})", path, call.lineno, f'gives {chain[-1]}() a class, but it takes a dictionary: {chain[-1]}({{"type": {".".join(kind)}}})')
         for node, line in file.listed:
             what = _result(node) if isinstance(node, ast.Call) else file.only(node.id) if isinstance(node, ast.Name) else None

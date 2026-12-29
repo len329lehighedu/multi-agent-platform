@@ -37,6 +37,29 @@ class NamesOfTheModule(unittest.TestCase):
         self.assertIn('uses "other" from engine/x.py', said[1])
         self.assertIn('uses "third" from engine/x.py', said[2])
 
+    def test_a_name_that_is_only_inside_a_function_or_a_class_cannot_be_imported(self):
+        said = found(tabs__a_tab="from engine.x import fit, rows, LAST\n", engine__x="class Model:\n    def fit(self):\n        global LAST\n        LAST = rows = 1\n")
+        self.assertEqual(len(said), 2, said)
+        self.assertIn('uses "fit" from engine/x.py, which does not define it at its top level, only inside a function or class (it has Model)', said[0])
+
+    def test_beside_the_file_and_in_a_package_with_a_file_of_its_own_name(self):
+        said = found(engine__engine="from . import x\nfrom engine import y\nx.gone(y.lost, y.kept)\n\n\nclass Engine:\n    def y(self):\n        pass\n", engine__x="", engine__y="kept = 1\n")
+        self.assertEqual([line.split(",")[0] for line in said], ['engine/engine.py:3 uses "gone" from engine/x.py', 'engine/engine.py:3 uses "lost" from engine/y.py'])
+
+    def test_a_word_that_ends_like_version_is_no_other_way(self):
+        self.assertEqual(len(found(tabs__a_tab="from engine import x\n\n\ndef show(conversion):\n    return x.gone() if conversion > 0.5 else None\n", engine__x="")), 1)
+
+    def test_names_made_while_running(self):
+        for made in ("exec('late = 1')", "for name in ['late']:\n    vars()[name] = 1", "import sys\nsetattr(sys.modules[__name__], 'late', 1)"):
+            self.assertEqual(found(a="from b import late\n", b=made + "\n"), [], made)
+
+    def test_a_virtual_environment_in_the_folder_is_not_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for path in ("app.py", ".venv/lib/x.py", "tabs/venv/x.py"):
+                Path(folder, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(folder, path).write_text("x = 1\n", encoding="utf-8")
+            self.assertEqual(list(static_pass.sources(Path(folder))), ["app.py"])
+
     def test_every_way_a_name_can_be_there(self):
         self.assertEqual(found(
             tabs__a_tab="from engine.x import fit, math, LIMIT, Late\nfrom engine import x, Engine\nfrom engine.many import anything\nfrom engine.lazy import more\n"
@@ -54,6 +77,7 @@ class NamesOfTheModule(unittest.TestCase):
             files = [{"path": "tabs/a_tab.py", "content": "from module_theme import control_panel, draw_points, nothing_like_it\n"}]
             said, = static_pass.slips({"files": files}, Path(folder), sys.executable)
         self.assertIn('"nothing_like_it" from module_theme.py', said["text"])
+        self.assertIn("the platform writes that file", said["text"])  # what the Builder writes there is dropped
 
 
 class NamesOfALibrary(unittest.TestCase):
@@ -82,12 +106,17 @@ class NamesOfALibrary(unittest.TestCase):
         self.assertEqual([line.split(" ")[0] for line in said], ["tests/test_a.py:4", "tests/test_a.py:5", "tests/test_a.py:7"])
         self.assertIn('select_one({"type": Slider})', said[0])
 
+    def test_select_in_its_other_spellings(self):
+        said = found(tests__test_a="from bokeh.models import HoverTool, Slider\n\n\ndef look(layout, plot):\n    layout.select_one(type=Slider)\n    layout.select(dict(type=Slider))[0]\n"
+                                   "    plot.select(type=HoverTool)[0]\n    plot.select(dict(type=HoverTool))[0]\n")
+        self.assertEqual([line.split(" ")[0] for line in said], ["tests/test_a.py:5", "tests/test_a.py:6"])
+
     def test_code_that_is_right_is_left_alone(self):
         self.assertEqual(found(tabs__a_tab="\n".join([
             "import numpy as np", "from bokeh.layouts import column, gridplot", "from bokeh.models import Button, ColumnDataSource, HoverTool, Slider", "from bokeh.plotting import figure",
             "source = ColumnDataSource(data={'x': [1]})", "p = figure(width=300, x_range=(0, 1), active_scroll=None, y_axis_type='log')",
             "p.scatter('x', 'x', source=source, size=3, marker='circle', color='red', legend_label='a', hover_color='blue', muted_alpha=0.1, name='k', level='glyph')",
-            "p.image(image=[[[1]]], x=0, y=0, dw=1, dh=1, alpha=0.5)", "p.circle([1], [1], size=4)", "p.xaxis.axis_label = 't'", "p.legend.location = 'left'",
+            "p.image(image=[[[1]]], x=0, y=0, dw=1, dh=1, alpha=0.5)", "p.circle([1], [1], size=4)", "p.scatter([1], [1], radius=0.1)", "p.xaxis.axis_label = 't'", "p.legend.location = 'left'",
             "p.select(HoverTool)[0]", "layout = column(p, gridplot([[p]], width=3), sizing_mode='stretch_width')", "found = list(layout.select({'type': Slider}))", "found[0].value",
             "np.random.default_rng(0)", "np.linalg.norm([1])", "options = {'width': 3}", "figure(**options)"])), [])
 
@@ -199,6 +228,13 @@ class Language(unittest.TestCase):
         self.assertEqual(len(artifacts.plan_language({"intro": japanese})), 1)
         self.assertEqual(artifacts.foreign_pages({"a.html": f"<p>{japanese}</p>"}), ["a.html"])
 
+    def test_english_with_few_common_words_is_english(self):
+        steps = "Choose the dataset. Set learning rate. Press Train. Watch loss fall. Compare both curves. Increase hidden units. Notice overfitting. Lower learning rate. " * 3
+        works = "Hopfield J, Neural networks and physical systems, PNAS 1982. van der Waals J, Equations of gases, 1873. Poincar\u00e9 H, Three bodies, 1890. LeCun Y, Bengio Y, Hinton G, Deep learning, Nature 2015. " * 3
+        self.assertEqual(artifacts.foreign_pages({"a.html": steps, "b.html": works}), [])
+        german = "Die Lernenden w\u00e4hlen eine Welle und sehen, wie sich die Summe der idealen Form n\u00e4hert, wenn die Zahl der Terme w\u00e4chst. " * 4
+        self.assertEqual(artifacts.foreign_pages({"a.html": german}), ["a.html"])
+
     def test_what_the_person_said_names_and_short_texts_do_no_harm(self):
         self.assertEqual(artifacts.plan_language({"statement": ENGLISH, "quote": SPANISH + SPANISH, "title": "Serie de Fourier"}), [])
         self.assertEqual(artifacts.plan_language({"title": "Series de Fourier para estudiantes de primer curso"}), [])
@@ -222,6 +258,20 @@ class LanguageOfAPlan(test_workflow.Helpers):
         errors, = [e["data"]["errors"] for e in run["events"] if e["type"] == "artifact.rejected"]
         self.assertIn("not in English", errors[0])
         self.assertNotIn("artifact.accepted_with_notes", [e["type"] for e in run["events"]])
+
+    def test_a_second_answer_that_is_worse_does_not_cost_the_plan(self):
+        served = []
+
+        def worse(data):
+            if data.get("artifact"):
+                served.append(1)
+                if len(served) == 1:
+                    data["artifact"]["sections"][0]["purpose"] = " ".join([SPANISH] * 6)
+                else:
+                    data["artifact"] = {"sections": "none"}
+        run = self.run_to_end(Tweaked(("designer", worse), True))[2]
+        self.assertEqual((run["status"], len(served)), ("ready_for_review", 2))
+        self.assertIn("The ui spec is not written in English.", run["messages"][-1]["content"])
 
     def test_a_second_time_it_is_taken_and_named(self):
         run = self.plan(True)

@@ -428,7 +428,7 @@ Before an answer of the Builder is written, its Python files are read together w
 file does not define, a package that is not installed, Bokeh names, keywords and uses of `select()` that do not exist (asked of the
 module's own interpreter). For a build, a feature or a change also the loose ends below and pages whose text is not in English. The
 Builder is asked once more for the files concerned (event `artifact.rejected`), and the second answer is taken as it is. A repair with
-tools is told once when it calls `finish`. A plan artifact in another language is sent back once, too. What stays is named in the
+tools is told once when it calls `finish`. A plan artifact in another language is sent back once, too. If the second answer fails other checks, the first one is taken. What stays is named in the
 closing message (a plan: `artifact.accepted_with_notes`), never a reason to stop.
 
 ## Parts left unconnected
