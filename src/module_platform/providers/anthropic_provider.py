@@ -155,6 +155,23 @@ class SpendLedger:
             return {**self.snapshot_unlocked(), "elsewhere": self.elsewhere, "all_usd": round(self._all(), 6)}
 
 
+def _listen(stream, request) -> None:
+    """Tell `metadata["progress"]` what arrives, piece by piece (see activity). The stream collects the final message as before."""
+    progress = request.metadata.get("progress")
+    if progress is None or not hasattr(stream, "__iter__"):
+        return
+    tool = ""
+    for event in stream:
+        kind = getattr(event, "type", "")
+        if kind == "content_block_start":
+            tool = getattr(event.content_block, "name", "") if getattr(event.content_block, "type", "") == "tool_use" else ""
+            progress("", tool)
+        elif kind == "text":
+            progress(event.text, "")
+        elif kind == "input_json":
+            progress(event.partial_json, tool)
+
+
 class AnthropicProvider:
     def __init__(self, api_key: str | None = None, model: str | None = None, ledger_path: Path | None = None,
                  budget: float | None = None, client=None, debug_dir: Path | None = None, module_budget: float | None = None):
@@ -217,6 +234,7 @@ class AnthropicProvider:
                         model=model, max_tokens=32000, messages=messages, tools=list(request.tools), output_config={"effort": effort},
                         system=[{"type": "text", "text": system_text(request), "cache_control": {"type": "ephemeral"}}],
                         cache_control={"type": "ephemeral"}) as stream:
+                    _listen(stream, request)
                     message = stream.get_final_message()
             except Exception as error:  # vendor exceptions never cross this boundary
                 raise ProviderError(account_problem(error, "Claude", "CLAUDE_API_KEY") or f"Claude request failed: {str(error)[:200]}") from error
@@ -270,6 +288,7 @@ class AnthropicProvider:
             params["thinking"] = {"type": "disabled"}
         def ask():
             with self._get_client().messages.stream(**params) as stream:
+                _listen(stream, request)
                 return stream.get_final_message()
 
         try:

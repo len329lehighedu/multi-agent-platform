@@ -448,6 +448,12 @@ priced from real token usage and persisted in `var/spend.json`, which is read ag
 `event: end` and closes when the run is no longer `active` (paused, finished or
 failed); reopen it from the last sequence after the next user message.
 
+While the run is active the stream also carries `event: activity`: what the agents do between two events, as a list of
+`{"id", "agent_id", "text", "passing", "age"}`. `agent_id` is an agent or `platform` (checks and browser: code), `age` the seconds since the line
+began. The same `id` with other text is the same thing further on; a `passing` line ("Thinking") goes when the next comes. It is
+read off the answer while it arrives and off the Builder's tools (`activity.py`), costs no tokens, is kept in memory only, and has
+no sequence: a new connection gets the lines of now. The record of the work stays the events.
+
 Workflow event types: `brief.*` (see Guided setup), `workflow.started`, `handoff.requested`, `agent.started`
 (lists the skills loaded and the estimated prompt size), `agent.completed`,
 `artifact.rejected`, `artifact.accepted`, `plan.ready`, `question.asked`,

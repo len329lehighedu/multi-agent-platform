@@ -34,6 +34,7 @@ from . import healing
 from . import history
 from . import test_edits
 from . import usable
+from .activity import Activity, tool_line
 from .recovery import retry_note
 from .artifacts import ArtifactSchemas
 from .domain import Message, RunRecord, RunStage, RunStatus
@@ -180,10 +181,11 @@ class StoppedByUser(BaseException):
 
 
 class Stoppable:
-    """A provider that asks before and after each model call, and before each tool, whether the person has stopped the run."""
+    """A provider that asks before and after each model call, and before each tool, whether the person has stopped the run,
+    and says what is being done (`activity`)."""
 
-    def __init__(self, provider, check):
-        self._provider, self._check = provider, check
+    def __init__(self, provider, check, activity: Activity | None = None):
+        self._provider, self._check, self._activity = provider, check, activity or Activity()
 
     def __getattr__(self, name):  # everything else, and `work` only when the provider has it
         found = getattr(self._provider, name)
@@ -193,15 +195,21 @@ class Stoppable:
         def work(request, call, **limits):
             def checked(tool, given):
                 self._check(request.run_id)
-                return call(tool, given)
+                doing = tool_line(tool, given)
+                if doing:
+                    self._activity.say(request.run_id, request.agent_id, doing)
+                try:
+                    return call(tool, given)
+                finally:
+                    self._activity.say(request.run_id, request.agent_id, "Thinking about the next step", passing=True)
             self._check(request.run_id)
-            return found(request, checked, **limits)
+            return found(self._activity.follow_work(request), checked, **limits)
         return work
 
     def generate(self, request):
         self._check(request.run_id)
         try:
-            return self._provider.generate(request)
+            return self._provider.generate(self._activity.follow(request))
         finally:  # also when the call failed: the next step must not begin
             self._check(request.run_id)
 
@@ -210,7 +218,8 @@ class PlanningWorkflow:
     def __init__(self, orchestrator: Orchestrator, providers: dict[str, ModelProvider], default_provider: str,
                  skills: SkillLibrary, schemas: ArtifactSchemas):
         self.orchestrator = orchestrator
-        self.providers = {name: Stoppable(provider, self._check_stopped) for name, provider in providers.items()}
+        self.activity = Activity()
+        self.providers = {name: Stoppable(provider, self._check_stopped, self.activity) for name, provider in providers.items()}
         self._stopping: set[str] = set()
         self.default_provider = default_provider
         self.skills = skills
@@ -327,6 +336,7 @@ class PlanningWorkflow:
         self.orchestrator.store.save(run)
 
     def release(self, run_id: str) -> None:
+        self.activity.clear(run_id)  # nobody works: the next stretch begins with an empty report
         with self._lock:
             self._active.discard(run_id)
             self._stopping.discard(run_id)

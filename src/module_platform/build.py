@@ -38,6 +38,7 @@ from . import reports
 from . import shared_files
 from . import test_edits
 from . import visual
+from .activity import PLATFORM
 from .check_results import (_counts, _tail, _timeout_report, failing_names, failing_set, failure_digest, opens, rerun_alone, run_checks,  # noqa: F401
                             slow_stack, test_results, TESTS_READ)
 from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
@@ -599,7 +600,7 @@ class ModuleBuilder:
             if len(names) > len(failure.data.get("open") or []) or not self._opens(module):
                 self._restore(self.store.get(run_id), "this try left more open than before")
                 self._say(run_id, "This try did not make it better, so the module is as it was before it.")
-                result = {**self._checked(module, known), **{k: result[k] for k in ("diagnosed", "halted") if k in result}}
+                result = {**self._checked(module, known, run_id=run_id), **{k: result[k] for k in ("diagnosed", "halted") if k in result}}
         if after == "build.failed":
             self._finish_build(run_id, module, known, result, run.kind == "feature", restorable=rolled_back, label=label)
         else:
@@ -1464,6 +1465,7 @@ class ModuleBuilder:
         if self.screenshots is None or not run.project_id or self.w._provider_id(run) == "replay" or not layout.has_page(module):
             return []
         try:
+            self.w.activity.say(run_id, PLATFORM, "Opening the module in a browser and using it")
             shots = self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [])
         except Exception as error:
             shots = {"error": str(error)}
@@ -1921,7 +1923,7 @@ class ModuleBuilder:
 
     def _whole(self, run_id: str, module: Path, known: dict, result: dict, label: str) -> dict:
         """Every check, after rounds that only ran the tests that failed."""
-        whole = {**self._without_tests(run_id, module, self._checked(module, known)), **{k: result[k] for k in ("diagnosed", "halted") if k in result}}
+        whole = {**self._without_tests(run_id, module, self._checked(module, known, run_id=run_id)), **{k: result[k] for k in ("diagnosed", "halted") if k in result}}
         self._emit(run_id, "build.checks", {"label": label, "round": MAX_REPAIRS, **_event(whole), "counts": _counts(whole.get("tests", []))})
         return whole
 
@@ -2166,7 +2168,7 @@ class ModuleBuilder:
                           allow_question: bool = False, hint: str = "", result: dict | None = None,
                           redesign: bool = False, settled: set[str] = frozenset()) -> tuple[dict, dict]:
         """`settled`: tests that were failing when this step began and are not its concern."""
-        check = lambda *earlier: self._without_tests(run_id, module, self._checked(module, known, *earlier))
+        check = lambda *earlier: self._without_tests(run_id, module, self._checked(module, known, *earlier, run_id=run_id))
         self._stage(run_id, RunStage.QA, f"{label}: running tests")
         result = result if result is not None else check()
         asked, excused = False, set()  # excused: failing tests the Tester agreed to see changed or removed
@@ -2354,7 +2356,7 @@ class ModuleBuilder:
                                                                                       (module / path).read_text(encoding="utf-8", errors="replace"))]
         return lines[:12]
 
-    def _checked(self, module: Path, known: dict, before: dict | None = None, excused: set[str] = frozenset()) -> dict:
+    def _checked(self, module: Path, known: dict, before: dict | None = None, excused: set[str] = frozenset(), run_id: str = "") -> dict:
         """`_run_checks`, and what its exit code hides: a planned test that was skipped, and a test that failed `before`
         and is now skipped or gone without the Tester's word (`excused`). unittest calls both a pass.
 
@@ -2365,6 +2367,8 @@ class ModuleBuilder:
                  if t.get("status") in ("FAIL", "ERROR", "timeout") and t.get("where") and not t["where"].startswith("unittest.")]
         everything = ((not (before or {}).get("partial") and len(again) == len((before or {}).get("tests") or []))
                       or (before or {}).get("full_ms", FULL_AGAIN_MS) < FULL_AGAIN_MS)
+        if run_id:
+            self.w.activity.say(run_id, PLATFORM, "Running the module's tests")
         result = self._run_checks(module, again) if again and not everything else {"passed": True}
         if result["passed"] or not result.get("tests") or any(str(t.get("where", "")).startswith("unittest.") for t in result["tests"]):
             result = self._run_checks(module)  # they pass now, or were renamed: every test, the app and its pages
@@ -2412,6 +2416,7 @@ class ModuleBuilder:
 
         def look() -> dict:
             try:
+                self.w.activity.say(run_id, PLATFORM, "Opening the module in a browser and using it")
                 return self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [t["title"] for t in ui.get("tabs", [])])
             except Exception as error:  # the review is an extra; a broken browser never fails a build
                 return {"error": str(error) or type(error).__name__}
@@ -2503,7 +2508,7 @@ class ModuleBuilder:
         self._apply(run_id, module, {"files": [{"path": "module_theme.py", "content": text}],
                                      "notes": "The module had an earlier version of the platform's plot style file, which does not let tabs shrink with the "
                                               "window. Nobody had edited it, so the present version replaces it."}, "plot style file")
-        result = self._without_tests(run_id, module, self._checked(module, known))
+        result = self._without_tests(run_id, module, self._checked(module, known, run_id=run_id))
         self._emit(run_id, "build.checks", {"label": "plot style file", "round": 0, **_event(result), "counts": _counts(result.get("tests", []))})
         before = self._not_new(checks_result)
         if result["passed"] or (before and self._no_worse(result, before)):
@@ -2797,7 +2802,7 @@ class ModuleBuilder:
         find = lambda: [cid for cid in self.criterion_failures(result["output"], known["task_spec"], known.get("test_plan"), result.get("tests")) if cid not in settled]
         ids = find()
         if ids and result.get("partial"):  # another test may crash since: the developer is asked about a threshold only when it is all that is left
-            result = self._checked(module, known)
+            result = self._checked(module, known, run_id=run_id)
             ids = find() if not result["passed"] else []
         if not ids:
             return None
@@ -2919,7 +2924,7 @@ class ModuleBuilder:
         written = {"files": [{"path": p} for p in dict.fromkeys(p for e in run.events if e.type == "build.files_written" and (start is None or e.sequence > start.sequence)
                                                                 for p in e.data.get("files") or [])], "notes": ""}
         if decision == "stop":  # what is there is handed over as it is, without paying for another diagnosis
-            finish({**self._checked(module, known), "diagnosed": True}, written)
+            finish({**self._checked(module, known, run_id=run_id), "diagnosed": True}, written)
             return
         if decision == "accept":
             existing = {f["path"] for f in self.list_files(run)}

@@ -1,21 +1,21 @@
 const $ = (selector) => document.querySelector(selector);
 const SVG = 'http://www.w3.org/2000/svg';
 const STAGES = ['intake', 'planning', 'architecture', 'building', 'qa', 'review'];
-const HUB = { id: 'project_manager', name: 'Project Manager', role: 'Scopes, routes, owns the plan' };
+const HUB = { id: 'project_manager', name: 'Project Manager', role: 'Leads the team' };
 const SPECIALISTS = [
-  { id: 'researcher', name: 'Researcher', role: 'Model, inputs, algorithm' },
-  { id: 'designer', name: 'Designer', role: 'Page sections, plots, layout' },
-  { id: 'builder', name: 'Module Builder', role: 'System, code, fixes' },
-  { id: 'tester', name: 'Tester', role: 'Test plan, evidence' },
+  { id: 'researcher', name: 'Researcher', role: 'Model, inputs, algorithm', gives: 'Research brief' },
+  { id: 'designer', name: 'Designer', role: 'Page sections, plots, layout', gives: 'Page spec' },
+  { id: 'builder', name: 'Module Builder', role: 'System, code, fixes', gives: 'Module files' },
+  { id: 'tester', name: 'Tester', role: 'Test plan, evidence', gives: 'Test report' },
 ];
 const AGENT_ICON = { project_manager: 'compass', researcher: 'magnifier', designer: 'palette', builder: 'wrench', tester: 'shield-check' };
 const NAMES = { [HUB.id]: HUB.name, ...Object.fromEntries(SPECIALISTS.map((a) => [a.id, a.name])) };
-const LABELS = { idle: 'Idle', running: 'Working', waiting: 'Needs you', done: 'Done', failed: 'Failed' };
+const LABELS = { idle: 'Waiting', running: 'Working', waiting: 'Needs you', done: 'Done', failed: 'Failed' };
 // Server stage names stay in the data; the console reads them as protocol steps.
 const STAGE_LABELS = { intake: 'Scope', planning: 'Plan', architecture: 'Design', building: 'Build', qa: 'Test', review: 'Review' };
 const TONE_ICON = { blue: 'arrow', green: 'check', amber: 'alert', red: 'x', '': 'dot' };
 
-const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {}, eventTime: null, asked: '', runKind: null, failure: null, pendingFailure: null, pendingMessages: new Map(), replayUntil: 0, brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null };
+const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {}, eventTime: null, asked: '', runKind: null, failure: null, pendingFailure: null, pendingMessages: new Map(), replayUntil: 0, brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null, live: [] };
 
 function icon(name, className = '') {
   const node = svg('svg', { class: `icon ${className}`.trim(), 'aria-hidden': 'true' });
@@ -72,117 +72,207 @@ async function api(path, options = {}) {
 function face(agentId) {
   if (!AGENT_ICON[agentId]) return null;
   const tile = el('span', 'face');
+  tile.dataset.agent = agentId;
   tile.append(icon(`duo-${AGENT_ICON[agentId]}`));
   return tile;
 }
 
 /* ---------- graph ---------- */
-// The Project Manager in the middle and the specialists on an orbit around it, clockwise in the order they work. The lines
-// are SVG, the agents HTML; layoutGraph() places both for the room the panel has.
+// The team as a chart: you, the Project Manager who leads, the four specialists in the order they work, and the questions they
+// ask each other. The agents are HTML in a grid; the lines are SVG, measured by layoutGraph(). Blue is what happens now, amber
+// is your turn, nothing else is coloured: showTeam() draws both from the agents' states.
 function buildGraph() {
   const graph = $('#graph');
   graph.replaceChildren();
   state.nodes = {};
-  state.edges = {};
-  const lines = svg('svg', { class: 'graph-lines', 'aria-hidden': 'true' }, graph);
-  svg('ellipse', { class: 'orbit' }, lines);
-  // From one specialist to the next; the last one has none: its work goes back to the Project Manager.
-  SPECIALISTS.slice(0, -1).forEach((agent) => {
-    svg('path', { class: 'orbit-arc', 'data-from': agent.id }, lines);
-    svg('path', { class: 'orbit-arrow', d: 'M-4,-5 L3,0 L-4,5', 'data-from': agent.id }, lines);
-  });
-  const makeNode = (agent, order) => {
-    const group = el('div', 'node idle');
+  state.asking = null;
+  const lines = svg('svg', { class: 'flow-lines', 'aria-hidden': 'true' }, graph);
+  const flow = (name) => ({ line: svg('path', { class: 'flow' }, lines), tip: svg('path', { class: 'flow-tip', d: 'M-8,-3.6 L0,0 L-8,3.6 z' }, lines), name });
+  const label = (text, className = '') => { const node = el('span', `flow-label ${className}`.trim(), text); graph.append(node); return node; };
+  const peers = svg('path', { class: 'flow dashed' }, lines);
+  state.flow = { peers, ask: flow('ask'), give: flow('give'), to: Object.fromEntries(SPECIALISTS.map((agent) => [agent.id, flow(agent.id)])), question: flow('question'),
+    labels: { ask: label('Request'), give: label('Plan, result'), lead: label('Assigns and reviews', 'beside'), peers: label('They ask and correct each other'), question: label('Asks', 'now') } };
+  const card = (name, role, picture, className) => {
+    const group = el('div', `node ${className}`);
+    const text = el('div', 'node-head');
+    text.append(el('strong', 'name', name), el('span', 'role', role));
+    group.append(picture, text);
+    graph.append(group);
+    return group;
+  };
+  const youFace = el('span', 'face');
+  youFace.append(icon('person'));
+  const you = card('You', 'Ask and approve', youFace, 'you');
+  state.you = { group: you, label: you.appendChild(el('span', 'state')) };
+  const makeNode = (agent, step) => {
+    const group = card(agent.name, step ? `Step ${step}` : agent.role, face(agent.id), 'idle');
     group.dataset.agent = agent.id;
     // A blue bar runs around the border while this agent's model call is open (see setWorking).
-    const line = svg('svg', { class: 'ring-line', 'aria-hidden': 'true' }, group);
-    if (order) svg('rect', { class: 'ring', width: '100%', height: '100%', rx: 16, pathLength: 100 }, line);
-    else svg('circle', { class: 'ring', cx: '50%', cy: '50%', r: '50%', pathLength: 100 }, line);
-    const text = el('div', 'node-text');
+    svg('rect', { class: 'ring', width: '100%', height: '100%', rx: 8, pathLength: 100 }, svg('svg', { class: 'ring-line', 'aria-hidden': 'true' }, group));
     const model = el('span', 'model', state.models[agent.id] || '');
-    const label = el('span', 'state', LABELS.idle);
-    text.append(el('strong', 'name', agent.name), el('span', 'role', agent.role), model, label);
-    group.append(face(agent.id), text);
-    if (order) group.append(el('span', 'badge', String(order)));
-    else group.classList.add('hub');
-    graph.append(group);
-    state.nodes[agent.id] = { group, label, model, status: 'idle', hub: !order };
+    const status = el('span', 'state', LABELS.idle);
+    const facts = el('dl', 'facts');
+    [['Hands over', el('dd', '', agent.gives)], ['Model', el('dd')]].forEach(([term, value]) => {
+      const row = el('div');
+      row.append(el('dt', '', term), value);
+      facts.append(row);
+    });
+    facts.lastChild.lastChild.append(model);
+    if (step) group.append(el('p', 'scope', agent.role), facts, status);
+    else group.append(status, model);
+    state.nodes[agent.id] = { group, label: status, model, status: 'idle', text: LABELS.idle, hub: !step };
   };
   makeNode(HUB);
-  SPECIALISTS.forEach((agent, index) => {
-    const edge = svg('path', { class: 'edge' }, lines);
-    state.edges[agent.id] = edge;
-    svg('circle', { class: 'packet', r: 4.5 }, lines); // travels along the line while work is handed over
-    makeNode(agent, index + 1);
-  });
+  SPECIALISTS.forEach((agent, index) => makeNode(agent, index + 1));
   layoutGraph();
+  showTeam();
+}
+
+// A line through these points with rounded right angles, and the tip at its end.
+function route(flow, points) {
+  const [end, before] = [points.at(-1), points.at(-2)];
+  const step = ([x, y], [tx, ty], r) => { const far = Math.hypot(tx - x, ty - y) || 1; const k = Math.min(r, far / 2) / far; return [x + (tx - x) * k, y + (ty - y) * k]; };
+  const d = points.map((p, i) => (i === 0 ? `M${p}` : i === points.length - 1 ? `L${p}` : `L${step(p, points[i - 1], 8)} Q${p} ${step(p, points[i + 1], 8)}`)).join(' ');
+  flow.line.setAttribute('d', d);
+  flow.tip.setAttribute('transform', `translate(${end}) rotate(${Math.atan2(end[1] - before[1], end[0] - before[0]) * 180 / Math.PI})`);
 }
 
 function layoutGraph() {
   const graph = $('#graph');
-  const width = graph.clientWidth;
-  if (!width) return; // the tab is hidden; the observer calls again when it opens
-  const stacked = width < 600;
-  graph.classList.toggle('stacked', stacked);
-  if (stacked) return; // CSS puts the agents under each other
-  const height = graph.clientHeight;
-  graph.style.setProperty('--k', Math.min(1.4, Math.max(0.9, Math.min(width / 800, height / 620))).toFixed(3));
-  const [cx, cy] = [width / 2, height / 2];
-  const card = state.nodes[SPECIALISTS[0].id].group;
-  const hub = state.nodes[HUB.id].group;
-  const [w, h, gap] = [card.offsetWidth, card.offsetHeight, 22];
-  const [rx, ry] = [cx - gap, cy - gap];
-  // On the orbit, as far into the corners as the cards fit.
-  const dx = Math.min(rx * Math.SQRT1_2, cx - w / 2 - gap);
-  const dy = Math.min(ry * Math.sqrt(1 - (dx / rx) ** 2), cy - h / 2 - gap);
-  const spots = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [cx + x * dx, cy + y * dy]);
-  const place = (node, [x, y]) => { node.style.left = `${x}px`; node.style.top = `${y}px`; };
-  place(hub, [cx, cy]);
-  const orbit = graph.querySelector('.orbit');
-  Object.entries({ cx, cy, rx, ry }).forEach(([name, value]) => orbit.setAttribute(name, value));
-  SPECIALISTS.forEach((agent, index) => {
-    const [x, y] = spots[index];
-    place(state.nodes[agent.id].group, [x, y]);
-    // A slight bend, the same way round for all four, so the lines turn with the orbit.
-    const bend = 0.16;
-    const d = `M${cx},${cy} Q${(cx + x) / 2 - (y - cy) * bend},${(cy + y) / 2 + (x - cx) * bend} ${x},${y}`;
-    const edge = state.edges[agent.id];
-    edge.setAttribute('d', d);
-    edge.nextElementSibling.style.offsetPath = `path("${d}")`;
-    if (index === SPECIALISTS.length - 1) return;
-    const [nx, ny] = spots[index + 1];
-    graph.querySelector(`.orbit-arc[data-from=${agent.id}]`).setAttribute('d', `M${x},${y} A${rx},${ry} 0 0 1 ${nx},${ny}`);
-    const [ax, ay, turn] = [[cx, cy - ry, 0], [cx + rx, cy, 90], [cx, cy + ry, 180]][index];
-    graph.querySelector(`.orbit-arrow[data-from=${agent.id}]`).setAttribute('transform', `translate(${ax},${ay}) rotate(${turn})`);
-  });
+  const [width, height] = [graph.parentElement.clientWidth, graph.parentElement.clientHeight];
+  if (!width || !state.flow) return; // the tab is hidden; the observer calls again when it opens
+  graph.classList.toggle('stacked', width < 600);
+  graph.classList.toggle('tight', width < 740);
+  if (width < 600) return; // CSS puts the cards under each other, without lines
+  // The report below the chart keeps its place while nobody works, so the chart does not change size when they start.
+  state.liveShown = height > 760 ? 5 : 2;
+  graph.parentElement.style.setProperty('--k', Math.min(1.3, Math.max(0.9, Math.min(width / 808, (height - 98 - 27 * state.liveShown) / 446))).toFixed(3));
+  const at = (node) => { const [x, y, w, h] = [node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight]; return { x, y, w, h, mid: x + w / 2, right: x + w, bottom: y + h }; };
+  const { ask, give, to, peers, labels } = state.flow;
+  const you = at(state.you.group);
+  const hub = at(state.nodes[HUB.id].group);
+  const cards = SPECIALISTS.map((agent) => at(state.nodes[agent.id].group));
+  const put = (label, x, y) => { label.style.left = `${x}px`; label.style.top = `${y}px`; };
+  const [up, down, between] = [you.y + you.h * 0.34, you.y + you.h * 0.66, (you.right + hub.x) / 2];
+  route(ask, [[you.right, up], [hub.x - 2, up]]);
+  route(give, [[hub.x, down], [you.right + 2, down]]);
+  put(labels.ask, between, up - 13);
+  put(labels.give, between, down + 14);
+  const bus = hub.bottom + (cards[0].y - hub.bottom) * 0.62;
+  SPECIALISTS.forEach((agent, i) => route(to[agent.id], [[hub.mid, hub.bottom], [hub.mid, bus], [cards[i].mid, bus], [cards[i].mid, cards[i].y - 2]]));
+  labels.lead.style.left = `${hub.mid + 14}px`;
+  labels.lead.style.top = `${(hub.bottom + bus) / 2}px`;
+  const low = cards[0].bottom + 26;
+  peers.setAttribute('d', `M${cards[0].mid},${low} H${cards.at(-1).mid} ${cards.map((c) => `M${c.mid},${c.bottom} V${low}`).join(' ')}`);
+  put(labels.peers, (cards[0].mid + cards.at(-1).mid) / 2, low + 16);
+  state.flow.places = { hub, cards, bus, low };
+  showTeam();
 }
 
 function setNode(id, status, text) {
   const node = state.nodes[id];
   if (!node) return;
-  node.status = status;
-  node.group.className = `node ${status}${node.hub ? ' hub' : ''}${node.working ? ' working' : ''}`;
-  node.label.textContent = text || LABELS[status];
-  // The orbit fills in as the work moves on to the next specialist.
-  SPECIALISTS.slice(0, -1).forEach((agent, index) => {
-    const passed = state.nodes[agent.id].status === 'done' && state.nodes[SPECIALISTS[index + 1].id].status !== 'idle';
-    document.querySelectorAll(`#graph [data-from=${agent.id}]`).forEach((part) => part.classList.toggle('passed', passed));
+  Object.assign(node, { status, text: text || LABELS[status] });
+  showTeam();
+}
+
+const YOUR_TURN = ['brief', 'plan', 'criterion', 'waiting'];
+
+function showTeam() {
+  if (!state.flow) return;
+  const { nodes, asking, flow, you } = state;
+  const busy = SPECIALISTS.some((agent) => nodes[agent.id].status === 'running');
+  Object.values(nodes).forEach((node) => {
+    // The Project Manager stays in charge while a specialist works, but it is the specialist who works.
+    const waits = node.hub && node.status === 'running' && !node.working && busy;
+    const stopped = node.status === 'running' && state.phase !== 'running' && state.phase !== 'idle';
+    node.group.className = `node ${waits ? 'done' : stopped ? 'idle' : node.status}${node.hub ? ' hub' : ''}${node.working ? ' working' : ''}`;
+    const now = node.working && !node.hub && node.text === 'Answering' ? '' : node.working && liveNow()?.agent_id === node.group.dataset.agent ? liveNow().text : '';
+    node.label.textContent = waits ? 'Done for now' : stopped ? 'Stopped' : now || node.text;
   });
+  const turn = YOUR_TURN.includes(state.phase);
+  you.group.className = `node you${turn ? ' turn' : ''}`;
+  you.label.textContent = turn ? 'Your turn' : '';
+  const paint = ({ line, tip }, tone) => { line.setAttribute('class', `flow ${tone}`); tip.setAttribute('class', `flow-tip ${tone}`); };
+  paint(flow.ask, state.phase === 'idle' ? '' : 'past');
+  paint(flow.give, turn ? 'turn' : state.built ? 'past' : '');
+  const viaHub = asking && [asking.from, asking.to].includes(HUB.id) ? (asking.from === HUB.id ? asking.to : asking.from) : null;
+  SPECIALISTS.forEach((agent) => {
+    const answering = asking && !viaHub && asking.to === agent.id; // a colleague's question, not an assignment
+    paint(flow.to[agent.id], viaHub === agent.id ? 'now dashed' : nodes[agent.id].status === 'running' && !answering ? 'now' : '');
+  });
+  // What happens now is drawn over the lines that share its way.
+  SPECIALISTS.filter((agent) => flow.to[agent.id].line.classList.contains('now')).forEach((agent) => flow.to[agent.id].line.parentNode.append(flow.to[agent.id].line, flow.to[agent.id].tip));
+  flow.labels.lead.textContent = viaHub ? `${asking.from === HUB.id ? 'Asks' : 'Is asked by'} the ${viaHub}` : 'Assigns and reviews';
+  flow.labels.lead.classList.toggle('now', !!viaHub);
+  const spots = asking && !viaHub && flow.places && [asking.from, asking.to].map((id) => flow.places.cards[SPECIALISTS.findIndex((agent) => agent.id === id)]);
+  const shown = !!(spots && spots[0] && spots[1]);
+  if (shown) {
+    const [from, to] = spots;
+    route(flow.question, [[from.mid, from.bottom], [from.mid, flow.places.low], [to.mid, flow.places.low], [to.mid, to.bottom + 2]]);
+    flow.labels.question.style.left = `${(from.mid + to.mid) / 2}px`;
+    flow.labels.question.style.top = `${flow.places.low - 13}px`;
+  }
+  paint(flow.question, shown ? 'now dashed' : 'off');
+  flow.labels.question.hidden = !shown;
 }
 
 // Working: between the agent's agent.started and its agent.completed or agent.failed. A briefed or
 // resumed agent is "running" but not working until its call starts. id null clears every card.
 function setWorking(id, on) {
   const nodes = id ? [state.nodes[id]] : Object.values(state.nodes);
-  for (const node of nodes) {
-    if (!node) continue;
-    node.working = on;
-    node.group.classList.toggle('working', on);
-  }
+  nodes.forEach((node) => { if (node) node.working = on; });
+  showTeam();
 }
 
-function setEdge(id, mode) {
-  if (state.edges[id]) state.edges[id].setAttribute('class', `edge ${mode}`);
+// What the agents do between two events: sent while they work, never saved (activity.py). A line has an id; the same id with
+// other words is the same thing further on, and a passing one ("Thinking") goes when the next comes.
+const liveNow = () => state.live?.at(-1);
+
+function setLive(lines) {
+  if (!lines) state.live = [];
+  else {
+    const known = new Map(state.live.map((line) => [line.id, line]));
+    lines.forEach((line) => known.set(line.id, { ...line, start: Date.now() - line.age * 1000 }));
+    state.live = [...known.values()].sort((a, b) => a.id - b.id).filter((line, i, all) => !line.passing || i === all.length - 1).slice(-30);
+  }
+  renderLive();
+  showTeam();
+}
+
+const spent = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+function liveRow(row, line, time) {
+  const picture = face(line.agent_id) || el('span', 'face');
+  if (!AGENT_ICON[line.agent_id]) picture.append(icon('flask'));
+  row.replaceChildren(picture, el('strong', '', NAMES[line.agent_id] || 'The platform'), el('span', 'live-text', line.text), el('span', 'live-time', time));
+  return row;
+}
+
+function renderLive() {
+  const now = state.phase === 'running' && liveNow();
+  $('#live').hidden = $('#live-line').hidden = !now;
+  if (!now) return;
+  const time = spent(Date.now() - now.start);
+  liveRow($('#live-now'), now, time);
+  liveRow($('#live-line'), now, time);
+  $('#live-list').replaceChildren(...state.live.slice(-(state.liveShown || 2) - 1, -1).reverse().map((line) => {
+    const next = state.live[state.live.indexOf(line) + 1];
+    return liveRow(el('li', 'live-row'), line, spent(next.start - line.start));
+  }));
+}
+
+setInterval(() => { // only the clock: the rest stands still until something happens
+  const now = state.phase === 'running' && liveNow();
+  if (now) document.querySelectorAll('#live-now .live-time, #live-line .live-time').forEach((node) => { node.textContent = spent(Date.now() - now.start); });
+}, 1000);
+
+// A question between two agents. The one who answers goes back to what it was before.
+function setAsking(question) {
+  if (state.asking) setNode(state.asking.to, state.asking.before.status, state.asking.before.text);
+  const node = question && state.nodes[question.to];
+  state.asking = node && state.nodes[question.from] ? { from: question.from, to: question.to, before: { status: node.status, text: node.text } } : null;
+  showTeam();
 }
 
 /* ---------- stages, timeline, chat ---------- */
@@ -559,8 +649,13 @@ function setStopping(on) {
 
 function setPhase(phase, hint = '') {
   state.phase = phase;
-  if (phase !== 'running') setWorking(null, false); // nobody works while the run waits, stops or is done
-  else setRunNotice('');
+  if (phase !== 'running') { // nobody works or asks while the run waits, stops or is done
+    setWorking(null, false);
+    setAsking(null);
+    setLive(null);
+  } else setRunNotice('');
+  renderLive();
+  showTeam();
   state.failure = state.pendingFailure;
   state.pendingFailure = null;
   const locked = phase === 'running' || phase === 'plan' || phase === 'criterion';
@@ -1374,7 +1469,6 @@ function handle(event) {
       renderStages(state.approved || state.built || data.to === 'intake' ? data.to : 'planning');
       break;
     case 'handoff.requested':
-      setEdge(data.to, 'out');
       setNode(data.to, 'running', 'Briefed');
       addTimeline(`${NAMES[data.from]} → ${NAMES[data.to]}`, 'blue', data.task);
       break;
@@ -1570,16 +1664,16 @@ function handle(event) {
       addTimeline('You answered', 'blue');
       break;
     case 'team.asked':
+      setAsking(data);
       addTimeline(`${NAMES[data.from]} asks ${NAMES[data.to]}`, 'blue', data.question);
       break;
     case 'team.answered':
+      setAsking(null);
       addTimeline(`${NAMES[data.to]} answers ${NAMES[data.from]}`, 'green', `${data.answer}${data.changed?.length ? ` Corrected in their own part: ${data.changed.join(', ')}.` : ''}`);
       break;
     case 'handoff.returned':
-      setEdge(data.from, 'back');
       setNode(data.from, 'done');
       addTimeline(`${NAMES[data.from]} → ${NAMES[data.to]}`, 'green', data.summary);
-      setTimeout(() => setEdge(data.from, 'done'), 1100);
       break;
     case 'workflow.completed':
       setPhase('plan');
@@ -1592,7 +1686,6 @@ function handle(event) {
       setPhase(state.built ? 'built' : 'failed');
       setWorking(data.agent_id, false);
       setNode(data.agent_id, 'failed');
-      setEdge(data.agent_id, '');
       addTimeline(`${NAMES[data.agent_id] || data.agent_id} failed`, 'red', data.error); // the card is the message; no toast
       break;
   }
@@ -1616,6 +1709,8 @@ function openStream(after) {
   state.source?.close();
   const source = new EventSource(`/api/v1/runs/${state.runId}/events/stream?after=${after}`);
   state.source = source;
+  setLive(null); // the stream begins with the lines of now
+  source.addEventListener('activity', (message) => { const lines = JSON.parse(message.data); state.queue = state.queue.then(() => setLive(lines)).catch(console.error); });
   source.addEventListener('run_event', (message) => {
     const event = JSON.parse(message.data);
     state.cursor = event.sequence;
@@ -3456,7 +3551,7 @@ async function loadModels() {
     items.forEach((agent) => {
       if (agent.model_label) state.models[agent.id] = agent.effort ? `${agent.model_label} · ${agent.effort}` : agent.model_label;
     });
-    Object.entries(state.nodes).forEach(([id, node]) => { node.model.textContent = state.models[id] || ''; });
+    Object.entries(state.nodes).forEach(([id, node]) => { node.model.textContent = node.model.title = state.models[id] || ''; });
   } catch (error) { console.error(error); }
 }
 
@@ -3632,7 +3727,8 @@ async function init() {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('#composer').requestSubmit();
   });
   buildGraph();
-  new ResizeObserver(layoutGraph).observe($('#graph'));
+  const sizes = new ResizeObserver(layoutGraph);
+  [$('#panel-agents'), $('#graph')].forEach((node) => sizes.observe(node)); // the chart too: a card with a longer line is taller
   const params = new URLSearchParams(location.search);
   const projectId = params.get('project');
   const runId = params.get('run');

@@ -532,13 +532,17 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
 
         def generate():
             nonlocal cursor
-            deadline = time.monotonic() + 900
+            deadline, told = time.monotonic() + 900, 0
             while time.monotonic() < deadline:
                 run = orchestrator.store.get(run_id)
                 fresh = [event for event in run.events if event.sequence > cursor]
                 for event in fresh:
                     cursor = event.sequence
                     yield f"id: {event.sequence}\nevent: run_event\ndata: {json.dumps(asdict(event))}\n\n"
+                if run.status == RunStatus.ACTIVE:
+                    told, lines = workflow.activity.since(run_id, told)
+                    if lines:  # no id: a connection that is made again gets the lines of now, not the ones it missed
+                        yield f"event: activity\ndata: {json.dumps(lines)}\n\n"
                 if run.status != RunStatus.ACTIVE and not fresh:
                     yield "event: end\ndata: {}\n\n"
                     return
