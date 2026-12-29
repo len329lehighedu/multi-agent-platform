@@ -378,7 +378,14 @@ button.side-row:hover { background: var(--side-hover); }
 .gate-note textarea:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; border-color: var(--blue); }
 .gate.red .ghost { border-color: var(--red-line); }
 .gate-more { margin-top: 8px; font-size: 12.5px; }
-.gate-more summary { width: fit-content; color: var(--red-ink); font-weight: 600; cursor: pointer; }
+.gate-more summary { width: fit-content; color: var(--muted); font-weight: 600; cursor: pointer; }
+.gate.red .gate-more summary { color: var(--red-ink); }
+/* A delivered module with open points: something to look at, not an error. */
+.gate.look .gate-icon { color: var(--blue); }
+.gate.look .report-line { display: none; }
+.open-list { margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.open-older { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.open-older::before { content: "\b7  "; }
 .gate-more pre { max-height: 140px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; border-radius: 6px; background: var(--panel); color: var(--ink); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .criterion-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 6px 0 8px; font: 12px var(--sans); }
 .criterion-facts dt { color: var(--amber-ink); }

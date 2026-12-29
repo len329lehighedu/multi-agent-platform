@@ -14,7 +14,7 @@ const LABELS = { idle: 'Idle', running: 'Working', waiting: 'Needs you', done: '
 const STAGE_LABELS = { intake: 'Scope', planning: 'Plan', architecture: 'Design', building: 'Build', qa: 'Test', review: 'Review' };
 const TONE_ICON = { blue: 'arrow', green: 'check', amber: 'alert', red: 'x', '': 'dot' };
 
-const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {}, eventTime: null, failure: null, pendingFailure: null, pendingMessages: new Map(), replayUntil: 0, brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null };
+const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {}, eventTime: null, asked: '', runKind: null, failure: null, pendingFailure: null, pendingMessages: new Map(), replayUntil: 0, brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null };
 
 function icon(name, className = '') {
   const node = svg('svg', { class: `icon ${className}`.trim(), 'aria-hidden': 'true' });
@@ -320,9 +320,10 @@ async function syncMessages() {
 /* ---------- failure card ---------- */
 // A failure is a decision, not a dead end: a plain reason, the raw error folded away, and the actions
 // that lead somewhere. The server words it (`recovery` on GET /runs/{id}, docs/api-contract.md):
-// {title, reason, detail, actions: [{action: retry|change|new_run|wait, label, hint, prefill?, note?}]}.
-// Failure events arm a client-side card at once (setFailure, shown by the next setPhase) and then ask
-// the server for its wording (scheduleRecovery). Any other phase change clears the card.
+// {kind, title, reason, detail, actions: [{action, label, hint, prefill?, note?}], open?: [{test, says, before}]}.
+// Kind "open_points" is not a failure: the module is delivered, and the card lists what is worth a look.
+// Events arm a client-side card at once (setFailure, shown by the next setPhase); when the event stream
+// ends, loadRun puts the server's card in its place. Any other phase change clears the card.
 
 function plainReason(error = '') {
   if (/output limit/i.test(error)) return 'The answer grew longer than one reply allows. Ask for less at once, or split the work into smaller changes.';
@@ -337,21 +338,51 @@ function setFailure(failure) {
   state.pendingFailure = failure;
 }
 
-const ACTION_LABEL = { retry: 'Keep going', change: 'Describe the problem', new_run: 'Plan it again' };
+const ACTION_LABEL = { retry: 'Keep going', change: 'Describe the problem', new_run: 'Plan it again', restart: 'Write this part again',
+  accept: 'Keep it as it is', undo: 'Undo this change' };
+const OPEN_SHOWN = 5;
+const isOpenPoints = (card) => card?.kind === 'open_points';
+const canKeepGoing = () => !!state.failure?.actions?.some((a) => a.action === 'retry');
+
+function openPoint(point) {
+  const item = el('li', '', point.says || point.test);
+  if (point.test) item.title = point.test;
+  if (point.before) item.append(' ', el('span', 'open-older', 'older than this request'));
+  return item;
+}
+
+// What this request brought first, then what was already open before it.
+function renderOpenPoints(points = []) {
+  const items = [...points.filter((p) => !p.before), ...points.filter((p) => p.before)].map(openPoint);
+  const list = (part) => { const node = el('ul', 'open-list'); node.append(...part); return node; };
+  $('#failure-open').hidden = !items.length;
+  $('#failure-open').replaceChildren(list(items.slice(0, OPEN_SHOWN)));
+  if (items.length > OPEN_SHOWN) {
+    const more = el('details', 'gate-more');
+    more.append(el('summary', '', `Show ${items.length - OPEN_SHOWN} more`), list(items.slice(OPEN_SHOWN)));
+    $('#failure-open').append(more);
+  }
+}
 
 function renderFailure() {
   const failure = state.failure;
   $('#failure-card').hidden = !failure;
   closeNote();
   if (!failure) return;
+  const calm = isOpenPoints(failure);
+  $('#failure-card').className = `gate ${calm ? 'look' : 'red'}`;
+  $('#failure-card .gate-icon use').setAttribute('href', calm ? '#i-list' : '#i-x');
+  renderOpenPoints(failure.open);
   $('#failure-title').textContent = failure.title;
   $('#failure-reason').textContent = failure.reason;
   $('#failure-more').hidden = !failure.detail;
   $('#failure-more').open = false;
   $('#failure-detail').textContent = failure.detail || '';
-  const actions = (failure.actions || []).filter((a) => ACTION_LABEL[a.action] && (a.action !== 'retry' || state.canRetry));
+  const actions = (failure.actions || []).filter((a) => ACTION_LABEL[a.action]);
   // `wait` has nothing to press: it reads as the hint line.
   const wait = (failure.actions || []).find((a) => a.action === 'wait');
+  // A card always leads somewhere.
+  if (!actions.length && !wait) actions.push({ action: 'new_run', hint: 'The agents plan it again from the same request. You can change the text first.', prefill: state.asked });
   const defaultHint = wait ? [wait.label, wait.hint].filter(Boolean).join('. ') : actions[0]?.hint || '';
   $('#failure-hint').textContent = defaultHint;
   $('#failure-actions').replaceChildren(...actions.map((action, index) => {
@@ -370,13 +401,16 @@ function renderFailure() {
 
 function runFailureAction(action) {
   if (action.action === 'retry' && action.note) return openNote(action);
-  if (action.action === 'retry') return retryRun();
-  if (action.action === 'change') return describeProblem(action.prefill);
-  if (action.action === 'new_run') {
-    resetConsole();
-    if (action.prefill) $('#prompt').value = action.prefill;
-    $('#prompt').focus();
+  if (action.action === 'retry') return actOnRun('retry');
+  if (action.action === 'restart') return actOnRun('retry', { restart: true });
+  if (action.action === 'accept') return actOnRun('accept', {}, false);
+  if (action.action === 'undo') {
+    const asked = state.asked.split('\n')[0].trim();
+    const what = asked ? `This takes out: \u201c${asked.length > 140 ? `${asked.slice(0, 140)}\u2026` : asked}\u201d\n\n` : '';
+    return confirm(`Undo this change?\n\n${what}The module goes back to the version before it.`) ? actOnRun('undo', {}, false) : undefined;
   }
+  if (action.action === 'change') return describeProblem(action.prefill);
+  if (action.action === 'new_run') return newFeature(action.prefill);
 }
 
 function openNote(action) {
@@ -406,41 +440,50 @@ function describeProblem(prefill = '') {
   $('#prompt').setSelectionRange($('#prompt').value.length, $('#prompt').value.length);
 }
 
-async function retryRun(note = '') {
-  state.canRetry = false;
-  setPhase('running');
+// Send the developer's decision about a stopped or finished run. `works`: the agents start working on it.
+async function actOnRun(path, body = {}, works = true) {
+  const { phase, failure } = state;
+  if (works) setPhase('running');
+  else $('#failure-actions').querySelectorAll('button').forEach((button) => { button.disabled = true; });
   try {
-    const options = { method: 'POST' };
-    if (note) options.body = JSON.stringify({ note });
-    await api(`/api/v1/runs/${state.runId}/retry`, options);
+    await api(`/api/v1/runs/${state.runId}/${path}`, { method: 'POST', body: JSON.stringify(body) });
     openStream(state.cursor);
+    return true;
   } catch (error) {
     showError(error.message);
-    setPhase('failed');
-    scheduleRecovery();
+    setFailure(failure);
+    setPhase(phase);
+    loadRun();
+    return false;
   }
 }
 
-// The server's wording for the current failure. Applied only while the console still shows that
-// failure (not after a retry started) and only if the server has seen every event the console has.
-let recoveryTimer = null;
-function scheduleRecovery() {
-  clearTimeout(recoveryTimer);
-  recoveryTimer = setTimeout(loadRecovery, 250);
-}
-
-async function loadRecovery() {
-  const runId = state.runId;
+// Where the run really stands, asked when its event stream ends: the server's card, and a way out of "working" whatever
+// the last event was. Applied only if the developer did nothing meanwhile.
+async function loadRun() {
+  const { runId, phase, source } = state;
   if (!runId) return;
   let run;
-  try { run = await api(`/api/v1/runs/${runId}`); } catch (error) { console.error(error); return; }
-  if (runId !== state.runId || (run.events.at(-1)?.sequence ?? 0) < state.cursor) return;
-  if (state.phase !== 'failed' && !(state.phase === 'built' && state.failure)) return;
-  state.canRetry = Boolean(run.can_retry);
-  if (run.recovery) state.failure = run.recovery;
-  renderFailure();
-  if (state.phase === 'failed') setRunStatus(state.canRetry ? 'The agents stopped. Keep going, or give them a hint.' : 'The agents stopped.');
+  try {
+    run = await api(`/api/v1/runs/${runId}`);
+  } catch (error) {
+    console.error(error);
+    // No answer at all: the platform may be starting again.
+    if (phase === 'running') setTimeout(() => { if (state.source === source && state.phase === phase) loadRun(); }, 3000);
+    return;
+  }
+  if (runId !== state.runId || phase !== state.phase) return;
+  if (run.status === 'active' || (run.events.at(-1)?.sequence ?? 0) > state.cursor) return openStream(state.cursor);
+  const waits = run.status === 'awaiting_user';
+  const card = waits ? null : run.recovery;
+  if (!card && !['running', 'failed', 'built'].includes(phase)) return;
+  let next = phase;
+  if (card || phase === 'running') next = waits ? 'waiting' : state.built || isOpenPoints(card) ? 'built' : 'failed';
+  setFailure(card || (next === 'failed' && run.can_retry ? { ...STOPPED, actions: [{ action: 'retry' }] } : null));
+  setPhase(next);
 }
+
+const STOPPED = { title: 'The agents stopped', reason: 'Your request and the work accepted so far are kept.', actions: [] };
 
 function setPhase(phase, hint = '') {
   state.phase = phase;
@@ -448,19 +491,14 @@ function setPhase(phase, hint = '') {
   else setRunNotice('');
   state.failure = state.pendingFailure;
   state.pendingFailure = null;
-  const locked = phase === 'running' || phase === 'plan' || phase === 'failed' || phase === 'criterion';
+  const locked = phase === 'running' || phase === 'plan' || phase === 'criterion';
   $('#criterion-box').hidden = phase !== 'criterion';
   $('#prompt').disabled = locked;
   $('#send').disabled = locked;
   $('#plan-gate').hidden = phase !== 'plan';
   if (phase === 'plan') loadCriteria();
   $('#brief-gate').hidden = phase !== 'brief';
-  if (phase !== 'failed') state.canRetry = false;
-  // Without a card (a run reopened mid-failure, an older event), Retry still gets one.
-  if (phase === 'failed' && !state.failure) {
-    state.failure = { title: 'The run stopped', reason: hint || 'The agents pick up where they stopped.', actions: [{ action: 'retry' }] };
-    hint = '';
-  }
+  if (phase === 'failed' && !state.failure) state.failure = STOPPED;
   renderFailure();
   $('#status').dataset.phase = phase;
   $('#run-dot').dataset.phase = phase;
@@ -476,9 +514,10 @@ function setPhase(phase, hint = '') {
     waiting: 'Waiting for your answer',
     brief: 'The agents drafted a brief. Tick the features and answer what you can.',
     plan: 'Plan ready. Approve it to start the build.',
-    built: 'Module built. Describe a change, or start a new run.',
+    built: isOpenPoints(state.failure) ? 'The module is ready to open. A few points are worth a look.'
+      : state.failure ? 'The last step stopped. Choose what to do next, or describe a change.' : 'Module built. Describe a change, or start a new run.',
     criterion: 'A threshold needs your decision.',
-    failed: state.canRetry ? 'The agents stopped. Keep going, or give them a hint.' : 'The agents stopped.',
+    failed: canKeepGoing() ? 'The agents stopped. Keep going, or give them a hint.' : 'The agents stopped. Choose what to do next, or write to them.',
   };
   setRunStatus(text[phase]);
   $('#hint').hidden = !hint;
@@ -494,7 +533,7 @@ function setPhase(phase, hint = '') {
     running: 'Agents are working. You can answer when they ask.',
     plan: 'The chat reopens after you approve the plan, or start a new run.',
     criterion: 'Decide on the threshold above.',
-    failed: 'Choose what to do next above.',
+    failed: canKeepGoing() ? 'Write a hint and send it: the agents keep going with it.' : 'Say what should be different: the agents plan it again.',
     built: 'Describe a change (layout, labels, colours…) or a new feature',
   }[phase] || '';
   if (directChange) $('#prompt').placeholder = 'Describe a change (layout, labels, colours…) or a new feature';
@@ -605,7 +644,7 @@ function watchFrameKeys() {
 
 // A collapsed chat must never hide a gate: show a dot whenever the agents wait for the developer.
 function updateRail() {
-  $('#rail-dot').hidden = state.chatOpen || !['waiting', 'plan', 'failed', 'criterion'].includes(state.phase);
+  $('#rail-dot').hidden = state.chatOpen || !(state.failure || ['waiting', 'plan', 'criterion'].includes(state.phase));
 }
 
 function previewNote(text) {
@@ -1183,6 +1222,10 @@ function handle(event) {
   if (['build.checks', 'build.completed', 'build.failed', 'visual.reviewed', 'visual.fixed', 'visual.skipped', 'criterion.amended'].includes(event.type)
     || (event.type === 'artifact.accepted' && ['task_spec', 'test_plan', 'qa_report'].includes(data.name))) scheduleChecks();
   switch (event.type) {
+    case 'run.created':
+      state.asked = data.goal || '';
+      state.runKind = data.kind;
+      break;
     case 'workflow.started':
       setPhase('running');
       setNode(hub, 'running', 'Coordinating');
@@ -1205,7 +1248,11 @@ function handle(event) {
       break;
     }
     case 'run.interrupted':
-      setRunNotice(data.message || 'The platform was closed while this run was working. Your files are safe; keep going to pick up where it stopped.');
+      setFailure({ title: 'The platform was closed while the agents were working',
+        reason: 'Nothing is wrong with your request, and your files are safe. Keep going and the agents pick up where they stopped.',
+        actions: [{ action: 'retry' }] });
+      setPhase(state.built ? 'built' : 'failed');
+      setNode(data.agent_id, 'idle', 'Stopped');
       addTimeline('The platform was closed during this run', 'amber', data.message);
       break;
     case 'plan.stale':
@@ -1268,10 +1315,9 @@ function handle(event) {
       addTimeline('Project plan ready for approval', 'green', 'Nothing has been built or run.');
       break;
     case 'workflow.retried':
-      state.canRetry = false;
       setPhase('running');
       addTimeline(data.auto ? `${NAMES[data.agent_id] || data.agent_id} is trying the step again on its own` : `${NAMES[data.agent_id] || data.agent_id} step retried`,
-        'blue', data.auto ? plainReason(data.error || '') : 'Artifacts accepted before it are kept.');
+        'blue', data.auto ? plainReason(data.error || '') : data.note ? `Your hint: ${data.note}` : 'Artifacts accepted before it are kept.');
       break;
     case 'agent.retried':
       addTimeline(`${NAMES[data.agent_id] || data.agent_id} is trying again on its own`, 'blue', plainReason(data.error || ''));
@@ -1280,6 +1326,7 @@ function handle(event) {
       if (data.available) addTimeline('Builder diagnosed the failing tests', 'amber', `${data.cause} Fix: ${data.fix}`);
       break;
     case 'build.continued':
+      setPhase('running');
       if (data.auto) addTimeline('Builder keeps fixing on its own', 'blue', `Repairing again with its diagnosis (attempt ${data.attempt}).`);
       else addTimeline('Continuing from the failed attempt', 'blue', data.note || 'The Builder fixes it with its diagnosis.');
       break;
@@ -1290,9 +1337,8 @@ function handle(event) {
       addTimeline('QA report skipped', 'amber', 'The module passed its tests; the Tester could not write a valid report.');
       break;
     case 'build.retried':
-      state.canRetry = false;
       setPhase('running');
-      addTimeline('Build retried', 'blue', 'The approved plan is used again.');
+      addTimeline('Build retried', 'blue', data.note ? `Your hint: ${data.note}` : 'The approved plan is used again.');
       break;
     case 'plan.approved':
       state.approved = true;
@@ -1321,10 +1367,12 @@ function handle(event) {
     case 'build.completed':
       state.built = true;
       if (state.brief) renderBrief();
+      showOpenPoints(data);
       setPhase('built');
       [...SPECIALISTS.map((a) => a.id), hub].forEach((id) => setNode(id, 'done'));
       loadTeam(false);
-      addTimeline(data.kind === 'feature' ? 'Feature verified' : 'Build verified', 'green', `${data.version} · ${data.files.length} files in the module`);
+      if (data.checks_passed === false) addTimeline(data.kind === 'feature' ? 'Feature added, with points to look at' : 'Module built, with points to look at', 'amber', `${data.version} · ${data.files.length} files in the module`);
+      else addTimeline(data.kind === 'feature' ? 'Feature verified' : 'Build verified', 'green', `${data.version} · ${data.files.length} files in the module`);
       scheduleRefresh(true);
       break;
     case 'build.failed':
@@ -1340,20 +1388,33 @@ function handle(event) {
           actions: [{ action: 'retry', label: 'Keep going' }, { action: 'change' }] });
         setPhase('built');
       }
-      scheduleRecovery();
       scheduleRefresh();
       addTimeline('Build failed its tests', 'red', data.reason);
       break;
     case 'revision.requested':
       state.built = true; // a change run on an uploaded module has a module from the start
+      state.asked = data.request || '';
       setPhase('running');
       addTimeline(`Change request ${data.number}`, 'blue', data.request);
       break;
     case 'revision.completed':
+      showOpenPoints(data);
       setPhase('built');
       scheduleRefresh();
       scheduleRefresh(true);
-      addTimeline(`Change ${data.number} applied`, 'green', '', { files: data.files });
+      if (data.checks_passed === false) addTimeline(`Change ${data.number} applied, with points to look at`, 'amber', '', { files: data.files });
+      else addTimeline(`Change ${data.number} applied`, 'green', '', { files: data.files });
+      loadTeam(false);
+      break;
+    case 'build.accepted':
+      setPhase('built');
+      scheduleRefresh();
+      addTimeline('You kept it as it is', 'blue');
+      break;
+    case 'build.undone':
+      setPhase('built');
+      scheduleRefresh(true);
+      addTimeline('You undid this change', 'blue', 'The version before it is back.');
       loadTeam(false);
       break;
     case 'revision.failed':
@@ -1361,7 +1422,6 @@ function handle(event) {
         reason: 'Its tests did not pass, so the module was restored to the version before it. Describe the change differently, or in smaller steps.',
         actions: [{ action: 'change', label: 'Describe it again' }] });
       setPhase('built');
-      scheduleRecovery();
       addTimeline(`Change ${data.number} rolled back`, 'amber', 'Tests did not pass, previous version restored.');
       break;
     case 'message.created': {
@@ -1417,22 +1477,23 @@ function handle(event) {
       setNode(hub, 'done');
       break;
     case 'agent.failed':
-      // The server decides whether a retry is possible; the console offers it for a failed build or planning step.
-      state.canRetry = !state.built;
-      state.retryHint = state.approved ? 'The plan is approved and kept; the build picks up without planning again.'
-        : `The ${NAMES[data.agent_id] || 'failed'} step picks up again and keeps the work accepted before it.`;
-      // A module already exists: a failed change must not lock the chat, the developer can try again.
       setFailure({ title: `${NAMES[data.agent_id] || 'An agent'} could not finish`, detail: data.error,
-        reason: `${plainReason(data.error)} ${state.built ? 'The module is unchanged.' : state.retryHint}`,
+        reason: `${plainReason(data.error)} ${state.built ? 'The module is unchanged.' : 'The work accepted before this step is kept.'}`,
         actions: state.built ? [{ action: 'change', label: 'Try the change again' }] : [{ action: 'retry' }] });
       setPhase(state.built ? 'built' : 'failed');
       setWorking(data.agent_id, false);
       setNode(data.agent_id, 'failed');
       setEdge(data.agent_id, '');
-      addTimeline(`${NAMES[data.agent_id] || data.agent_id} failed`, 'red', data.error);
-      scheduleRecovery(); // the card is the message; no toast
+      addTimeline(`${NAMES[data.agent_id] || data.agent_id} failed`, 'red', data.error); // the card is the message; no toast
       break;
   }
+}
+
+// The module was delivered while some checks still fail: a card to look at, not an error.
+function showOpenPoints(data) {
+  if (data.checks_passed !== false) return;
+  setFailure({ kind: 'open_points', title: 'The module is ready to open; a few points are worth a look', open: data.open,
+    reason: 'You can use it now. These checks do not pass yet:', actions: [{ action: 'change', label: 'Describe what to fix' }] });
 }
 
 // Messages without a message.created event (older runs) are shown once the replay has caught up.
@@ -1451,7 +1512,10 @@ function openStream(after) {
     state.cursor = event.sequence;
     state.queue = state.queue.then(() => handle(event)).then(() => flushPending(event.sequence)).catch(console.error);
   });
-  source.addEventListener('end', () => source.close());
+  const ended = () => { if (state.source === source) state.queue.then(loadRun); };
+  source.addEventListener('end', () => { source.close(); ended(); });
+  // A dropped connection reconnects by itself; a refused one does not.
+  source.addEventListener('error', () => { if (source.readyState === EventSource.CLOSED) setTimeout(ended, 3000); });
 }
 
 /* ---------- guided setup: the brief ---------- */
@@ -2575,8 +2639,7 @@ function resetConsole() {
   state.source?.close();
   state.approved = false;
   state.built = false;
-  state.canRetry = false;
-  Object.assign(state, { runId: null, cursor: 0, shown: new Set(), queue: Promise.resolve(), pendingMessages: new Map(), replayUntil: 0,
+  Object.assign(state, { runId: null, cursor: 0, asked: '', runKind: null, shown: new Set(), queue: Promise.resolve(), pendingMessages: new Map(), replayUntil: 0,
     brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null });
   renderBrief();
   setRunNotice('');
@@ -2592,8 +2655,13 @@ function resetConsole() {
   scheduleChecks();
 }
 
-// "New run" / "New feature" button: a blank console that creates a run in the current project.
-const reset = resetConsole;
+// "New run" / "New feature" button, and "Plan it again" on a card: a blank console whose next message is planned first.
+function newFeature(goal = '') {
+  resetConsole();
+  document.querySelector('input[name=mode][value=feature]').checked = true;
+  $('#prompt').value = goal;
+  $('#prompt').focus();
+}
 
 /* ---------- home and projects ---------- */
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -3209,18 +3277,37 @@ function scheduleRefresh(reloadModule = false) {
 
 async function send(event) {
   event.preventDefault();
-  const content = $('#prompt').value.trim();
+  let content = $('#prompt').value.trim();
   if (!content) return;
-  const previous = state.phase;
+  let previous = state.phase;
+  const { failure } = state;
   if (previous === 'brief') {
     $('#prompt').value = '';
     return submitBrief('refine', content);
   }
-  if (previous === 'built' && document.querySelector('input[name=mode]:checked').value === 'feature') resetConsole();
+  // Read now: setPhase('running') hides the choice.
+  let mode = $('#mode-row').hidden ? null : document.querySelector('input[name=mode]:checked').value;
+  const startOver = () => { mode = 'feature'; previous = 'idle'; newFeature(); };
+  if (previous === 'built' && mode === 'feature') startOver();
   setPhase('running');
   try {
+    if (previous === 'failed') {
+      const run = await api(`/api/v1/runs/${state.runId}`);
+      const actions = run.recovery?.actions || [];
+      if (run.can_retry) {
+        if (content.length > 1000) throw new Error(`A hint can have up to 1000 characters and this one has ${content.length}. Make it shorter and send it again.`);
+        await api(`/api/v1/runs/${state.runId}/retry`, { method: 'POST', body: JSON.stringify({ note: content }) });
+        $('#prompt').value = '';
+        return openStream(state.cursor);
+      }
+      if (!actions.some((a) => a.action === 'change')) {
+        // "Still broken" says nothing without the request it is about.
+        content = `${actions.find((a) => a.action === 'new_run')?.prefill || run.goal}\n\n${content}`;
+        startOver();
+        setPhase('running');
+      }
+    }
     if (!state.runId) {
-      const mode = !$('#mode-row').hidden ? document.querySelector('input[name=mode]:checked').value : null;
       // Everything that plans first starts with the guided setup; a direct change to an existing module does not.
       const run = await api('/api/v1/runs', { method: 'POST', body: JSON.stringify({ goal: content, project_id: state.projectId, mode, setup: mode !== 'change' }) });
       state.runId = run.id;
@@ -3232,7 +3319,10 @@ async function send(event) {
     openStream(state.cursor);
   } catch (error) {
     showError(error.message);
+    setFailure(previous === 'idle' ? null : failure);
     setPhase(state.runId ? previous : 'idle');
+    if (mode && !state.runId) document.querySelector(`input[name=mode][value=${mode}]`).checked = true;
+    $('#prompt').value = content;
   }
 }
 
@@ -3362,7 +3452,7 @@ async function init() {
   checkComputer();
   $('#composer').addEventListener('submit', send);
   $('#show-activity').addEventListener('change', (e) => $('#messages').classList.toggle('hide-activity', !e.target.checked));
-  $('#new-run').addEventListener('click', resetConsole);
+  $('#new-run').addEventListener('click', () => newFeature());
   TABS.forEach((tab) => $(`#tab-${tab}`).addEventListener('click', () => showTab(tab)));
   $('#chat-toggle').addEventListener('click', () => setChat(!state.chatOpen));
   $('#home-btn').addEventListener('click', showHome);
@@ -3463,7 +3553,9 @@ async function init() {
   $('#run-pick').addEventListener('focusout', (e) => { if (e.relatedTarget && !e.relatedTarget.closest('#run-pick')) showRunMenu(false); });
   [['accept', '#criterion-accept'], ['keep', '#criterion-keep'], ['stop', '#criterion-stop']].forEach(([decision, id]) => {
     $(id).addEventListener('click', async () => {
-      if (decision === 'stop' && !confirm('Stop this build? The files are kept and you can still request changes.')) return;
+      if (decision === 'stop' && !confirm(state.runKind === 'feature'
+        ? 'Stop here?\n\nThe module goes back to how it was. What the agents wrote is kept, so you can still keep going from it later.'
+        : 'Stop this build?\n\nThe files are kept and you can still ask for changes.')) return;
       setPhase('running');
       try {
         await api(`/api/v1/runs/${state.runId}/criterion`, { method: 'POST', body: JSON.stringify({ decision }) });
@@ -3474,7 +3566,7 @@ async function init() {
       }
     });
   });
-  const sendNote = () => retryRun($('#failure-note-text').value.trim().slice(0, 1000));
+  const sendNote = () => actOnRun('retry', { note: $('#failure-note-text').value.trim() });
   $('#failure-note-send').addEventListener('click', sendNote);
   $('#failure-note-cancel').addEventListener('click', () => closeNote(true));
   $('#failure-note-text').addEventListener('input', (e) => { $('#failure-note-count').textContent = e.target.value.length; });
