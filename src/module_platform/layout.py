@@ -171,6 +171,7 @@ if __name__ == "__main__":
         BOKEH_URL = _start_bokeh(port)
         threading.Thread(target=_open_when_ready, args=(f"http://127.0.0.1:{port}", BOKEH_URL), daemon=True).start()
     # Local only by default; set HOST=0.0.0.0 when deploying behind a proxy.
+    socket.getfqdn = lambda name="": name or "localhost"  # Python looks up the computer's name before it listens: half a minute on some Macs
     app.run(host=os.environ.get("HOST", "127.0.0.1"), port=port, debug=False, use_reloader=False)
 '''
 
@@ -219,6 +220,8 @@ SELF_START_MARK = "def _start_bokeh("
 # seconds to open stayed blank for minutes (live, 2026-12-29). The line is put right in modules that have it.
 ASKS_THE_APP = "            urllib.request.urlopen(bokeh_url, timeout=1)\n"
 ASKS_THE_SERVER = next(line for line in FLASK_APP.splitlines(keepends=True) if "/static/js/bokeh.min.js" in line)
+RUNS = next(line for line in FLASK_APP.splitlines(keepends=True) if line.startswith("    app.run("))
+NO_LOOKUP = next(line for line in FLASK_APP.splitlines(keepends=True) if "socket.getfqdn = " in line)
 
 
 def scaffold(module: Path) -> list[str]:
@@ -239,7 +242,9 @@ def scaffold(module: Path) -> list[str]:
         (module / "flask_app.py").write_text(FLASK_APP.replace("{entry}", entry).replace("{stem}", Path(entry).stem), encoding="utf-8", newline="\n")
         written.append("flask_app.py")
     elif (module / "flask_app.py").is_file() and ASKS_THE_APP in (text := (module / "flask_app.py").read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")):
-        (module / "flask_app.py").write_text(text.replace(ASKS_THE_APP, ASKS_THE_SERVER), encoding="utf-8", newline="\n")
+        text = text.replace(ASKS_THE_APP, ASKS_THE_SERVER)
+        text = text if NO_LOOKUP in text or "import socket\n" not in text else text.replace(RUNS, NO_LOOKUP + RUNS)
+        (module / "flask_app.py").write_text(text, encoding="utf-8", newline="\n")
         written.append("flask_app.py")
     if not (module / "command.txt").exists():
         if not page:

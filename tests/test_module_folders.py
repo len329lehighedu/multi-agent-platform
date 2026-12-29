@@ -239,7 +239,7 @@ class FlaskAppTests(unittest.TestCase):
         import signal
         import sys
         import urllib.request
-        from module_platform.layout import ASKS_THE_APP, ASKS_THE_SERVER, scaffold
+        from module_platform.layout import ASKS_THE_APP, ASKS_THE_SERVER, NO_LOOKUP, scaffold
 
         module = Path(tempfile.mkdtemp()) / "Demo"
         (module / "templates").mkdir(parents=True)
@@ -249,7 +249,7 @@ class FlaskAppTests(unittest.TestCase):
         scaffold(module)
         start = module / "flask_app.py"
         now = start.read_text(encoding="utf-8")
-        start.write_text(now.replace(ASKS_THE_SERVER, ASKS_THE_APP), encoding="utf-8")  # as modules made before have it
+        start.write_text(now.replace(ASKS_THE_SERVER, ASKS_THE_APP).replace(NO_LOOKUP, ""), encoding="utf-8")  # as modules made before have it
         self.assertEqual((scaffold(module), start.read_text(encoding="utf-8"), scaffold(module)), (["flask_app.py"], now, []))
         port = _free_port()
         env = {**os.environ, "PORT": str(port), "BROWSER": "true", "PYTHONUNBUFFERED": "1"}
@@ -260,7 +260,7 @@ class FlaskAppTests(unittest.TestCase):
             ["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)))
         self.assertTrue(any("Module running at" in line for line in iter(process.stdout.readline, "")))
         self.assertFalse((module / "built.txt").exists())
-        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10).read().decode()
+        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=30).read().decode()
         urllib.request.urlopen(re.search(r"bokeh-absolute-url=(http://127\.0\.0\.1:\d+/Demo)", page)[1], timeout=60).read()
         self.assertEqual((module / "built.txt").read_text(), "x")
 
