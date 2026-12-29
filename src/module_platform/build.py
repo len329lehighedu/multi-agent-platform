@@ -26,6 +26,7 @@ from uuid import uuid4
 from . import artifacts as checks
 from . import brief
 from . import delivery
+from . import colleagues
 from . import design_kit
 from . import drawn
 from . import gitinfo
@@ -64,6 +65,7 @@ WORK_FORMAT = """
 Repair mode: the module's checks fail and you fix it with tools, on a private copy. Read the failure and the line it names. When the cause is
 not plain, measure it (run_python) before you change anything. Change as few lines as possible. Run the failing tests, then all of them, then
 call finish. This conversation is your memory: do not try again what did not help. Write nothing between tool calls.
+You are not alone: when two attempts did not help, or the test, the plan and the user's request pull in different directions, use ask_colleague.
 When a test fails, first decide which of the two is wrong:
 - the code does not do what the plan and the user ask for: fix the code;
 - the test expects something else than the plan, the criterion or the user's request (a slip in its own formula or helper, or behaviour that this
@@ -174,10 +176,10 @@ Reply with one JSON object and nothing else:
 
 
 ACCEPT_FORMAT = """
-You are the Project Manager and you accept or refuse work. A user asked for a change; the Builder says it is done. Do not take anybody's word: the diff of
-the module is the only evidence. Split the request into the separate things it asks for (each control, picture, behaviour, fix). For each, look in the diff
+You are the Project Manager and you accept or refuse work. A user asked for a change; the Builder says it is done. Do not take anybody's word: the module's code (a
+diff, or all of it when it is new) is the only evidence. Split the request into the separate things it asks for (each control, picture, behaviour, fix). For each, look there
 for the code that does it, in every place the user named. It is delivered only when that code is there and is connected (a slider with a callback that
-redraws, a button that starts something). Missing means: not in the diff, only in a comment or a text, or done in one of two places asked for. Judge what was
+redraws, a button that starts something). Missing means: not in the code, only in a comment or a text, or done in one of two places asked for. Judge what was
 asked, not how you would have done it; a thing the module had already is delivered.
 Reply with one JSON object and nothing else:
 {"message": "one short sentence", "question": null, "handoff_summary": "one short sentence", "artifact": {"missing": ["one line for each thing that is missing: what, and in which file it belongs; [] when all is delivered"]}}
@@ -210,6 +212,7 @@ NATIVE_TEXT = re.compile(r"(file input|file picker|file upload|choose file|uploa
 READ_ALL_LIMIT = 100_000
 READ_PICK_LIMIT = 90_000
 NOT_DONE = "(the change was not made)"
+FINISHES = 2  # rounds in which the Builder adds what the Project Manager finds missing
 LOOK = ("\nWhen the user asks for another look of the page (dark, other colours, larger text), put a <style> with the rules in "
         "`{% block head %}` of templates/index.html, which comes after the kit's stylesheet; the colours and text sizes of plots are in module_theme.py.")
 SHOWN_AS_TEXT = checks.WRITABLE_SUFFIXES | {".xml", ".yaml", ".yml", ".svg", ".tex", ".log", ".ipynb"}
@@ -244,6 +247,7 @@ class ModuleBuilder:
         self._shown: dict[str, dict] = {}  # run -> the files as the Builder saw them, until its answer is written
         self._ends: dict[str, list] = {}  # run -> the module's loose ends before this work (see loose_ends)
         self._controls: dict[str, dict] = {}  # run -> the controls the module had before this work (see drawn.controls)
+        self._refused: dict[str, list[str]] = {}  # run -> what the Project Manager found missing at its last look
         self._left: dict[str, list[str]] = {}  # run -> what the Builder's last answer says is still missing
 
     # -- public entry points ----------------------------------------------
@@ -621,6 +625,19 @@ class ModuleBuilder:
                     "make them again on the current version, keeping the teammate's.")
         return f"A teammate changed {', '.join(paths)} meanwhile; keep their changes."
 
+    def _views(self, run_id: str, result: dict, tried: list) -> str:
+        """The team puts its heads together when a repair did not help: the Tester on the tests, the Researcher on the science."""
+        run = self.store.get(run_id)
+        if colleagues.asked_so_far(run) >= colleagues.PER_RUN or "research_brief" not in self.w.artifacts(run):
+            return ""
+        evidence = f"{_tried_note(tried)}\n\nThe test output now:\n{str(result.get('output', ''))[-5_000:]}"
+        questions = {"tester": "The repairs did not make these tests pass. For each failing test: does it check what the user and the criteria ask for, or does it ask for "
+                               "something they do not? What exactly is the right expectation?",
+                     "researcher": "The repairs did not make these tests pass. Is the science behind them right: formula, units, tolerance, what this data can show at all? "
+                                   "What value should come out, and why?"}
+        return "What your colleagues say about it:\n" + "\n".join(
+            f"- {to}: {colleagues.ask(self.w, run_id, 'builder', to, text, evidence, may_correct=False)}" for to, text in questions.items())
+
     def _diagnose(self, run_id: str, module: Path, known: dict, result: dict, label: str, tried: list | None = None) -> dict | None:
         """Before a failed attempt is given up: why it fails, in plain words, and what would fix it. `tried`: earlier
         diagnoses whose fixes were applied without making the tests pass, so this one looks elsewhere.
@@ -640,6 +657,7 @@ class ModuleBuilder:
             f"Real test output (tail):\n{str(result.get('output', ''))[-6000:]}",
             "Code (the failing tests, what they exercise, and what this change wrote):\n" + self._repair_files(module, existing, str(result.get("output", "")), written),
             *([_tried_note(tried)] if tried else []),
+            *([views] if tried and (views := self._views(run_id, result, tried)) else []),
             "Reply in English with the JSON object described in your instructions.",
         ])
         self._emit(run_id, "agent.started", {"agent_id": "builder", "step": "diagnosis", "skills": list(composed.skills),
@@ -1169,6 +1187,19 @@ class ModuleBuilder:
         return "\n\nControls that were there before and are gone now (say so if you want them back):\n" + "\n".join(f"- {line}" for line in gone[:12]) if gone else ""
 
     def _tie_ends(self, run_id: str, module: Path, known: dict, result: dict, label: str, request: str) -> tuple[dict, list[str], list[dict]]:
+        """What the work leaves open, finished in at most FINISHES rounds: the Project Manager looks at the code again after each."""
+        files: list[dict] = []
+        self._refused.pop(run_id, None)
+        for _round in range(FINISHES):
+            before = self._refused.get(run_id)
+            result, left, more = self._finish_once(run_id, module, known, result, label, request)
+            files += more
+            if not self._refused.get(run_id) or not more or self._refused[run_id] == before:  # accepted, nothing could be added, or no progress
+                break
+        self._refused.pop(run_id, None)
+        return result, left, files
+
+    def _finish_once(self, run_id: str, module: Path, known: dict, result: dict, label: str, request: str) -> tuple[dict, list[str], list[dict]]:
         """What passing tests do not show: a part this work left unconnected, found by code (`loose_ends`) or named by the
         Builder itself (`unfinished`). The Builder gets one step to finish it, with the files it needs; when that cannot be
         made to pass, the step is undone and the developer is told what does not work yet.
@@ -1185,8 +1216,8 @@ class ModuleBuilder:
         dropped = lambda: [f"the module had the control {line} before this change, and it is gone" for line in
                            (drawn.gone(self._controls.get(run_id, {}), module) if gone else []) if line not in wanted_gone]
         found, said = still_open() + dropped(), self._left.pop(run_id, [])
-        accepts = label.startswith("revision")  # a feature has its criteria, each with its own evidence
-        said += [text for text in (self._unmet(run_id, module, request) if accepts else []) if text not in said]
+        refused = self._refused[run_id] if run_id in self._refused else self._unmet(run_id, module, request)  # judged already after the round before
+        said += [text for text in refused if text not in said]
         if not found and not said:
             self._ends.pop(run_id, None)
             return result, [], []
@@ -1203,8 +1234,8 @@ class ModuleBuilder:
         try:
             context = (self._design_context(run, known, condensed=True) + "\n\nCurrent module files:\n"
                        + self._read_for(run_id, module, existing, known, f"Finish this change: {request}\nStill missing:\n{missing}", must=must)
-                       + f"\n\nThe user asked for:\n{request}\n\nYour change is written and the tests pass, but these parts are not connected yet, so "
-                         f"what the user asked for does not fully work:\n{missing}\n\nYour task: connect each one with the smallest edit, in the file that has "
+                       + f"\n\nThe user asked for:\n{request}\n\nYour change is written and the tests pass, but these parts are not there or not connected yet, so "
+                         f"what the user asked for does not fully work:\n{missing}\n\nYour task: add or connect each one with the smallest edit, in the file that has "
                          "the data or uses the setting. Do not remove the control or the feature, and do not hide the gap behind a default or an "
                          "error message. A control that is gone comes back beside the new ones, with its title and what it did, unless what the user "
                          "asked for says to remove or replace it. " + FLOW_TEST + " Reply in English with the JSON object described in your instructions.")
@@ -1220,7 +1251,8 @@ class ModuleBuilder:
         if after["passed"]:
             snapshot.clear()
             left = still_open() + self._left.pop(run_id, [])
-            left += [text for text in (self._unmet(run_id, module, request) if accepts else []) if text not in left]
+            self._refused[run_id] = self._unmet(run_id, module, request)
+            left += [text for text in self._refused[run_id] if text not in left]
             result, files = after, step["files"]
         else:
             self._restore(self.store.get(run_id), "the unfinished parts could not be connected", step=True)
@@ -1467,7 +1499,7 @@ class ModuleBuilder:
         bench = Workbench(module, Path(run.workspace_path) / "bench" / module.name, lambda folder, only: self._run_checks(folder, only, python),
                           python, module_env(PYTHONPATH="."))
         done: dict = {}
-        refused = 0
+        refused = questions = 0
 
         def handed_over(notes: str) -> dict:
             fix = bench.file_set(notes.strip() or "(no notes)")
@@ -1475,7 +1507,17 @@ class ModuleBuilder:
             return fix
 
         def call(name: str, given: dict) -> str | None:
-            nonlocal refused
+            nonlocal refused, questions
+            if name == "ask_colleague":
+                asks = colleagues.wanted({"ask_colleague": given}, "builder")
+                if asks is None or questions >= 3:
+                    return "NOT ASKED: " + ("no more questions in this repair; decide it and say in `notes` what you assumed." if questions >= 3 else
+                                            "`to` is one of researcher, designer, tester, project_manager, and `question` says what you need.")
+                questions += 1
+                evidence = "The failing tests:\n" + str(result.get("output", ""))[-4_000:]
+                answer = colleagues.ask(self.w, run_id, "builder", *asks, evidence=evidence, may_correct=False)
+                bench.used.append({"tool": name, "about": f"{asks[0]}: {asks[1]}"[:160], "answer": answer.split("\n", 1)[0][:160]})
+                return answer
             if name != "finish":
                 return bench.call(name, given)
             fix = handed_over(str(given.get("notes") or ""))
@@ -2584,6 +2626,11 @@ class ModuleBuilder:
         it said "I added a day slider and a Play button" and had written nothing (live, 2026-12-28)."""
         run, started, usage, missing = self.store.get(run_id), time.monotonic(), {}, []
         done = self._whole_change(run, module)
+        if not done and run.kind == "module":  # a first build: all of it is new
+            files = {item["path"] for item in module_files(module) if item["path"].startswith(("tabs/", "engine/", "templates/fragment/"))}
+            done = self._files_block(module, files)[:120_000] if files else ""
+        agreed = brief.confirmed(run) if request.strip() == run.goal.strip() else None
+        request = "\n\n".join(dict.fromkeys(part for part in (request.strip(), brief.compact(agreed) if agreed else "", self._asked(run)) if part))
         if not request.strip() or not done.strip():
             return []
         self._emit(run_id, "agent.started", {"agent_id": MANAGER, "step": "acceptance", "skills": [], "references": [], "prompt_tokens_est": (len(ACCEPT_FORMAT) + len(done)) // 4})

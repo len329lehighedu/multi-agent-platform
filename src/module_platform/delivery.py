@@ -41,7 +41,7 @@ def asked(run: RunRecord, decisions: list[str] | None = None) -> str:
         parts.append("The change the user asked for (it must be there and work when you are done; do not undo it to make a test pass, and where "
                      f"it differs from the plan or an older test, the request counts):\n{start.data.get('request', '')}")
     if decisions:
-        parts.append("Settled with the user while planning:\n" + "\n".join(f"- {line}" for line in decisions))
+        parts.append("Settled while planning (with the user, or in the team):\n" + "\n".join(f"- {line}" for line in decisions))
     if said := notes(run):
         parts.append("The user adds (the last one counts most; a value they give for a test is the requirement):\n" + "\n".join(f"- {text}" for text in said))
     return "\n\n".join(parts)

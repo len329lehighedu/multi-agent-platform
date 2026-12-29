@@ -228,23 +228,31 @@ class WholeChanges(Helpers):
     def test_the_project_manager_sends_back_what_is_missing(self):
         """The user: "if the agents do not do it, the PM must know, and remind them" (2026-12-28)."""
         class Manager(Scripted):
-            verdicts = [["a Play button that starts the run, in tabs/extra.py"], []]
+            verdicts = []
 
             def generate(inner, request):
                 if request.metadata.get("key") == "acceptance":
                     inner.requests.append(request)
-                    return ModelResponse(text="", structured_output={"message": "checked", "question": None, "handoff_summary": "checked", "artifact": {"missing": inner.verdicts.pop(0)}}, usage={})
+                    return ModelResponse(text="", structured_output={"message": "checked", "question": None, "handoff_summary": "checked", "artifact": {"missing": inner.verdicts.pop(0) if inner.verdicts else []}}, usage={})
                 return super().generate(request)
 
         provider = Manager(on_revision=lambda content: reply({"tabs/extra.py": "slider = 1\n"}))
         provider.handlers["finish"] = lambda content: reply({"tabs/extra.py": "slider = 1\nplay = 2\n"})
         client, run_id, module, _ = self.ready(provider)
+        provider.verdicts, provider.requests = [["a Play button that starts the run, in tabs/extra.py"], []], []
         client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Add a slider and a Play button"})
         run = self.wait_settled(client, run_id)
         self.assertIn("play = 2", (module / "tabs" / "extra.py").read_text(encoding="utf-8"), run["events"][-4:])
         asked = [r for r in provider.requests if r.metadata.get("key") == "acceptance"]
         self.assertEqual(len(asked), 2)
         self.assertIn("+slider = 1", asked[0].messages[0]["content"])
+
+        # Still something missing after that: one more round, then what is left is named to the person.
+        provider.verdicts, provider.requests = [["a Play button"], ["the marker"], ["the marker's colour"]], []
+        client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Add a marker"})
+        run = self.wait_settled(client, run_id)
+        self.assertEqual(sum(r.metadata.get("key") == "file_set:finish" for r in provider.requests), 2)
+        self.assertIn("the marker's colour", " ".join(m["content"] for m in run["messages"][-2:]))
 
     def test_a_claim_without_files_never_reaches_the_person(self):
         """The user: an agent that says it did what it did not do is forbidden (2026-12-28)."""

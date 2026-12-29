@@ -42,6 +42,9 @@ TOOLS = (
           only={"type": "array", "items": TEXT}),
     _tool("run_python", f"Run a short Python program in the module's folder (at most {TRY_SECONDS} s) to measure something: call the engine, build a tab, "
           "press its button, print the values. Files it writes are not kept.", ("code",), code=TEXT),
+    _tool("ask_colleague", "Ask the one who decided it when you are not sure what is right, instead of guessing: the researcher (science, formulas, tolerances), the "
+          "designer (what the learner sees), the tester (what a test or a criterion means, before you change a test), the project_manager (what the user wants). "
+          "Say what you found and what you propose. A few questions at most.", ("to", "question"), to=TEXT, question=TEXT),
     _tool("finish", "Hand the work over: all tests pass, or you are sure they cannot. `notes`: what was wrong and what you changed, in two or three "
           "plain sentences for the user.", ("notes",), notes=TEXT),
 )

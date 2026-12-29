@@ -1362,9 +1362,11 @@ function handle(event) {
       break;
     case 'agent.started': {
       const label = data.step === 'setup' ? 'Drafting the brief' : data.agent_id === hub ? (data.step === 0 ? 'Scoping' : 'Writing plan') : 'Working';
-      setNode(data.agent_id, 'running', label);
+      setNode(data.agent_id, 'running', data.step === 'colleague' ? 'Answering' : data.step === 'acceptance' ? 'Accepting the work' : label);
       setWorking(data.agent_id, true);
-      if (data.step === 'setup') addTimeline(`${NAMES[data.agent_id]} is looking into the topic to draft a brief`, '', `${(data.skills || []).join(', ')}`);
+      if (data.step === 'colleague') break; // the question and the answer are shown themselves
+      if (data.step === 'acceptance') addTimeline(`${NAMES[data.agent_id]} checks the code against what you asked`, 'blue');
+      else if (data.step === 'setup') addTimeline(`${NAMES[data.agent_id]} is looking into the topic to draft a brief`, '', `${(data.skills || []).join(', ')}`);
       else addTimeline(`${NAMES[data.agent_id]} loaded ${data.skills.length} skills`, '', `${data.skills.join(', ')} · ~${data.prompt_tokens_est} prompt tokens`);
       break;
     }
@@ -1372,6 +1374,12 @@ function handle(event) {
       setWorking(data.agent_id, false);
       const seconds = (data.latency_ms / 1000).toFixed(1);
       const tokens = (data.usage?.input_tokens ?? 0) + (data.usage?.output_tokens ?? 0);
+      if (data.step === 'colleague') break;
+      if (data.step === 'acceptance') {
+        addTimeline(data.missing?.length ? `${NAMES[data.agent_id]} sends it back` : `${NAMES[data.agent_id]} accepts the work`, data.missing?.length ? 'amber' : 'green',
+          (data.missing || []).join(' · '));
+        break;
+      }
       const retry = data.attempts > 1 ? ` · ${data.attempts} attempts` : '';
       addTimeline(`${NAMES[data.agent_id]} replied`, 'green', `${seconds}s${tokens ? ` · ${tokens} tokens` : ''}${retry}`);
       break;
@@ -1542,6 +1550,12 @@ function handle(event) {
       setPhase('running');
       setNode(data.agent_id, 'running', 'Resumed');
       addTimeline('You answered', 'blue');
+      break;
+    case 'team.asked':
+      addTimeline(`${NAMES[data.from]} asks ${NAMES[data.to]}`, 'blue', data.question);
+      break;
+    case 'team.answered':
+      addTimeline(`${NAMES[data.to]} answers ${NAMES[data.from]}`, 'green', `${data.answer}${data.changed?.length ? ` Corrected in their own part: ${data.changed.join(', ')}.` : ''}`);
       break;
     case 'handoff.returned':
       setEdge(data.from, 'back');

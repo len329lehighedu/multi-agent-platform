@@ -1,6 +1,6 @@
 """Orchestrator-driven planning workflow.
 
-The Project Manager orchestrates; specialists never talk to each other. Each step
+The Project Manager orchestrates; a specialist asks a colleague when its part depends on theirs (colleagues.py). Each step
 hands a task to one agent, which returns a schema-validated artifact. Deterministic
 checks (schema, cross-artifact consistency) run in code; a failure triggers a
 targeted repair request, then fresh attempts. An artifact that still fails is made
@@ -28,6 +28,7 @@ from threading import Condition, Thread
 
 from . import artifacts as checks
 from . import brief as setup
+from . import colleagues
 from . import gitinfo
 from . import healing
 from . import history
@@ -81,7 +82,7 @@ STEPS = (
     Step("builder", RunStage.BUILDING, "Design the system that implements the ui_spec: files, engine API, train/test/predict separation (when something is learned from data), performance. The ui_spec already fixes tabs, controls, plots and page sections; do not repeat them. Design only.", artifact="design_spec", needs=("task_spec", "research_brief", "ui_spec"), may_ask=True,
          ask_about="a code or system design choice the user must make: how tabs share state, what runs on a button versus live on a slider, or a performance trade-off (speed against accuracy)"),
     Step("tester", RunStage.QA, "Create the test plan: cases per layer, edge cases, and oracle checks. Nothing has been run yet.", artifact="test_plan", needs=("task_spec", "research_brief", "ui_spec", "design_spec"), digest=True),
-    Step(MANAGER, RunStage.REVIEW, "Synthesize the specialists' accepted artifacts into the project_plan the user will approve before any build: what the module does, the algorithm, how success is defined, and what the user can do with the MVP.",
+    Step(MANAGER, RunStage.REVIEW, "First lead the review of the plan: take each thing the user asked for, in their own words (what they want to see, do and understand), and find the tab, control, plot or function that gives it. When one is missing, half done or contradicted by another part, ask its owner to correct it (`ask_colleague`) before you write anything. Then synthesize the accepted artifacts into the project_plan the user will approve before any build: what the module does, the algorithm, how success is defined, and what the user can do with the MVP.",
          artifact="project_plan", needs=("task_spec", "research_brief", "ui_spec", "design_spec", "test_plan"), only_skills=("plan-synthesis", "stage-gating-and-handoff"), digest=True),
 )
 
@@ -140,6 +141,7 @@ def parse_agent_reply(response) -> dict:
         "summary": str(data.get("handoff_summary") or data["message"]).strip()[:400],
         "artifact": data.get("artifact"),
         "changed_criteria": data.get("changed_criteria"),
+        "ask_colleague": data.get("ask_colleague"),
     }
 
 
@@ -337,6 +339,7 @@ class PlanningWorkflow:
     def decisions(self, run: RunRecord) -> list[str]:
         """What the person decided on the way, for every later step and for the build."""
         return ([f"You were asked: {asked} The person answered: {message.content}" for asked, message in _answered(run)]
+                + [f"Settled in the team, {line}" for line in colleagues.agreed(run)]
                 + [f"The person changed {e.data['criterion_id']} from \"{e.data['before']}\" to \"{e.data['statement']}\". An older number elsewhere in the plan no longer counts."
                    for e in run.events if e.type == "criterion.changed" and not self._is_agent(e.data.get("by"))])
 
@@ -409,7 +412,10 @@ class PlanningWorkflow:
         system_prompt = f"{composed.text}\n\n{REPLY_FORMAT}"
         if step.artifact:
             system_prompt += f"\nThe `artifact` is a {step.artifact} with these fields (`?` = optional):\n{self.schemas.describe(step.artifact, () if agreed else ('feature_criteria',))}\n"
-        existing = {f["path"] for f in module_files(Path(run.module_path))} if run.kind == "feature" and run.module_path else None
+        existing = self._existing(run)
+        teamwork = index > 0  # the first step has nobody's part to ask about
+        if teamwork:
+            system_prompt += f"\n{colleagues.ASK_NOTE}\n"
         self._note_version(run_id)
         prefix = module_environment_note(run.module_path) if agent.id in ("researcher", "builder") else ""
         if existing is None and run.module_path and agent.id == "builder":
@@ -426,7 +432,7 @@ class PlanningWorkflow:
         while True:
             attempts += 1
             request = ModelRequest(run_id, agent.id, system_prompt, tuple(messages), metadata={"json": True, "tier": agent.tier, "key": step.artifact, "project_id": run.project_id,
-                                                                                                         **({"guided": True} if agreed else {})})
+                                                                                                         **({"guided": True} if agreed else {}), **({"think": True} if step.artifact == "project_plan" else {})})
             try:
                 response = self.providers[self._provider_id(run)].generate(request)
             except Exception:
@@ -440,6 +446,16 @@ class PlanningWorkflow:
                 merged = checks.merge_magnitudes(before_asking["artifact"], reply["artifact"])
                 reply = {**before_asking, "artifact": before_asking["artifact"] if self._validate(step, merged, known, existing) else merged}
                 break
+            asks = colleagues.wanted(reply, agent.id) if teamwork else None
+            exchanges = colleagues.asked_so_far(store.get(run_id), agent.id, index)
+            if asks and exchanges < colleagues.PER_STEP and colleagues.asked_so_far(store.get(run_id)) < colleagues.PER_RUN:
+                exchanges, attempts = exchanges + 1, attempts - 1
+                answer = colleagues.ask(self, run_id, agent.id, *asks, step=index)
+                known = self.artifacts(store.get(run_id))
+                messages += [{"role": "assistant", "content": response.text},
+                             {"role": "user", "content": f"The {asks[0].replace('_', ' ')} answers:\n{answer}\n\nGo on with your part and return the JSON object with your `artifact`."
+                                                         + (" That was the last question for this step." if exchanges == colleagues.PER_STEP else "")}]
+                continue
             question = reply["question"] if step.may_ask and not resumed else None
             if question or not step.artifact:
                 break
@@ -594,6 +610,11 @@ class PlanningWorkflow:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(artifact, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         return relative
+
+    @staticmethod
+    def _existing(run: RunRecord) -> set[str] | None:
+        """The files of the module a feature extends; None for a new module."""
+        return {f["path"] for f in module_files(Path(run.module_path))} if run.kind == "feature" and run.module_path else None
 
     def _emit(self, run_id: str, event_type: str, data: dict) -> None:
         run = self.orchestrator.store.get(run_id)

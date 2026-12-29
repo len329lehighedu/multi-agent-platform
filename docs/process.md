@@ -14,8 +14,14 @@ gate that the build phase will require.
 | Builder | File structure, engine API, train/test/predict separation, performance; then the code | `design_spec` |
 | Tester | Test cases, edge cases, oracle checks (later: the QA report) | `test_plan` (later `qa_report`) |
 
-Specialists never talk to each other. The Project Manager (orchestrator) passes
-each one only the artifacts it needs, never the chat history.
+The agents are a team. The Project Manager leads: it plans the work, passes accepted artifacts on, reviews the plan against
+the user's own words before anybody approves it, and accepts the finished work by the code, not by anybody's report. A
+specialist whose part depends on a colleague's asks them (`colleagues.py`): the colleague answers, and corrects their own part
+when the question shows that it is wrong. A correction passes the same checks as the part did; after the plan is approved,
+parts are only explained, not changed. When a repair does not help, the Builder can ask in the middle of its work, and before
+the next try the Tester says what the tests should ask for and the Researcher whether the science is right. Every question,
+answer and correction is an event of the run (`team.asked`, `team.answered`) and is shown under Agents. What the Project
+Manager finds missing goes back to the Builder once; what is still missing then is named to the user.
 
 ## Planning phase
 
