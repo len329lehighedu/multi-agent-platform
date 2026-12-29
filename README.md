@@ -153,3 +153,8 @@ var/                      local run state, logs and rollback snapshots (ignored)
 
 Deferred work is tracked in [docs/deferred-decisions.md](docs/deferred-decisions.md).
 
+## Credits
+
+- Icons of the agents, the workspace tabs and the choices: [Diggicons](https://diggicons.devs.dev), adapted from Solar by 480 Design,
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the line width was changed. The GitHub mark is a trademark of GitHub.
+- Font: Hanken Grotesk, SIL Open Font License 1.1 ([details](apps/web/static/fonts/README.md)).

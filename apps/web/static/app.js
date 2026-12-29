@@ -8,6 +8,7 @@ const SPECIALISTS = [
   { id: 'builder', name: 'Module Builder', role: 'System, code, fixes' },
   { id: 'tester', name: 'Tester', role: 'Test plan, evidence' },
 ];
+const AGENT_ICON = { project_manager: 'compass', researcher: 'magnifier', designer: 'palette', builder: 'wrench', tester: 'shield-check' };
 const NAMES = { [HUB.id]: HUB.name, ...Object.fromEntries(SPECIALISTS.map((a) => [a.id, a.name])) };
 const LABELS = { idle: 'Idle', running: 'Working', waiting: 'Needs you', done: 'Done', failed: 'Failed' };
 // Server stage names stay in the data; the console reads them as protocol steps.
@@ -67,49 +68,106 @@ async function api(path, options = {}) {
   return body;
 }
 
+// An agent's face: its icon on a tile in its colour. null for a message that names no agent we know.
+function face(agentId) {
+  if (!AGENT_ICON[agentId]) return null;
+  const tile = el('span', 'face');
+  tile.append(icon(`duo-${AGENT_ICON[agentId]}`));
+  return tile;
+}
+
 /* ---------- graph ---------- */
+// The Project Manager in the middle and the specialists on an orbit around it, clockwise in the order they work. The lines
+// are SVG, the agents HTML; layoutGraph() places both for the room the panel has.
 function buildGraph() {
   const graph = $('#graph');
   graph.replaceChildren();
   state.nodes = {};
   state.edges = {};
-  const hub = { x: 20, y: 178, w: 224, h: 84 };
-  const edgeLayer = svg('g', {}, graph);
-  const nodeLayer = svg('g', {}, graph);
-  const makeNode = (agent, box, badge) => {
-    const group = svg('g', { class: 'node idle', 'data-agent': agent.id }, nodeLayer);
-    svg('rect', { class: 'box', x: box.x, y: box.y, width: box.w, height: box.h, rx: 12 }, group);
+  const lines = svg('svg', { class: 'graph-lines', 'aria-hidden': 'true' }, graph);
+  svg('ellipse', { class: 'orbit' }, lines);
+  // From one specialist to the next; the last one has none: its work goes back to the Project Manager.
+  SPECIALISTS.slice(0, -1).forEach((agent) => {
+    svg('path', { class: 'orbit-arc', 'data-from': agent.id }, lines);
+    svg('path', { class: 'orbit-arrow', d: 'M-4,-5 L3,0 L-4,5', 'data-from': agent.id }, lines);
+  });
+  const makeNode = (agent, order) => {
+    const group = el('div', 'node idle');
+    group.dataset.agent = agent.id;
     // A blue bar runs around the border while this agent's model call is open (see setWorking).
-    svg('rect', { class: 'ring', x: box.x, y: box.y, width: box.w, height: box.h, rx: 12, pathLength: 100, 'aria-hidden': 'true' }, group);
-    svg('circle', { class: 'agent-dot', cx: box.x + 21, cy: box.y + 21, r: 5 }, group);
-    svg('text', { class: 'name', x: box.x + 33, y: box.y + 26 }, group).textContent = agent.name;
-    svg('text', { class: 'role', x: box.x + 16, y: box.y + 43 }, group).textContent = agent.role;
-    const model = svg('text', { class: 'model', x: box.x + 16, y: box.y + 59 }, group);
-    model.textContent = state.models[agent.id] || '';
-    svg('circle', { class: 'dot', cx: box.x + 20, cy: box.y + box.h - 11, r: 4 }, group);
-    const label = svg('text', { class: 'state', x: box.x + 30, y: box.y + box.h - 7 }, group);
-    label.textContent = LABELS.idle;
-    if (badge) {
-      svg('circle', { class: 'badge', cx: box.x + box.w - 18, cy: box.y + 20, r: 11 }, group);
-      svg('text', { class: 'badge-text', x: box.x + box.w - 18, y: box.y + 24 }, group).textContent = badge;
-    }
-    state.nodes[agent.id] = { group, label, model };
+    const line = svg('svg', { class: 'ring-line', 'aria-hidden': 'true' }, group);
+    if (order) svg('rect', { class: 'ring', width: '100%', height: '100%', rx: 16, pathLength: 100 }, line);
+    else svg('circle', { class: 'ring', cx: '50%', cy: '50%', r: '50%', pathLength: 100 }, line);
+    const text = el('div', 'node-text');
+    const model = el('span', 'model', state.models[agent.id] || '');
+    const label = el('span', 'state', LABELS.idle);
+    text.append(el('strong', 'name', agent.name), el('span', 'role', agent.role), model, label);
+    group.append(face(agent.id), text);
+    if (order) group.append(el('span', 'badge', String(order)));
+    else group.classList.add('hub');
+    graph.append(group);
+    state.nodes[agent.id] = { group, label, model, status: 'idle', hub: !order };
   };
-  makeNode(HUB, hub);
+  makeNode(HUB);
   SPECIALISTS.forEach((agent, index) => {
-    const box = { x: 436, y: 12 + index * 108, w: 224, h: 84 };
-    const cy = box.y + box.h / 2;
-    const d = `M${hub.x + hub.w},${hub.y + hub.h / 2} C 340,${hub.y + hub.h / 2} 340,${cy} ${box.x},${cy}`;
-    state.edges[agent.id] = svg('path', { class: 'edge', d }, edgeLayer);
-    makeNode(agent, box, String(index + 1));
+    const edge = svg('path', { class: 'edge' }, lines);
+    state.edges[agent.id] = edge;
+    svg('circle', { class: 'packet', r: 4.5 }, lines); // travels along the line while work is handed over
+    makeNode(agent, index + 1);
+  });
+  layoutGraph();
+}
+
+function layoutGraph() {
+  const graph = $('#graph');
+  const width = graph.clientWidth;
+  if (!width) return; // the tab is hidden; the observer calls again when it opens
+  const stacked = width < 600;
+  graph.classList.toggle('stacked', stacked);
+  if (stacked) return; // CSS puts the agents under each other
+  const height = graph.clientHeight;
+  graph.style.setProperty('--k', Math.min(1.4, Math.max(0.9, Math.min(width / 800, height / 620))).toFixed(3));
+  const [cx, cy] = [width / 2, height / 2];
+  const card = state.nodes[SPECIALISTS[0].id].group;
+  const hub = state.nodes[HUB.id].group;
+  const [w, h, gap] = [card.offsetWidth, card.offsetHeight, 22];
+  const [rx, ry] = [cx - gap, cy - gap];
+  // On the orbit, as far into the corners as the cards fit.
+  const dx = Math.min(rx * Math.SQRT1_2, cx - w / 2 - gap);
+  const dy = Math.min(ry * Math.sqrt(1 - (dx / rx) ** 2), cy - h / 2 - gap);
+  const spots = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [cx + x * dx, cy + y * dy]);
+  const place = (node, [x, y]) => { node.style.left = `${x}px`; node.style.top = `${y}px`; };
+  place(hub, [cx, cy]);
+  const orbit = graph.querySelector('.orbit');
+  Object.entries({ cx, cy, rx, ry }).forEach(([name, value]) => orbit.setAttribute(name, value));
+  SPECIALISTS.forEach((agent, index) => {
+    const [x, y] = spots[index];
+    place(state.nodes[agent.id].group, [x, y]);
+    // A slight bend, the same way round for all four, so the lines turn with the orbit.
+    const bend = 0.16;
+    const d = `M${cx},${cy} Q${(cx + x) / 2 - (y - cy) * bend},${(cy + y) / 2 + (x - cx) * bend} ${x},${y}`;
+    const edge = state.edges[agent.id];
+    edge.setAttribute('d', d);
+    edge.nextElementSibling.style.offsetPath = `path("${d}")`;
+    if (index === SPECIALISTS.length - 1) return;
+    const [nx, ny] = spots[index + 1];
+    graph.querySelector(`.orbit-arc[data-from=${agent.id}]`).setAttribute('d', `M${x},${y} A${rx},${ry} 0 0 1 ${nx},${ny}`);
+    const [ax, ay, turn] = [[cx, cy - ry, 0], [cx + rx, cy, 90], [cx, cy + ry, 180]][index];
+    graph.querySelector(`.orbit-arrow[data-from=${agent.id}]`).setAttribute('transform', `translate(${ax},${ay}) rotate(${turn})`);
   });
 }
 
 function setNode(id, status, text) {
   const node = state.nodes[id];
   if (!node) return;
-  node.group.setAttribute('class', `node ${status}${node.working ? ' working' : ''}`);
+  node.status = status;
+  node.group.className = `node ${status}${node.hub ? ' hub' : ''}${node.working ? ' working' : ''}`;
   node.label.textContent = text || LABELS[status];
+  // The orbit fills in as the work moves on to the next specialist.
+  SPECIALISTS.slice(0, -1).forEach((agent, index) => {
+    const passed = state.nodes[agent.id].status === 'done' && state.nodes[SPECIALISTS[index + 1].id].status !== 'idle';
+    document.querySelectorAll(`#graph [data-from=${agent.id}]`).forEach((part) => part.classList.toggle('passed', passed));
+  });
 }
 
 // Working: between the agent's agent.started and its agent.completed or agent.failed. A briefed or
@@ -298,6 +356,8 @@ function addMessage(message) {
   if (message.role !== 'user') item.dataset.agent = message.agent_id || '';
   // Your own words stay verbatim; agent text gets its structure back.
   const body = message.role === 'user' ? el('div', '', message.content) : renderMarkdown(message.content);
+  const drawn = message.role !== 'user' && face(message.agent_id);
+  if (drawn) who.prepend(drawn);
   item.append(who, body);
   $('#messages').append(item);
   $('#messages').scrollTop = $('#messages').scrollHeight;
@@ -3475,6 +3535,7 @@ async function init() {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('#composer').requestSubmit();
   });
   buildGraph();
+  new ResizeObserver(layoutGraph).observe($('#graph'));
   const params = new URLSearchParams(location.search);
   const projectId = params.get('project');
   const runId = params.get('run');
