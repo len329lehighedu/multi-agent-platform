@@ -10,12 +10,13 @@ app embedded in <head> or equations left as raw $...$):
 - module_tabs.py         finds the tabs (`tabs/*_tab.py`) and puts them in the app, so a new tab is a new file
 
 The platform writes a kit file only when the module refers to it (index.html extends base.html,
-a tab imports module_theme) and never replaces an existing one, so an uploaded module with its
-own design is left alone.
+a tab imports module_theme) and never replaces one somebody edited, so an uploaded module with its
+own design is left alone (`newer_theme` is the one replacement).
 """
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 BASE_HTML = r"""<!DOCTYPE html>
@@ -286,6 +287,28 @@ def build_tabs(engine, storage) -> Tabs:
 '''
 
 KIT_FILES = {"templates/base.html": BASE_HTML, "static/css/module.css": MODULE_CSS, "module_theme.py": MODULE_THEME, "module_tabs.py": MODULE_TABS}
+
+
+# Every module_theme.py this kit wrote before the present one (sha256 of the text with LF ends). When MODULE_THEME changes, add
+# the hash it had: tests/test_design_kit_versions.py says so and prints it.
+EARLIER_THEMES = {
+    "4200bb6844c25792", "8473830cc270cb38", "1adef48cfd2189a4", "9b78a4c85ee57bb8",
+}
+
+
+def fingerprint(text: str) -> str:
+    return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()[:16]
+
+
+def newer_theme(module: Path) -> str | None:
+    """The present module_theme.py for a module that still has an earlier one nobody edited, else None.
+
+    The Builder may not write this file, so a layout fault that lives in it could never be repaired: two paid fixes of a live
+    module's tab changed nothing, because its theme was from before the one that lets tabs shrink (2026-12-28)."""
+    path = Path(module) / "module_theme.py"
+    if path.is_file() and fingerprint(path.read_text(encoding="utf-8", errors="replace")) in EARLIER_THEMES:
+        return MODULE_THEME
+    return None
 
 
 def wanted(module: Path) -> list[str]:

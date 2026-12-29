@@ -2226,11 +2226,19 @@ class ModuleBuilder:
         fixed: list[str] = []
         designer_issues: list[dict] = []
         pending: dict | None = None
-        for round_number in range(1, VISUAL_ROUNDS + 2):
+
+        def look() -> dict:
             try:
-                shots = self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [t["title"] for t in ui.get("tabs", [])])
+                return self.screenshots(run, Path(run.workspace_path) / "artifacts" / "screens", [t["title"] for t in ui.get("tabs", [])])
             except Exception as error:  # the review is an extra; a broken browser never fails a build
-                shots = {"error": str(error)}
+                return {"error": str(error)}
+
+        for round_number in range(1, VISUAL_ROUNDS + 2):
+            shots = look()
+            if round_number == 1 and not shots.get("error") and layout_problems(shots.get("layout") or {}):
+                newer = self._newer_theme(run_id, module, known, checks_result)
+                if newer:
+                    checks_result, shots = newer, look()
             if shots.get("error"):
                 self._step_snapshot(self.store.get(run_id)).clear()  # nothing to judge the last fix by: it stands
                 self._emit(run_id, "visual.skipped", {"reason": str(shots["error"])[:300]})
@@ -2279,6 +2287,25 @@ class ModuleBuilder:
         if not fixed:
             return checks_result, "Visual review: the page and every tab look as designed.", []
         return checks_result, f"Visual review: {len(fixed)} issue(s) found and fixed (" + "; ".join(fixed[:3]) + ").", []
+
+    def _newer_theme(self, run_id: str, module: Path, known: dict, checks_result: dict) -> dict | None:
+        """Bring an unedited earlier module_theme.py up to date when the browser measured a layout fault; the new checks result, or None
+        when there is nothing to do or the module does worse with it (then the file is put back)."""
+        text = design_kit.newer_theme(module)
+        if text is None:
+            return None
+        self._step_snapshot(self.store.get(run_id)).begin({"why": "plot style file"})
+        self._apply(run_id, module, {"files": [{"path": "module_theme.py", "content": text}],
+                                     "notes": "The module had an earlier version of the platform's plot style file, which does not let tabs shrink with the "
+                                              "window. Nobody had edited it, so the present version replaces it."}, "plot style file")
+        result = self._without_tests(run_id, module, self._checked(module, known))
+        self._emit(run_id, "build.checks", {"label": "plot style file", "round": 0, **_event(result), "counts": _counts(result.get("tests", []))})
+        before = set() if checks_result["passed"] else set().union(*failing_names(checks_result))
+        if result["passed"] or (before and self._no_worse(result, before)):
+            self._step_snapshot(self.store.get(run_id)).clear()
+            return result
+        self._restore(self.store.get(run_id), "the newer plot style file broke the checks", step=True)
+        return None
 
     @staticmethod
     def broke_in_browser(before: dict, after: dict) -> str | None:

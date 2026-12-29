@@ -118,9 +118,11 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
   equation, figure, callout, table, questions) and `module_theme.py` (Bokeh theme, layout sizes and one
   colour per meaning: train, validation, truth, prediction). A new module's `index.html` must extend
   `base.html` and its sections may not carry `<style>` or `<script>`; the platform writes a kit file only
-  when the module refers to it and never replaces one, so an uploaded module keeps its own design.
+  when the module refers to it and never replaces one somebody edited, so an uploaded module keeps its own design. An
+  earlier `module_theme.py` nobody edited is brought up to date when the browser measures a layout fault: the Builder may
+  not write that file, so a fault in it could not be repaired any other way.
 - `flask_app.py`, `command.txt` and the design kit are boilerplate: the platform writes them when a module with a page
-  lacks them (no tokens, never wrong) and never overwrites existing ones. Run directly, the platform's
+  lacks them (no tokens, never wrong) and never overwrites ones somebody edited. Run directly, the platform's
   `flask_app.py` also starts the Bokeh server on a free port, opens the browser, and stops the server on
   Ctrl+C, a kill or a closed terminal: one command starts the module.
 - The module runs with its own interpreter: a `.venv` in the folder or its parent, else the platform's,
