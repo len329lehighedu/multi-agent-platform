@@ -705,6 +705,11 @@ def register_parts(file_set: dict, ui: dict | None, module: Path) -> list[str]:
                 files[path]["content"] = current(path)[:line.end()] + f'"order": {old.group(1) if old else order}, ' + current(path)[line.end():]
                 changed.append(f"{path}: takes its place in the plan's order")
     index = "templates/index.html"
+    had = SECTION_LIST.search((module / index).read_text(encoding="utf-8", errors="replace")) if index in files and (module / index).is_file() else None
+    extends = re.search(r"\{%-?\s*extends[^%]*%\}", current(index))
+    if had and extends and not SECTION_LIST.search(current(index)):  # without its list the page has no menu at all
+        files[index]["content"] = current(index)[:extends.end()] + "\n" + had[0] + current(index)[extends.end():]
+        changed.append(f"{index}: keeps the list of its sections")
     listed = SECTION_LIST.search(current(index))
     folder = module / "templates" / "fragment"
     orders = {p.name: int(m.group(1)) for p in (folder.glob("*.html") if folder.is_dir() else [])

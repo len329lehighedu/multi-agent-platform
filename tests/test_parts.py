@@ -124,6 +124,16 @@ class PartsTests(unittest.TestCase):
         self.assertIn('TAB = {"order": 10, "title": "Stepping"}', by_path["tabs/stepping_tab.py"])
         self.assertIn("TAB = {'title': 'Growth', 'order': 70}", by_path["tabs/growth_tab.py"])
 
+    def test_a_rewritten_page_keeps_its_menu(self):
+        """Live (2026-12-28): asked for a dark page, the Builder wrote index.html anew, and the menu of eight sections was gone."""
+        (self.module / "templates").mkdir(parents=True, exist_ok=True)
+        (self.module / "templates" / "index.html").write_text('{% extends "base.html" %}\n{% set sections = [("storyline", "About"), ("questions", "Questions")] %}\n')
+        made = files(items={"templates/index.html": '{% extends "base.html" %}\n{% block head %}<style>body { color: white }</style>{% endblock %}\n'})
+        artifacts.register_parts(made, None, self.module)
+        text = made["files"][0]["content"]
+        self.assertTrue(text.startswith('{% extends "base.html" %}\n{% set sections = [("storyline", "About"), ("questions", "Questions")] %}'), text)
+        self.assertIn("color: white", text)
+
     def test_the_kit_is_nobodys_to_change(self):
         self.first_version()
         made = files(items={"module_tabs.py": "changed", "tabs/cv_tab.py": tab("cv"), "module_theme.py": "changed"})

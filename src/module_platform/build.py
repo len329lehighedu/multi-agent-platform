@@ -1952,8 +1952,8 @@ class ModuleBuilder:
         pages = checks.tidy_pages(reply["artifact"])
         if pages:
             self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: powers and prices written as text" for path in pages]})
-        if run.kind in ("module", "feature") and kind != "revision":
-            registered = checks.register_parts(reply["artifact"], known.get("ui_spec"), self.module_dir(run))
+        if run.kind in ("module", "feature"):  # a change made in chat adds no parts, but may rewrite the page that lists them
+            registered = checks.register_parts(reply["artifact"], known.get("ui_spec") if kind != "revision" else None, self.module_dir(run))
             if registered:
                 self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": registered[:12]})
         run = self.store.get(run_id)
@@ -2927,7 +2927,8 @@ class ModuleBuilder:
                 raise
             self._emit(run_id, "build.files_read", {"paths": [], "reason": f"file choice failed ({str(error)[:200]}); reading the required files"})
             picked = set()
-        chosen = (picked | {p for p in (must or set()) if p in existing})
+        # The page itself is always shown: written anew unread, it lost its title and the list of its sections (live, 2026-12-28).
+        chosen = (picked | {p for p in {*(must or set()), "templates/index.html"} if p in existing})
         block, total = [], 0
         for path in sorted(chosen):
             file = module / path
