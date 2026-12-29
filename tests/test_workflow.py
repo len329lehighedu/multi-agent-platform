@@ -178,8 +178,8 @@ class WorkflowTests(Helpers):
         tidied = [change for e in done["events"] if e["type"] == "artifact.tidied" for change in e["data"]["changes"]]
         self.assertEqual(tidied, ["added the file tabs/predict_tab.py", "case T2: layer 'unit' -> 'engine'"])
 
-    def test_second_failure_ends_the_run(self):
-        provider = Tweaked(("tester", lambda data: data["artifact"].update(oracle_checks=[])), repeat_bad=True)
+    def test_an_artifact_without_its_essential_part_ends_the_run_after_every_retry(self):
+        provider = Tweaked(("tester", lambda data: data["artifact"].update(cases=[])), repeat_bad=True)
         _, _, done = self.run_to_end(provider)
 
         self.assertEqual(done["status"], "failed")

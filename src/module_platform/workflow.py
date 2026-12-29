@@ -2,9 +2,11 @@
 
 The Project Manager orchestrates; specialists never talk to each other. Each step
 hands a task to one agent, which returns a schema-validated artifact. Deterministic
-checks (schema, cross-artifact consistency) run in code; a failure triggers one
-targeted repair request, and a second failure ends the run. Downstream agents
-receive artifacts, not chat history.
+checks (schema, cross-artifact consistency) run in code; a failure triggers a
+targeted repair request, then fresh attempts. An artifact that still fails is made
+usable by code where it can be (usable.py) and accepted with open remarks; only one
+that lacks something essential ends the run. Downstream agents receive artifacts,
+not chat history.
 
 A run created with a guided setup first agrees on a brief with the user (brief.py) and
 plans from it.
@@ -16,8 +18,10 @@ a plan only: no agent writes code or runs tools yet.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import json
+import re
 import time
 from pathlib import Path
 from threading import Condition, Thread
@@ -27,6 +31,7 @@ from . import brief as setup
 from . import gitinfo
 from . import healing
 from . import history
+from . import usable
 from .recovery import retry_note
 from .artifacts import ArtifactSchemas
 from .domain import Message, RunRecord, RunStage, RunStatus
@@ -48,7 +53,7 @@ Reply with one JSON object and nothing else:
 """
 
 SIZES_NOTE = ("These plots have no entry in `magnitudes`, so a curve of the right shape but the wrong size would pass. For each give "
-              "{plot, case_id, at, expected, tolerance}, the case that pins its value at a known point, or {plot, skip_reason}. "
+              "{plot, case_id, at, expression, expected, tolerance}, the case that pins its value at a known point (`expression` is the formula with its numbers, worked out by the platform), or {plot, skip_reason}. "
               "It guards against a value ten times off, so the tolerance is wide (within a factor of two, or 20%), never tight agreement of two different methods: ")
 
 
@@ -81,7 +86,11 @@ STEPS = (
 
 
 class ArtifactRejected(RuntimeError):
-    pass
+    """An artifact that still fails its checks. `usable`: (the reply with the artifact made usable, what stays open), if it can be."""
+
+    def __init__(self, message: str, usable: tuple[dict, list[str]] | None = None):
+        super().__init__(message)
+        self.usable = usable
 
 
 def condense(name: str, artifact: dict) -> dict:
@@ -129,7 +138,30 @@ def parse_agent_reply(response) -> dict:
         "question": str(question).strip() if question else None,
         "summary": str(data.get("handoff_summary") or data["message"]).strip()[:400],
         "artifact": data.get("artifact"),
+        "changed_criteria": data.get("changed_criteria"),
     }
+
+
+def _answered(run: RunRecord) -> list[tuple[str, Message]]:
+    """What the agents asked while planning, each with the person's answer. The question is the whole message they read: a
+    recommendation often stands before the question itself."""
+    messages, last, asked, found = {m.id: m for m in run.messages}, None, None, []
+    for event in run.events:
+        if event.type == "question.asked":
+            question = str(event.data.get("question", ""))
+            asked = last.content if last and last.content.endswith(question) else question
+        elif event.type == "message.created" and (message := messages.get(event.data.get("message_id"))):
+            if message.role == "agent":
+                last = message
+            elif asked and message.role == "user":
+                found.append((asked, message))
+                asked = None
+    return found
+
+
+CHANGED_CRITERIA = ("If the answer changes an acceptance criterion of the task_spec, also return a top-level field `changed_criteria`: "
+                    '[{"criterion_id": "AC1", "statement": "the whole new statement, with the numbers agreed", "why": "one sentence"}]. '
+                    "Only what the answer changes, nothing else.")
 
 
 def _add_usage(total: dict, usage: dict) -> None:
@@ -244,7 +276,68 @@ class PlanningWorkflow:
             self._lock.notify_all()
 
     def artifacts(self, run: RunRecord) -> dict[str, dict]:
-        return {e.data["name"]: e.data["artifact"] for e in run.events if e.type == "artifact.accepted"}
+        """The accepted artifacts, with every criterion as it reads now. The accepted event is history and stays as it was."""
+        found, changed = {}, {}
+        for event in run.events:
+            if event.type == "artifact.accepted":
+                found[event.data["name"]] = event.data["artifact"]
+                if event.data["name"] == "task_spec":
+                    changed = {}
+            elif event.type == "criterion.changed":
+                changed[event.data["criterion_id"]] = event.data
+        if changed and "task_spec" in found:
+            task = found["task_spec"] = deepcopy(found["task_spec"])
+            for criterion in task.get("acceptance_criteria", []):
+                if criterion.get("id") in changed:
+                    change = changed[criterion["id"]]
+                    criterion.pop("quote", None)
+                    # What a person agreed to is theirs, word for word; what an agent corrected stays an estimate.
+                    criterion.update(statement=change["statement"], **({"source": "planner"} if self._is_agent(change.get("by"))
+                                                                       else {"source": "user", "quote": change.get("quote") or change["statement"]}))
+        return found
+
+    def _is_agent(self, name) -> bool:
+        return name in self.orchestrator.agents.ids()
+
+    def amend_criterion(self, run_id: str, criterion_id: str, statement: str, why: str, by: str, quote: str = "") -> RunRecord:
+        """Change what a criterion says from now on; everything that reads `artifacts` follows. `by` is the person who agreed
+        (their numbers then bind the Builder) or the id of the agent that corrected an estimate. `quote`: the words the person
+        agreed to, when that was not the whole statement."""
+        run, statement = self.orchestrator.store.get(run_id), " ".join(str(statement or "").split())
+        criterion = next((c for c in self.artifacts(run).get("task_spec", {}).get("acceptance_criteria", []) if c.get("id") == criterion_id), None)
+        if criterion is None:
+            raise ValueError(f"this plan has no criterion {criterion_id}")
+        if not statement:
+            raise ValueError("write what the criterion should say")
+        if statement == criterion.get("statement"):
+            return run
+        run.append_event("criterion.changed", {"criterion_id": criterion_id, "before": criterion.get("statement", ""), "statement": statement,
+                                               "why": str(why or "").strip()[:600], "by": by, **({"quote": quote} if quote else {})})
+        return self.orchestrator.store.save(run)
+
+    def edit_criterion(self, run_id: str, criterion_id: str, statement: str) -> RunRecord:
+        """The person rewords a criterion in the plan before approving it: no model call, and it counts as theirs."""
+        self.claim(run_id)
+        try:
+            run = self.orchestrator.store.get(run_id)
+            types = {e.type for e in run.events}
+            if "plan.ready" not in types or "plan.approved" in types:
+                raise ValueError("a criterion can be changed while the plan waits for your approval")
+            changes = len(run.events)
+            run = self.amend_criterion(run_id, criterion_id, statement[:1000], "changed by the person in the plan", run.created_by)
+            if len(run.events) > changes:
+                run.append_message(Message.create("agent", f"{criterion_id} now reads: {run.events[-1].data['statement']}\n\nThis replaces what the plan above "
+                                                           "says about it, and the module is built and tested against it.", agent_id=MANAGER))
+                run = self.orchestrator.store.save(run)
+            return run
+        finally:
+            self.release(run_id)
+
+    def decisions(self, run: RunRecord) -> list[str]:
+        """What the person decided on the way, for every later step and for the build."""
+        return ([f"You were asked: {asked} The person answered: {message.content}" for asked, message in _answered(run)]
+                + [f"The person changed {e.data['criterion_id']} from \"{e.data['before']}\" to \"{e.data['statement']}\". An older number elsewhere in the plan no longer counts."
+                   for e in run.events if e.type == "criterion.changed" and not self._is_agent(e.data.get("by"))])
 
     def decisions(self, run: RunRecord) -> list[str]:  # STUB until fix/planning is merged
         return []
@@ -277,13 +370,20 @@ class PlanningWorkflow:
 
     def _run_healing(self, run_id: str, index: int, step: Step) -> bool:
         """Run a step; when its answer is rejected even after its repair, or the call fails in a way a new try can get past,
-        run it once more on its own with a fresh conversation that says what went wrong. The developer never has to retry."""
+        run it once more on its own with a fresh conversation that says what went wrong. The developer never has to retry.
+        When the last try fails too, the best answer so far is used if it can be, with what is open said in the plan."""
+        best = None
         for turn in range(healing.AUTO_RETRIES + 1):
             try:
                 return self._run_step(run_id, index, step)
             except Exception as error:
+                found = getattr(error, "usable", None)
+                if found and (best is None or len(found[1]) <= len(best[1])):
+                    best = found
                 if turn == healing.AUTO_RETRIES or not healing.retryable(error):
-                    raise
+                    if best is None:
+                        raise
+                    return self._finish_step(run_id, index, step, best[0], notes=best[1])
                 self._emit(run_id, "workflow.retried", {"step": index, "agent_id": step.agent_id, "auto": True,
                                                         "error": str(error)[:400], **({"note": healing.note(error)} if healing.note(error) else {})})
                 healing.pause(error, turn)
@@ -323,7 +423,7 @@ class PlanningWorkflow:
         if existing is None and run.module_path:
             prefix += provided_files_note(Path(run.module_path), provided_files(run))
         prefix += retry_note(run, index)
-        messages = [{"role": "user", "content": prefix + self._feature_note(run, existing) + self._context(run, step, resumed, known)}]
+        messages = [{"role": "user", "content": prefix + self._feature_note(run, existing) + self._context(run, step, resumed, known, self.decisions(run))}]
         usage: dict = {}
         started = time.monotonic()
         attempts = 0
@@ -399,21 +499,34 @@ class PlanningWorkflow:
             if attempts >= 2:
                 # The calls were paid for even though the step failed: record them so usage reports match the spend.
                 self._emit(run_id, "agent.billed", {"agent_id": agent.id, "step": index, "usage": usage, "outcome": "rejected"})
-                raise ArtifactRejected(f"{step.artifact} rejected after repair: {'; '.join(errors[:3])}")
+                raise ArtifactRejected(f"{step.artifact} rejected after repair: {'; '.join(errors[:3])}", self._usable(run, step, reply, known, existing, chosen))
             messages += [
                 {"role": "assistant", "content": response.text},
                 {"role": "user", "content": "The artifact failed these checks. Return the full corrected JSON object.\n- " + "\n- ".join(errors[:8] + ([sizes] if sizes else []))},
             ]
-        latency_ms = int((time.monotonic() - started) * 1000)
+        return self._finish_step(run_id, index, step, reply, question, usage=usage, attempts=attempts, latency_ms=int((time.monotonic() - started) * 1000))
 
+    def _finish_step(self, run_id: str, index: int, step: Step, reply: dict, question: str | None = None, notes: list[str] = (), **cost) -> bool:
+        """Record a step's answer: its message, and its artifact or the question it asks. Returns True when the run pauses.
+        `notes`: what is still open in an artifact that was accepted although it failed a check."""
+        store, agent = self.orchestrator.store, self.orchestrator.agents.get(step.agent_id)
+        run = store.get(run_id)
+        known = self.artifacts(run)
+        if step.artifact == "task_spec" and isinstance(reply["artifact"], dict) and not question:
+            setup.mark_sources(reply["artifact"], setup.persons_words(run))
+        if not question and "task_spec" in known:
+            self._apply_answer(run, index, known["task_spec"], reply.get("changed_criteria"))
+            run = store.get(run_id)
+            known = self.artifacts(run)
         if step.artifact == "test_plan" and isinstance(reply["artifact"], dict):
             reply["artifact"].setdefault("magnitudes", [])
         text = reply["message"] + (f"\n\n{question}" if question else "")
         if step.artifact == "project_plan":
-            text += "\n\n" + checks.render_plan(known["task_spec"], reply["artifact"], checks.magnitude_lines(known.get("ui_spec"), known["test_plan"]))
-        run = store.get(run_id)
+            text += "\n\n" + checks.render_plan(known["task_spec"], reply["artifact"], checks.magnitude_lines(known.get("ui_spec"), known["test_plan"]),
+                                               [note for e in run.events if e.type == "artifact.accepted_with_notes" for note in e.data["notes"]] + list(notes))
         run.append_message(Message.create("agent", text, agent_id=agent.id))
-        run.append_event("agent.completed", {"agent_id": agent.id, "step": index, "artifact": step.artifact, "latency_ms": latency_ms, "usage": usage, "attempts": attempts})
+        run.append_event("agent.completed", {"agent_id": agent.id, "step": index, "artifact": step.artifact,
+                                             **{"latency_ms": 0, "usage": {}, "attempts": 0, **cost}})  # calls of a rejected answer are already billed
         if question:
             run.append_event("question.asked", {"agent_id": agent.id, "step": index, "question": question})
             run.status = RunStatus.AWAITING_USER
@@ -425,14 +538,54 @@ class PlanningWorkflow:
             path.write_text(json.dumps(reply["artifact"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             run.append_event("artifact.accepted", {"agent_id": agent.id, "name": step.artifact, "step": index,
                                                    "path": f"artifacts/{step.artifact}.json", "summary": reply["summary"], "artifact": reply["artifact"]})
+        if notes:
+            run.append_event("artifact.accepted_with_notes", {"agent_id": agent.id, "name": step.artifact, "step": index, "notes": list(notes)})
         if step.artifact == "project_plan":
             run.append_event("plan.ready", {"plan": reply["artifact"], "built": False})
-        if delegated:
+        if step.agent_id != MANAGER:
             run.append_event("handoff.returned", {"from": agent.id, "to": MANAGER, "summary": reply["summary"]})
         store.save(run)
         return False
 
     # -- helpers -----------------------------------------------------------
+
+    def _usable(self, run: RunRecord, step: Step, reply: dict, known: dict, existing: set[str] | None, agreed: dict | None) -> tuple[dict, list[str]] | None:
+        """A rejected answer made usable by code, with what stays open in plain words; None when something essential is missing."""
+        try:
+            found = usable.settle(step.artifact, reply["artifact"], self.schemas.schema(step.artifact), known, existing, run.goal,
+                                  f"{entry_stem(Path(run.module_path).name if run.module_path else 'Module')}.py")
+            if found is None:
+                return None
+            artifact, notes = found
+            if step.artifact == "task_spec" and agreed:
+                setup.link_features(agreed, artifact)
+                setup.add_criteria(agreed, artifact)
+            notes += [usable.remark(error) for error in self._consistency(step, artifact, known, existing)]
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):  # too far off to use: another try, or the hint card
+            return None
+        return {**reply, "artifact": artifact, "message": reply["message"][:2000] or f"Here is {step.artifact}."}, notes
+
+    def _apply_answer(self, run: RunRecord, index: int, task: dict, changes) -> None:
+        """Write what the person's answer changed into the criteria. The agent that asked says what it is; code checks that the
+        answer was about it, so a number the person gave is never moved on the side."""
+        answered = _answered(run)
+        if not isinstance(changes, list) or not answered or not any(e.type == "question.answered" and e.data.get("step") == index for e in run.events):
+            return
+        asked, answer = answered[-1]
+        talked = f"{asked} {answer.content}"
+        criteria = {c["id"]: c for c in task["acceptance_criteria"]}
+        for change in changes:
+            if not isinstance(change, dict) or change.get("criterion_id") not in criteria or not isinstance(change.get("statement"), str) or not change["statement"].strip():
+                continue
+            before = criteria[change["criterion_id"]]
+            old, new, said = checks.binding_numbers(before), checks.statement_numbers(change["statement"]), checks.said_numbers(talked)
+            if old - new and not (new <= old | said and (before["id"] in talked or old - new <= said)):
+                continue
+            # Only what was new in the question was agreed to: an estimate it repeats ("within 1e-6") stays an estimate.
+            fresh = new - checks.statement_numbers(before["statement"])
+            agreed = [s for s in re.split(r"(?<=[.!?;])\s+|\n", asked) if checks.said_numbers(s) & fresh]
+            self.amend_criterion(run.id, before["id"], change["statement"], str(change.get("why") or f"answered: {answer.content[:200]}"),
+                                 run.created_by, quote=" ... ".join(filter(None, [before.get("quote"), *agreed, answer.content])))
 
     def _keep_rejected(self, run_id: str, name: str, attempt: int, artifact) -> str:
         """Keep a rejected artifact in the run's records, so a recurring rejection can be read and turned into a skill rule."""
@@ -452,8 +605,10 @@ class PlanningWorkflow:
             return [f"artifact: a {step.artifact} object is required (your reply was not one JSON object with an `artifact` field; "
                     "reply with the JSON object only, no text around it)"]
         errors = self.schemas.validate(step.artifact, artifact)
-        if errors:
-            return errors
+        return errors or self._consistency(step, artifact, known, existing)
+
+    @staticmethod
+    def _consistency(step: Step, artifact: dict, known: dict[str, dict], existing: set[str] | None) -> list[str]:
         task, brief = known.get("task_spec"), known.get("research_brief")
         if step.artifact == "research_brief":
             return checks.check_research(task, artifact)
@@ -507,12 +662,15 @@ class PlanningWorkflow:
         return paused[-1].data if paused else None
 
     @staticmethod
-    def _context(run: RunRecord, step: Step, resumed: bool, known: dict[str, dict]) -> str:
-        users = [m.content for m in run.messages if m.role == "user"]
+    def _context(run: RunRecord, step: Step, resumed: bool, known: dict[str, dict], decisions: list[str] = ()) -> str:
+        answers = {message.id for _, message in _answered(run)}  # an answer without its question says nothing: `decisions` has both
+        users = [m.content for m in run.messages if m.role == "user" and m.id not in answers]
         parts = [f"Goal: {run.goal}", "User messages:\n" + "\n".join(f"- {text}" for text in users)]
         agreed = setup.confirmed(run)
         if agreed:
             parts.append(setup.compact(agreed))
+        if decisions:
+            parts.append("Decided with the person. Where an artifact below says otherwise, this counts:\n" + "\n".join(f"- {d}" for d in decisions))
         for name in step.needs:
             artifact = condense(name, known[name]) if step.digest else known[name]
             parts.append(f"{name} (accepted):\n{json.dumps(artifact, separators=(',', ':'))}")
@@ -520,7 +678,7 @@ class PlanningWorkflow:
         if step.may_ask and agreed and not resumed:
             parts.append(setup.ASK_ONLY_CONFLICTS)
         elif step.may_ask:
-            parts.append("The user has answered your question; do not ask another. Set question to null and return the artifact." if resumed
+            parts.append("The user has answered your question; do not ask another. Set question to null and return the artifact." + (f" {CHANGED_CRITERIA}" if "task_spec" in known else "") if resumed
                          else f"Ask the user exactly one question (and set artifact to null) only if {step.ask_about or 'one decision would materially change the data source, required output or an acceptance criterion'}. Give the reason and your recommended answer in the question. Otherwise set question to null and return the artifact.")
         else:
             parts.append("Set question to null.")

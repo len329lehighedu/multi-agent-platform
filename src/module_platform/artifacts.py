@@ -13,6 +13,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from .formula import evaluate
+
 MAX_PLOTS_PER_TAB = 5
 _TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
 
@@ -24,6 +26,9 @@ class ArtifactSchemas:
     @classmethod
     def load(cls, root: Path) -> "ArtifactSchemas":
         return cls({p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(Path(root).glob("*.json"))})
+
+    def schema(self, name: str) -> dict:
+        return self._schemas[name]
 
     def names(self) -> tuple[str, ...]:
         return tuple(self._schemas)
@@ -234,7 +239,8 @@ def check_test_plan(task_spec: dict, brief: dict, plan: dict) -> list[str]:
             errors.append(f"no test case covers {cid}")
     if not any(case["edge_case"] for case in plan["cases"]):
         errors.append("cases: at least one edge case is required")
-    if not plan["oracle_checks"]:
+    # A change to the look of a page has no science to check: asking for an oracle there made agents invent one.
+    if not plan["oracle_checks"] and any(c.get("verification") == "scientific_oracle" for c in task_spec.get("acceptance_criteria", [])):
         errors.append("oracle_checks: at least one independent oracle check is required")
     return errors
 
@@ -245,6 +251,30 @@ IMAGE_KINDS = re.compile(r"image|heat.?map|matrix|raster|picture", re.I)
 
 def _pins_a_size(entry: dict, cases: set[str]) -> bool:
     return entry.get("case_id") in cases and str(entry.get("expected") if entry.get("expected") is not None else "").strip() != ""
+
+
+def fill_size(entry: dict) -> str | None:
+    """Work out a plot's size from its `expression` and write it as `expected`. A live plan (2026-12-28) had Earth's range,
+    40.7 m, for a throw on Jupiter, where it is 16.1 m: a correct module would have failed that test. A formula that cannot be
+    worked out is dropped. Returns what was corrected, for the run's records."""
+    if "expression" not in entry:
+        return None
+    value, given = evaluate(entry["expression"]), entry.get("expected")
+    if value is None:
+        return f"{entry['plot']}: dropped a formula that cannot be worked out ({entry.pop('expression')[:80]})"
+    value = float(f"{value:.10g}")
+    try:
+        number, numbers = float(given), []
+    except (TypeError, ValueError):
+        number, numbers = None, [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", str(given or ""))]
+
+    def close(n: float) -> bool:
+        return abs(n - value) <= 0.02 * abs(value) or (n == 0 and abs(value) < 1e-12)  # sin(pi) is not exactly 0
+
+    if number == 0 and close(number) or any(map(close, numbers)):
+        return None  # right as it is; words such as "about 16.1 m" stay
+    entry["expected"] = value
+    return None if given is None or (number is not None and close(number)) else f"{entry['plot']}: expected {str(given)[:60]} -> {value:g} ({entry['expression'][:80]})"
 
 
 def unchecked_magnitudes(ui: dict | None, plan: dict, qa: dict | None = None) -> list[tuple[str, str]]:
@@ -300,12 +330,26 @@ def check_plan(task_spec: dict, brief: dict, plan: dict) -> list[str]:
     return errors
 
 
-def render_plan(task_spec: dict, plan: dict, unchecked: list[str] = ()) -> str:
-    """Deterministic, user-facing rendering of the project plan (no model tokens)."""
+def whose(criterion: dict) -> str:
+    """Who a criterion comes from, in words for the plan; empty for a plan made before this was recorded."""
+    if "source" not in criterion:
+        return ""
+    bound = binding_numbers(criterion)
+    if any(not forms & bound for forms in _number_forms(criterion.get("statement", ""))):
+        return "our estimate where the number is not yours" if bound else "our estimate, not a number you gave"
+    return "you asked for this" if criterion["source"] == "user" else "our suggestion"
+
+
+def render_plan(task_spec: dict, plan: dict, unchecked: list[str] = (), remarks: list[str] = ()) -> str:
+    """Deterministic, user-facing rendering of the project plan (no model tokens). `remarks`: what the agents left open."""
     def bullets(items):
         return "\n".join(f"- {item}" for item in items) if items else "- None"
 
-    success = "\n".join(f"- {s['criterion_id']}: {s['statement']} (measured by: {s['how_measured']})" for s in plan["success_definition"])
+    origin = {c["id"]: whose(c) for c in task_spec["acceptance_criteria"]}
+    success = "\n".join(f"- {s['criterion_id']}: {s['statement']} (measured by: {s['how_measured']})"
+                        + (f" [{origin[s['criterion_id']]}]" if origin.get(s["criterion_id"]) else "") for s in plan["success_definition"])
+    if any("our estimate" in text for text in origin.values()):
+        success += "\nAn estimate was made before anything ran. If it turns out to be wrong for this module, it can be corrected, and the build summary says so."
     return (
         f"PROJECT PLAN: {task_spec['title']}\n\n{plan['summary']}\n\n"
         f"What the module will do\n{bullets(plan['what_it_does'])}\n\n"
@@ -317,6 +361,7 @@ def render_plan(task_spec: dict, plan: dict, unchecked: list[str] = ()) -> str:
         f"How it will be verified\n{bullets(plan['verification_overview'])}\n\n"
         + (f"Plots whose size no test will confirm (check them by eye)\n{bullets(unchecked)}\n\n" if unchecked else "") +
         f"Risks and open points\n{bullets(plan['risks'])}\n\n"
+        + (f"Open remarks (the module can be built with these)\n{bullets(remarks)}\n\n" if remarks else "") +
         "Nothing has been built or run yet. Approve this plan to start the build."
     )
 
@@ -399,6 +444,14 @@ def tidy_names(name: str, artifact) -> list[str]:
         if len(kept) != len(rows) or not isinstance(artifact["magnitudes"], list):
             changes.append("dropped magnitudes that name no plot")
         artifact["magnitudes"] = kept
+        changes += filter(None, map(fill_size, kept))
+    elif name == "task_spec":
+        # `quote` is a help, never a reason to reject; whose a criterion is, code decides (brief.mark_sources).
+        for criterion in artifact.get("acceptance_criteria") if isinstance(artifact.get("acceptance_criteria"), list) else []:
+            if isinstance(criterion, dict):
+                criterion.pop("source", None)
+                if not isinstance(criterion.get("quote", ""), str):
+                    del criterion["quote"]
     if name == "test_plan" and isinstance(artifact.get("cases"), list):
         # Live plans (2026-12) lost a round to `"layer": "unit"` (the engine layer) and to `"manual"`, which is no layer:
         # such a case is one for not_runnable.
@@ -744,15 +797,33 @@ def _test_facts(source: str, names: set[str]) -> dict[str, dict]:
     return found
 
 
+# A name with digits (L2, R^2, PC1, AC3, x0) or a dimension (3D) is read whole, so its digits are never a number.
+NUMBER = re.compile(r"[^\W\d_]\w*(?:\^\d+)?|\d+D\b|(\d+(?:\.\d+)?(?:[eE]-?\d+)?)\s*(%|per ?cent\b)?")
+
+
+def _number_forms(text: str) -> list[set[float]]:
+    """Each number of a text in the ways it can be written: a percentage also as a fraction (15% -> 15 and 0.15)."""
+    return [{float(m[1]), round(float(m[1]) / 100, 10)} if m[2] else {float(m[1])} for m in NUMBER.finditer(text or "") if m[1]]
+
+
 def statement_numbers(statement: str) -> set[float]:
-    """The numbers a criterion states, a percentage also as a fraction (15% -> 15 and 0.15)."""
-    found = set()
-    for text, percent in re.findall(r"(\d+(?:\.\d+)?(?:[eE]-?\d+)?)\s*(%?)", statement or ""):
-        value = float(text)
-        found.add(value)
-        if percent:
-            found.add(round(value / 100, 10))
-    return found
+    """The numbers a criterion states."""
+    return set().union(*_number_forms(statement))
+
+
+def said_numbers(words: str) -> set[float]:
+    """The numbers in a person's own words, where 0,08 can also mean 0.08."""
+    return statement_numbers(words) | statement_numbers(re.sub(r"(\d),(\d)", r"\1.\2", words or ""))
+
+
+def binding_numbers(criterion: dict) -> set[float]:
+    """The numbers of a criterion that a repair may not change: those the person gave. A number the planner made up is an
+    estimate; a live build (2026-12-28) spent 12 rounds on one of 1e-6 that nobody had asked for. `source` and `quote` are set
+    by code (brief.mark_sources); a plan from before that keeps every number it states."""
+    stated = statement_numbers(criterion.get("statement", ""))
+    if "source" not in criterion:
+        return stated
+    return stated & said_numbers(criterion.get("quote", "")) if criterion["source"] == "user" else set()
 
 
 def _all_numbers(source: str) -> set[float]:

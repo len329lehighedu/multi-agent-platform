@@ -453,6 +453,7 @@ function setPhase(phase, hint = '') {
   $('#prompt').disabled = locked;
   $('#send').disabled = locked;
   $('#plan-gate').hidden = phase !== 'plan';
+  if (phase === 'plan') loadCriteria();
   $('#brief-gate').hidden = phase !== 'brief';
   if (phase !== 'failed') state.canRetry = false;
   // Without a card (a run reopened mid-failure, an older event), Retry still gets one.
@@ -2502,6 +2503,36 @@ function setStale(stale) {
   if (files.length > 8) $('#plan-stale-files').append(el('li', 'muted', `and ${files.length - 8} more`));
 }
 
+// The plan's criteria, each in a box the person can correct; approving saves what they changed first (saveCriteria).
+async function loadCriteria() {
+  const runId = state.runId;
+  $('#plan-criteria').hidden = true;
+  $('#plan-criteria-list').replaceChildren();
+  let criteria = [];
+  try { criteria = (await api(`/api/v1/runs/${runId}/artifacts`)).task_spec?.acceptance_criteria || []; } catch (error) { console.error(error); }
+  if (runId !== state.runId || state.phase !== 'plan') return;
+  $('#plan-criteria').hidden = !criteria.length;
+  $('#plan-criteria-list').replaceChildren(...criteria.map((criterion) => {
+    const row = el('div', 'gate-note');
+    const label = el('label', '', `${criterion.id}${criterion.source === 'planner' ? ' (suggested by the agents)' : ''}`);
+    const text = el('textarea');
+    label.htmlFor = text.id = `criterion-${criterion.id}`;
+    text.dataset.criterion = criterion.id;
+    text.maxLength = 1000;
+    text.value = text.defaultValue = criterion.statement;
+    row.append(label, text);
+    return row;
+  }));
+}
+
+async function saveCriteria() {
+  for (const text of document.querySelectorAll('#plan-criteria-list textarea')) {
+    if (text.value.trim() === text.defaultValue.trim()) continue;
+    await api(`/api/v1/runs/${state.runId}/criteria`, { method: 'POST', body: JSON.stringify({ criterion_id: text.dataset.criterion, statement: text.value }) });
+    text.defaultValue = text.value;
+  }
+}
+
 /* ---------- actions ---------- */
 function emptyState() {
   const node = $('#empty-template').content.cloneNode(true);
@@ -3452,6 +3483,15 @@ async function init() {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendNote(); }
   });
   $('#approve').addEventListener('click', async () => {
+    $('#approve').disabled = true;
+    try {
+      await saveCriteria();
+    } catch (error) {
+      showError(error.message);
+      return;
+    } finally {
+      $('#approve').disabled = false;
+    }
     setPhase('running');
     try {
       await api(`/api/v1/runs/${state.runId}/approve`, { method: 'POST' });

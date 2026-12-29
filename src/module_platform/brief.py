@@ -21,6 +21,7 @@ from pathlib import Path
 from threading import Thread
 from typing import TYPE_CHECKING
 
+from . import artifacts as checks
 from . import healing
 from .domain import Message, RunRecord, RunStatus
 from .providers.base import ModelRequest
@@ -498,6 +499,33 @@ def add_criteria(brief: dict, task_spec: dict) -> list[str]:
         task_spec["feature_criteria"].append({"feature_id": feature["id"], "feature": feature["title"], "criterion_ids": [cid]})
         added.append(f"{cid}: {feature['title']}")
     return added
+
+
+def persons_words(run: RunRecord) -> str:
+    """Everything the person said or agreed to before the plan: the goal, their messages, and the confirmed setup."""
+    agreed = confirmed(run)
+    chosen = [f"{item['question']} {item['answer']}" for item in agreed["settled"]] + [f["title"] for f in _selected(agreed)] if agreed else []
+    return "\n".join([run.goal, *(m.content for m in run.messages if m.role == "user"), *chosen])
+
+
+def mark_sources(task_spec: dict, said: str) -> None:
+    """Write on each criterion whether it is the person's (`source`: "user", with their words in `quote`) or the planner's.
+    Code decides: the agent's quote counts only when the person really wrote it, numbers included. A number of theirs that the
+    agent did not quote is looked up too, since it must stay as they gave it."""
+    theirs = checks.said_numbers(said)
+    for criterion in task_spec["acceptance_criteria"]:
+        statement, quote = criterion["statement"], criterion.pop("quote", None) or ""
+        quotes = [quote] if stated(quote, said) and checks.said_numbers(quote) <= theirs else []
+        missing = checks.statement_numbers(statement) & theirs - checks.said_numbers(" ".join(quotes))
+        for sentence in re.split(r"(?<=[.!?;])\s+|\n", said) if missing else []:
+            found = checks.said_numbers(sentence) & missing
+            # "3 tabs" is no source for "3 significant digits": a small whole number also needs a word in common.
+            if found and (any(n > 9 or n % 1 for n in found) or _words(sentence) & _words(statement)):
+                quotes.append(sentence.strip())
+                missing -= found
+        criterion["source"] = "user" if quotes else "planner"
+        if quotes:
+            criterion["quote"] = " ... ".join(quotes)
 
 
 def feature_report(run: RunRecord, known: dict, qa: dict | None, tests: list[dict] | None) -> list[dict]:

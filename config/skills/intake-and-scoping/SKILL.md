@@ -13,7 +13,9 @@ Produce a `task_spec` that the Researcher, Builder and Tester can work from with
 
 **Tags** drive which reference material later agents receive. Choose only the ones that truly apply.
 
-**Acceptance criteria** (3 to 8). Each is atomic, observable and has an ID (`AC1`...) and one verification method: `unit_test`, `ui_contract_test`, `browser_check`, `scientific_oracle`, `manual`. Always include criteria for: (a) a scientific correctness check using `scientific_oracle`; (b) invalid input shows a visible error and never crashes; (c) all tabs build and every control callback runs; (d) description pages match the controls. Never write a criterion you cannot map to a verification method.
+**Acceptance criteria** (up to 8). Each is atomic, observable and has an ID (`AC1`...) and one verification method: `unit_test`, `ui_contract_test`, `browser_check`, `scientific_oracle`, `manual`. For a new module, or a change to what is computed, include: (a) a scientific correctness check using `scientific_oracle`; (b) invalid input shows a visible error and never crashes; (c) all tabs build and every control callback runs; (d) description pages match the controls. A change to the display only (layout, labels, colours, axes, a plot that looks wrong) gets one to three criteria on what the person will see and what must stay as it is: no scientific criterion and no accuracy limit. Never write a criterion you cannot map to a verification method.
+
+**Whose criterion.** When it comes from the user, copy their exact words, numbers included, into `quote`. Leave `quote` out of what you add yourself; the plan then shows it as an estimate. Add a number only when the check needs one, with a wide margin. A curve drawn from points misses a formula's peak, zero or end point by up to one step: never ask it for formula accuracy (such as 1e-6); compare at the drawn points, or allow 1% or more.
 
 **Questions.** Ask at most ONE question, and only if the answer changes the data source, the required output, or an acceptance criterion. Otherwise record an assumption in `assumptions` and continue. Never ask about methods, packages or layout.
 

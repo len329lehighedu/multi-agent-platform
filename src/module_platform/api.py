@@ -434,6 +434,13 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         run = builder.approve(run_id)
         return jsonify({**run.to_dict(), "stale": builder.stale_plan(run)}), 202
 
+    @app.post("/api/v1/runs/<run_id>/criteria")
+    def edit_criterion(run_id: str):
+        """Reword one criterion of a plan that waits for approval: {"criterion_id", "statement"}."""
+        payload = json_object()
+        run = workflow.edit_criterion(run_id, str(payload.get("criterion_id", "")), str(payload.get("statement", "")))
+        return jsonify({**run.to_dict(), "stale": builder.stale_plan(run)})
+
     @app.post("/api/v1/runs/<run_id>/criterion")
     def answer_criterion(run_id: str):
         payload = json_object()
