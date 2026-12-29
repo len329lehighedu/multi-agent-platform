@@ -23,7 +23,7 @@ PARTS = {"task_spec": "the task spec", "research_brief": "the research brief", "
          "test_plan": "the test plan", "project_plan": "the project plan", "qa_report": "the test report", "setup_brief": "the brief"}
 JUDGING = {"colleague": "Answering a colleague", "acceptance": "Comparing the code with what you asked", "visual_review": "Looking at pictures of the page",
            "test_judgement": "Checking whether a changed test is fair", "diagnosis": "Finding out why it fails", "criterion_proposal": "Checking a success criterion against the results",
-           "file_request": "Choosing which files to read", "plot_judgement": "Checking what the plots show", "gone_controls": "Checking which controls you wanted gone",
+           "file_request": "Choosing which files to read", "limit_judgement": "Checking whether a guessed limit can be met", "plot_judgement": "Checking what the plots show", "gone_controls": "Checking which controls you wanted gone",
            "combine_versions": "Combining both versions"}
 TOOL = {"read_file": "Reading {path}", "search": "Searching the code for \u201c{text}\u201d", "edit_file": "Changing {path}", "write_file": "Writing {path}",
         "delete_file": "Deleting {path}", "run_python": "Trying something out in Python", "finish": "Handing the work over"}

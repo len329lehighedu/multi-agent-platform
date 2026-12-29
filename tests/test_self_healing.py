@@ -848,7 +848,7 @@ class SelfHealingTests(Helpers):
         self.assertEqual(provider.reports, 2)
         self.assertEqual(next(e for e in reversed(run["events"]) if e["type"] == "build.completed")["data"]["verdict"], "ready_for_review")
         request = [r for r in provider.requests if r.metadata.get("key") == "file_set:tests"][0]
-        self.assertIn("T2 -> test_t2_<what>", request.messages[0]["content"])
+        self.assertIn("-> test_t2_<what>", request.messages[0]["content"])
 
     def test_the_builder_is_given_the_test_plan_cases(self):
         provider = Tweaked()
@@ -856,7 +856,7 @@ class SelfHealingTests(Helpers):
         client.post(f"/api/v1/runs/{run_id}/approve")
         self.wait_settled(client, run_id)
         build = [r for r in provider.requests if r.metadata.get("key") == "file_set:build"][0]
-        self.assertIn("test_plan cases (write a test for each runnable one):\n- T1 [scientific", build.messages[0]["content"])
+        self.assertIn("in the docstring):\n- T1 [scientific", build.messages[0]["content"])
 
     def test_a_qa_report_that_will_not_validate_does_not_cost_a_passing_build(self):
         provider = Tweaked(("tester", lambda data: data["artifact"].update(results=[])), repeat_bad=True)

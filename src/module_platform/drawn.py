@@ -123,6 +123,51 @@ def recomputed(before: str, after: str) -> list[dict]:
             if new.get(key) != way and (key in new or key.rsplit(".", 1)[0] in owners)]
 
 
+def _pairs(old: list, new: list, name) -> list[tuple]:
+    """(old, new) of the parts that are the same one: by name, and the rest by their place when as many are left."""
+    left, found = list(new), []
+    rest = []
+    for part in old:
+        match = next((other for other in left if name(part) and name(other) == name(part)), None)
+        if match is None:
+            rest.append(part)
+        else:
+            left.remove(match)
+            found.append((part, match))
+    return found + (list(zip(rest, left)) if len(rest) == len(left) else [])
+
+
+def _same(one: list[float], other: list[float]) -> bool:
+    size = max((abs(v) for v in one), default=0.0)
+    return len(one) == len(other) and all(abs(a - b) <= 1e-9 * max(abs(a), size * 1e-3) for a, b in zip(one, other))
+
+
+def moved_numbers(before: list[dict], after: dict) -> list[dict]:
+    """The series that were drawn and now have other numbers: [{"plotted", "before", "after"}]. `before`: two readings of the module as it was
+    (check_results.drawn_numbers); what differs between them is left out, since it changes by itself. A series with nothing in it
+    before, a new one, other colours and another order of the rows are no change."""
+    if len(before) != 2 or not all(before) or not after:
+        return []
+    found = []
+    for when, plots in before[0].items():
+        for plot, new in _pairs(plots, after.get(when, []), lambda p: p["title"]):
+            again = dict(enumerate(before[1].get(when, [])[plots.index(plot)]["series"])) if len(before[1].get(when, [])) == len(plots) else {}
+            series = list(enumerate(plot["series"]))
+            for (at, (name, columns)), (_, (_, now)) in _pairs(series, list(enumerate(new["series"])), lambda s: s[1][0]):
+                if len(again) != len(series) or not any(columns.values()):
+                    continue
+                for column, values in columns.items():
+                    if column in now and not _same(values, now[column]) and _same(values, again[at][1].get(column, [])):
+                        found.append({"plotted": f"{name}.{column} in the plot '{plot['title'] or 'without a title'}' of the tab {when}", "before": _numbers(values), "after": _numbers(now[column])})
+    return found
+
+
+def _numbers(values: list[float]) -> str:
+    """For a reader: how many numbers, and a few of them from the smallest to the largest."""
+    some = values if len(values) <= 12 else [values[round(at * (len(values) - 1) / 11)] for at in range(12)]
+    return f"{len(values)} number(s), from the smallest to the largest: {', '.join(f'{v:.6g}' for v in some)}" if values else "nothing"
+
+
 def starts(source: str) -> dict[str, object]:
     """{"slider title": what it starts at} for controls with a title, and {"table_src": data} for sources that start with data."""
     tree = _parse(source)

@@ -17,6 +17,7 @@ import os
 import shutil
 import re
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,20 +34,22 @@ from . import gitinfo
 from . import healing
 from . import history
 from . import layout
+from . import limits
 from . import loose_ends
 from . import reports
 from . import shared_files
 from . import test_edits
 from . import visual
 from .activity import PLATFORM
-from .check_results import (_counts, _tail, _timeout_report, failing_names, failing_set, failure_digest, opens, rerun_alone, run_checks,  # noqa: F401
+from .artifacts import case_test_name
+from .check_results import (_counts, _tail, _timeout_report, another_tab, drawn_numbers, failing_names, failing_set, failure_digest, opens, rerun_alone, run_checks,  # noqa: F401
                             slow_stack, test_results, TESTS_READ)
 from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_env, module_environment_note
 from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
 from .shared_files import ModuleChanged
 from .visual import layout_problems, raw_formulas
-from .workbench import TOOLS, Workbench
+from .workbench import SKIPPED, TOOLS, Workbench
 from .workspaces import (Baseline, Snapshot, file_index, fingerprint, importers, module_files, provided_files, provided_files_note,
                          related_files)
 from .workflow import MANAGER, PLANNED_FROM, ArtifactRejected, PlanningWorkflow, StoppedByUser, _add_usage, condense, parse_agent_reply
@@ -117,11 +120,23 @@ Reply with one JSON object and nothing else:
   "criteria": [] or [{"criterion_id": "AC2", "statement": "the whole statement with the right number"}] only when you ruled a change
    fair because a criterion's own number, one the user did not give, was wrong}}
 """
+LIMIT_FORMAT = """
+Tests of a science teaching module that was just written fail, each close to a limit that was guessed before anything ran; the user did not give it.
+Before anybody changes the module or the test, decide which of the two is wrong. Work out from the mathematics, the method, the grid, the sample
+size and the code what a correct implementation reaches here.
+"holds": true when a correct implementation meets the limit: the module is wrong then, and `reason` names the function and what is wrong in it.
+"holds": false only when you can say why a correct implementation with this method and these settings does not meet it; `right_limit` is then the
+strictest limit that it meets with a small margin. That the module measures a value is no reason by itself. When unsure, "holds" is true.
+Reply with one JSON object and nothing else:
+{"message": "at most 30 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
+  "verdicts": [{"test": "name", "holds": true | false, "right_limit": number or null, "reason": "one or two sentences with the theory or the number that decides it"}],
+  "criteria": [] or [{"criterion_id": "AC2", "statement": "the whole statement with the right number"}] only when a criterion states a limit that does not hold}}
+"""
 DRAWN_FORMAT = """
-A fix for the look of a page in a science teaching module changed how something it plots is computed. Every test already passed before
-the fix, and the tests may not look at the plot itself, so you decide whether the change may stand.
+A fix for the look of a page in a science teaching module changed how something it plots is computed, or the numbers it draws with the default
+settings. Every test already passed before the fix, and the tests may not look at the plot itself, so you decide whether the change may stand.
 Judge the code: compare BEFORE with AFTER as mathematics. The problem list says what was asked for, which is not always what was done.
-Allowed: the same quantity written another way; a quantity that was missing, empty or raised an error and is now drawn; realistic example
+Allowed: the same quantity written another way or drawn at other points; another default setting, when a problem asks for it; a quantity that was missing, empty or raised an error and is now drawn; realistic example
 data in place of an exact or constant one; another choice where no criterion says which.
 Not allowed: another formula, estimator, line or data than an acceptance criterion states or than the plot's label says it is; a value
 clipped, rescaled or invented so that it looks better.
@@ -966,9 +981,9 @@ class ModuleBuilder:
             must = planned | importers(module, planned & existing) | ({entry} if entry else set())
             context += "\n\nExisting module files (extend them; every existing test must keep passing):\n" + self._read_for(
                 run_id, module, existing, known, "Add this feature: " + run.goal, must=must)
-            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. The design and the ui_spec describe only what is added or changed: every control, action key, title and plot a file has now stays, with its name and what it does, unless the user asked to remove it. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, named after it (case T-ENG-01 -> test_t_eng_01_<what>). Do not rewrite unrelated files. " + FLOW_TEST + " Reply in English with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files (new files, and the complete new content of files you change), integrated with the existing code. The design and the ui_spec describe only what is added or changed: every control, action key, title and plot a file has now stays, with its name and what it does, unless the user asked to remove it. Put the tests of the new feature in a new file under tests/ named after it, and leave the existing test files alone unless the feature changes what they check: teammates may be adding their own. Include tests for the new feature, one test method per runnable test_plan case, under the name the plan gives it. Do not rewrite unrelated files. " + FLOW_TEST + " Reply in English with the JSON object described in your instructions."
         else:
-            context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Each tab ends in tab_layout(control_panel(...), ...) and draws its observations with draw_points, as in the attached example tab. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, named after it (case TC-ENG-01 -> test_tc_eng_01_<what>). Reply in English with the JSON object described in your instructions."
+            context += "\n\nYour task: write every file listed in design_spec.files, complete and consistent with the design and the engine_api. Each tab ends in tab_layout(control_panel(...), ...) and draws its observations with draw_points, as in the attached example tab. Include the tests named in design_spec so the module's own test suite can run, with one test method per runnable test_plan case, under the name the plan gives it. Reply in English with the JSON object described in your instructions."
         # A feature's design lists existing files it builds on: they need not be rewritten.
         file_set = self._builder(run_id, label, context, known, initial=True,
                                  existing={f["path"] for f in self.list_files(run)} if feature else None)
@@ -1137,12 +1152,10 @@ class ModuleBuilder:
 
     @staticmethod
     def _case_map(test_plan: dict, tests: list[dict]) -> str:
-        """Which tests are named after which planned case (found by code, so the Tester need not guess)."""
-        lines = []
-        for case in test_plan.get("cases", []):
-            stem = case_test_name(case["id"])
-            named = [f"{t['name']}: {t['status']}" for t in tests if t["name"] == stem or t["name"].startswith(stem + "_")]
-            lines.append(f"- {case['id']}: " + ("; ".join(named) if named else "no test named after it (look for one by what it checks)"))
+        """Which tests check which planned case (found by code, so the Tester need not guess)."""
+        cases, status = test_plan.get("cases", []), {t["name"]: t["status"] for t in tests}
+        of = checks.tests_of_cases(cases, {t["name"]: t.get("doc", "") for t in tests})
+        lines = [f"- {case['id']}: " + ("; ".join(f"{name}: {status[name]}" for name in of[case["id"]]) or "no test named after it (look for one by what it checks)") for case in cases]
         return "Tests named after each planned case:\n" + "\n".join(lines)
 
     @staticmethod
@@ -1207,7 +1220,41 @@ class ModuleBuilder:
             if not self._refused.get(run_id) or not more or self._refused[run_id] == before:  # accepted, nothing could be added, or no progress
                 break
         self._refused.pop(run_id, None)
-        return result, left, files
+        result, more = self._with_another_tab(run_id, module, known, result, label)
+        return result, left, files + more
+
+    def _with_another_tab(self, run_id: str, module: Path, known: dict, result: dict, label: str) -> tuple[dict, list[dict]]:
+        """The tests this work wrote, once more with an empty tab as a teammate adds it. One that then fails counts the tabs or names the last
+        one: it stopped other people's work at the moment they combined it (2026-12-27). It is corrected here, by whoever wrote
+        it; when that does not work out, the test stays and the summary names it."""
+        run, start = self.store.get(run_id), self._work_start(self.store.get(run_id))
+        written = {path for e in run.events if e.type == "build.files_written" and (start is None or e.sequence > start.sequence) for path in e.data.get("files") or [] if path.startswith("tests/")}
+        try:
+            found = another_tab(module, result.get("tests") or [], written) if result["passed"] and written else {}
+        except Exception:  # an extra look: a module that cannot be copied is not worse for it
+            found = {}
+        if not found:
+            return result, []
+        names = [t["name"] for t in found["tests"]]
+        why = (f"The module is right and passes its tests. But with one more tab in it, as a teammate adds one, these tests fail: {', '.join(names)}. They were run on a "
+               "copy with an empty tab at the end. A test checks its own part and never the whole module's make-up: that its own tabs are there and in their order "
+               "(`assertIn(\"Train\", titles)`), not how many tabs there are, which one is the last or what the whole list is. Correct these tests only.")
+        self._emit(run_id, "tests.whole_module", {"tests": names})
+        self._handoff(run_id, "builder", f"Correct {len(names)} test(s) that fail as soon as a teammate adds a tab.")
+        self._step_snapshot(run).begin({"why": "tests about the whole module"})
+        try:
+            after, fix = self._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, f"{label}: a teammate's tab", hint=why,
+                                                result={**result, **found, "passed": False, "output": f"{why}\n\n{found['output']}"})
+        except Exception as error:  # the work itself passes: whatever goes wrong here, it stands
+            after, fix = {"passed": False, "output": str(error)}, {"files": []}
+        if self.store.get(run_id).stage == RunStage.REPAIR:
+            self._stage(run_id, RunStage.QA, "tests about the whole module checked")
+        if not after["passed"]:
+            self._restore(self.store.get(run_id), "the tests about the whole module could not be corrected", step=True)
+            self._emit(run_id, "tests.whole_module", {"tests": names, "left": True})
+            return result, []
+        self._step_snapshot(self.store.get(run_id)).clear()
+        return after, fix["files"]
 
     def _finish_once(self, run_id: str, module: Path, known: dict, result: dict, label: str, request: str) -> tuple[dict, list[str], list[dict]]:
         """What passing tests do not show: a part this work left unconnected, found by code (`loose_ends`) or named by the
@@ -1298,7 +1345,6 @@ class ModuleBuilder:
         tests = {p for p in existing if p.startswith("tests/")}
         shown = related_files(module, tests, depth=1) & existing
         context = (self._design_context(run, known, condensed=True) + "\n\n" + plan_cases(known["test_plan"], set(gaps))
-                   + "\n\nTest names to use: " + ", ".join(f"{g} -> {case_test_name(g)}_<what>" for g in gaps)
                    + "\n\nCurrent tests and the code they exercise:\n" + self._files_block(module, shown - UNREAD)
                    + "\n\nYour task: the Tester found no test for the cases above. Write them, in new test files or by extending existing "
                      "ones (complete content), testing the code as it is. Change only files under tests/. Reply in English with the JSON object described in your instructions.")
@@ -1784,8 +1830,10 @@ class ModuleBuilder:
                 before = (module / item["path"]).read_text(encoding="utf-8", errors="replace")
                 others.append("\n".join(difflib.unified_diff(before.splitlines(), item["content"].splitlines(), item["path"], item["path"], lineterm="", n=1))[:3000])
         advised = self._criterion_advice(run_id)[0]
-        planned = [f"- {case['id']}: {case.get('description', '')}" for case in (known.get("test_plan") or {}).get("cases", [])
-                   if any(c["test"].startswith(case_test_name(case["id"])) for c in changes)]
+        cases = (known.get("test_plan") or {}).get("cases", [])
+        named = checks.tests_of_cases(cases, dict.fromkeys((c["test"] for c in changes), ""))
+        planned = [f"- {case['id']}: {case.get('description', '')}" for case in cases if named[case["id"]]]
+        planned += filter(None, [checks.worked_out(known.get("test_plan"), {c["test"] for c in changes})])
         # Three refusals in a row of the same right correction (live, 2026-12-27): the plan had asked for agreement to 1e-6
         # of two estimators that differ by definition, and the referee was not told where the number came from.
         rulings = [e.data for e in run.events if e.type == "tests.judged" and {c["test"] for c in changes} & set(e.data.get("unfair") or [])]
@@ -2027,6 +2075,7 @@ class ModuleBuilder:
             if not errors and not asked and kind in ("build", "revision"):
                 # Asked once, for these files only, and what comes back is taken as it is: a module that works is never refused for its form.
                 asked = checks.science_in_tabs(reply["artifact"], self.module_dir(run)) + (checks.tabs_without_panel(reply["artifact"]) if run.kind == "module" and kind == "build" else [])
+                asked += checks.untested_cases(reply["artifact"], known.get("test_plan"), run.kind == "feature") + checks.wrong_numbers(reply["artifact"], known.get("test_plan")) if design else []
                 if asked:
                     self._emit(run_id, "artifact.rejected", {"agent_id": "builder", "name": "file_set", "attempt": attempt, "errors": asked[:8]})
                     good = {**reply, "artifact": {**reply["artifact"], "files": list(reply["artifact"]["files"])}}
@@ -2174,6 +2223,12 @@ class ModuleBuilder:
         asked, excused = False, set()  # excused: failing tests the Tester agreed to see changed or removed
         for round_number in range(0, MAX_REPAIRS + 1):
             self._emit(run_id, "build.checks", {"label": label, "round": round_number, **_event(result), "counts": _counts(result.get("tests", []))})
+            if round_number == 0 and not result["passed"]:
+                ruled, reachable = self._limits_first(run_id, module, known, file_set, result, label)
+                hint = "\n\n".join(filter(None, (hint, reachable)))
+                if ruled:
+                    result = check(result)
+                    self._emit(run_id, "build.checks", {"label": label, "round": round_number, **_event(result), "counts": _counts(result.get("tests", []))})
             if result["passed"] or (settled and self._no_worse(result, settled)):
                 break
             # After at least one honest repair, a failure that is only a criterion threshold goes to the human.
@@ -2193,6 +2248,7 @@ class ModuleBuilder:
                        + self._repair_files(module, existing, result["output"] + "\n" + " ".join(f"tests/{str(t.get('where', '')).split('.')[0]}.py" for t in result.get("tests") or []
                                                                                                   if t.get("status") in ("FAIL", "ERROR", "timeout")), {f["path"] for f in file_set["files"]})
                        + self._same_failure_note(run_id, result["output"])
+                       + (f"\n\nWhat the plan expects in these tests, worked out by code:\n{numbers}" if (numbers := checks.worked_out(known.get("test_plan"), set().union(*failing_names(result)))) else "")
                        + (f"\n\n{hint}" if hint else "")
                        + (f"\n\nA stronger reader checked whether the criterion can be met as written, and says it can: {advice}"
                           if (advice := self._criterion_advice(run_id)[0]) else "")
@@ -2250,6 +2306,57 @@ class ModuleBuilder:
             result = check(result, excused)
             file_set = {"files": file_set["files"] + fix["files"], "notes": fix["notes"]}
         return result, file_set
+
+    def _limits_first(self, run_id: str, module: Path, known: dict, file_set: dict, result: dict, label: str) -> tuple[bool, str]:
+        """Before anything is repaired: new tests that miss a limit by a little, where the limit is our own guess, go to the Tester. Where no
+        correct implementation meets it, the limit is corrected in test and criterion in one step; where one does, the repair is told what
+        is wrong. Asked once for each test. Returns (whether a test was corrected, what the repair should know)."""
+        run = self.store.get(run_id)
+        asked = {name for e in run.events if e.type == "limits.checked" for name in e.data["tests"]} | self._failed_before(run_id)
+        # A test from before this step met its limit then, so the limit can be met.
+        for snapshot in (self._change_snapshot(run), self._step_snapshot(run)):
+            asked |= test_edits.module_tests(snapshot.folder / "files") if snapshot.active else set()
+        sources = {path: (module / path).read_text(encoding="utf-8", errors="replace") for path in dict.fromkeys(f["path"] for f in file_set.get("files", []))
+                   if path.startswith("tests/") and path.endswith(".py") and (module / path).is_file()}
+        words = "\n".join([run.goal, *(m.content for m in run.messages if m.role == "user"), self._asked(run)])
+        missed = [m for m in limits.near(result.get("tests") or [], sources, known.get("task_spec") or {}, known.get("test_plan") or {}, words) if m["test"] not in asked][:8]
+        if not missed or self._repairs_cost(run_id) >= REPAIR_USD:
+            return False, ""
+        code = "\n".join(f"--- {path}\n{(module / path).read_text(encoding='utf-8', errors='replace')}" for path in sorted(related_files(module, {m["path"] for m in missed}, depth=1))
+                         if path.startswith("engine/") and (module / path).is_file())[:20_000]
+        criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" for c in (known.get("task_spec") or {}).get("acceptance_criteria", []))
+        context = "\n\n".join([f"Acceptance criteria:\n{criteria}", *(
+            f"Test {m['test']}: it measures {m['measured']:g} and may be {'no less' if m['kind'] == 'greater' else 'no more'} than {m['limit']:g}\n{checks.test_functions(sources[m['path']])[m['test']][0][:4_000]}" for m in missed),
+            f"Code under test:\n{code}", "Reply in English with the JSON object described in your instructions."])
+        self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "test change review", "skills": [], "references": [], "prompt_tokens_est": len(LIMIT_FORMAT) // 4})
+        started, usage, answer = time.monotonic(), {}, {}
+        try:
+            response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
+                run_id, "tester", LIMIT_FORMAT, ({"role": "user", "content": context},),
+                metadata={"json": True, "tier": "strong", "key": "limit_judgement", "project_id": run.project_id}))
+            usage, answer = response.usage, parse_agent_reply(response).get("artifact") or {}
+        except Exception:  # a help: without it the repair goes on as before
+            pass
+        self._emit(run_id, "agent.completed", {"agent_id": "tester", "step": "test change review", "usage": usage, "attempts": 1,
+                                               "latency_ms": int((time.monotonic() - started) * 1000)})
+        verdicts, corrected, reachable = _verdicts(answer, [m["test"] for m in missed]) if isinstance(answer, dict) else {}, {}, []
+        now = dict(sources)
+        for miss in missed:
+            verdict = verdicts.get(miss["test"], {})
+            reason, right = str(verdict.get("reason") or "")[:400], verdict.get("right_limit")
+            new = limits.moved(now[miss["path"]], miss, right) if verdict.get("holds") is False else None
+            if new is not None:
+                now[miss["path"]], corrected[miss["test"]] = new, f"{miss['limit']:g} was our guess; {right:g} is right here. {reason}"
+            elif reason:
+                reachable.append(f"- {miss['test']}: {'the limit can be met' if verdict.get('holds') is not False else 'the limit cannot be met as it is'}. {reason}")
+        self._emit(run_id, "limits.checked", {"tests": [m["test"] for m in missed], "corrected": corrected})
+        if corrected:
+            fix = {"files": [{"path": path, "content": text} for path, text in now.items() if text != sources[path]], "notes": "Limits that were guessed too tight are corrected."}
+            self._record_test_changes(run_id, module, fix, f"{label}: limits")
+            self._emit(run_id, "tests.judged", {"tests": list(corrected), "unfair": [], "paths": [], "reason": "", "advice": "", "fair": corrected})
+            self._apply(run_id, module, fix, f"{label}: limits")
+            self._correct_estimates(run_id, known, answer.get("criteria"), "; ".join(corrected.values()))
+        return bool(corrected), "The Tester looked at the tests that miss their limit by a little:\n" + "\n".join(reachable) if reachable else ""
 
     def _without(self, module: Path, result: dict, fix: dict, refused: set[str], paths: set[str], fair: set[str] | None = None) -> dict:
         """A repair without the `refused` tests, and without what no one ruled on that came with them. `paths`: files refused
@@ -2343,7 +2450,9 @@ class ModuleBuilder:
                 who = f"approved by the Tester: {fair[change['test']]}" if change["test"] in fair else "not reviewed: it was not failing when a repair changed it"
                 lines.append(f"- {change['test']}: {_first_difference(change)} ({who})")
         corrected = {e.data["criterion_id"]: e.data["statement"] for e in run.events if e.type == "criterion.changed" and e.sequence > since and e.data.get("by") == "tester"}
-        return (("\n\nEstimates of ours in the plan that turned out wrong and were corrected:\n" + "\n".join(f"- {id_} now reads: {text}" for id_, text in corrected.items()) if corrected else "")
+        whole = next((e.data for e in reversed(run.events) if e.type == "tests.whole_module" and e.sequence > since), {})
+        return (("\n\nThese tests speak about the whole module, so they will fail when somebody adds a tab: " + ", ".join(whole["tests"]) if whole.get("left") else "")
+                + ("\n\nEstimates of ours in the plan that turned out wrong and were corrected:\n" + "\n".join(f"- {id_} now reads: {text}" for id_, text in corrected.items()) if corrected else "")
                 + ("\n\nTests a repair changed in what they expect:\n" + "\n".join(lines) if lines else ""))
 
     def _moved_starts(self, run: RunRecord, module: Path) -> list[str]:
@@ -2635,13 +2744,14 @@ class ModuleBuilder:
                      "you update every caller in the same answer. Return only the files you change (complete content). "
                      "Do not change the science or the tests: the numbers a plot draws are computed as they are now, unless a problem above "
                      "is that they are missing or raise an error. Reply in English with the JSON object described in your instructions.")
+        look = self._read_drawn(module)
         try:
             fix = self._builder(run_id, "visual fix", context, known, initial=False, existing=existing, kind="visual")
-            refused = self._judge_drawn(run_id, module, known, fix, listing)
+            refused = self._judge_drawn(run_id, module, known, fix, listing, look)
             if refused:  # once more, told why; what it may not do is left as it was
                 fix = self._builder(run_id, "visual fix", context + f"\n\nAn earlier answer was refused: {refused} Fix the other problems and leave "
                                     "that computation exactly as it is in the files above.", known, initial=False, existing=existing, kind="visual")
-                if self._judge_drawn(run_id, module, known, fix, listing):
+                if self._judge_drawn(run_id, module, known, fix, listing, look):
                     raise ValueError("the fix changed what a plot computes, against the criteria")
             self._apply(run_id, module, fix, "visual fix")
             # A fix that breaks a test is repaired, not thrown away (a live fix changed a tab's arguments and broke the entry).
@@ -2717,19 +2827,53 @@ class ModuleBuilder:
                                                "latency_ms": int((time.monotonic() - started) * 1000)})
         return wanted
 
-    def _judge_drawn(self, run_id: str, module: Path, known: dict, fix: dict, listing: str) -> str:
+    @staticmethod
+    def _read_drawn(module: Path) -> Thread:
+        """What the module draws now, read twice while the Builder writes its fix: what differs by itself is no change."""
+        found: list[dict] = []
+        thread = Thread(target=lambda: found.extend(drawn_numbers(module) for _ in range(2)), daemon=True)
+        thread.found = found
+        thread.start()
+        return thread
+
+    @staticmethod
+    def _numbers_moved(module: Path, fix: dict, look: Thread) -> list[dict]:
+        """The plots that show other numbers with this fix, tried on a copy. Read from the running app: 0.6 added to every bar was written in
+        nine ways, and the source showed one of them (2026-12-29)."""
+        look.join()
+        if not all(look.found) or not any(f["path"].endswith(".py") for f in fix.get("files", [])):
+            return []
+        with tempfile.TemporaryDirectory(prefix="foundry-look-", ignore_cleanup_errors=True) as folder:
+            copy = shutil.copytree(module, Path(folder) / module.name, ignore=lambda _, names: [n for n in names if n in SKIPPED])
+            for item in fix["files"]:
+                (copy / item["path"]).parent.mkdir(parents=True, exist_ok=True)
+                (copy / item["path"]).write_text(item["content"], encoding="utf-8", newline="\n")
+            for path in fix.get("delete") or []:
+                (copy / path).unlink(missing_ok=True)
+            return drawn.moved_numbers(look.found, drawn_numbers(copy, layout.python_for(module)))
+
+    def _judge_drawn(self, run_id: str, module: Path, known: dict, fix: dict, listing: str, look: Thread | None = None) -> str:
         """Why a fix for the look may not stand: it computes a plotted quantity in a way a criterion rules out. "" when it may. Code finds
-        the changed columns; only then does the strong model rule on them. Without a readable ruling the fix is refused."""
+        the changed columns, in the source and in what is drawn before (`look`) and after; only then does the strong model rule on them.
+        Without a readable ruling the fix is refused."""
         changes = []
         for item in fix.get("files", []):
             if item["path"].endswith(".py") and not item["path"].startswith("tests/") and (module / item["path"]).is_file():
                 changes += [{**c, "path": item["path"]} for c in drawn.recomputed((module / item["path"]).read_text(encoding="utf-8", errors="replace"), item["content"])]
+        try:
+            moved = self._numbers_moved(module, fix, look) if look is not None else []
+        except OSError:  # no copy could be made: what the source shows is still judged
+            moved = []
+        changes += [{**c, "path": "Drawn with the default settings"} for c in moved]
         if not changes:
             return ""
+        code = "\n".join("\n".join(difflib.unified_diff((module / item["path"]).read_text(encoding="utf-8", errors="replace").splitlines() if (module / item["path"]).is_file() else [],
+                                                         item["content"].splitlines(), item["path"], item["path"], lineterm="", n=2)) for item in fix["files"] if item["path"].endswith(".py")) if moved else ""
         run, started = self.store.get(run_id), time.monotonic()
         criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" for c in known.get("task_spec", {}).get("acceptance_criteria", []))
         context = "\n\n".join([f"Acceptance criteria:\n{criteria or '(none: a module written outside the platform)'}", f"Problems the fix answers:\n{listing}",
                                *(f"{c['path']}, plotted column {c['plotted']}\nBEFORE: {c['before'][:1500]}\nAFTER: {c['after'][:1500]}" for c in changes[:12]),
+                               *([f"The fix in the code:\n{code[:12_000]}"] if code else []),
                                "Reply in English with the JSON object described in your instructions."])
         self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "plot change review", "skills": [], "references": [], "prompt_tokens_est": len(DRAWN_FORMAT) // 4})
         usage, ruling = {}, {}
@@ -2995,8 +3139,12 @@ class ModuleBuilder:
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
             artifact = reply["artifact"]
-            errors = ["artifact: a qa_report object is required"] if not isinstance(artifact, dict) else (
-                self.w.schemas.validate("qa_report", artifact) or checks.check_qa(known["test_plan"], artifact))
+            errors = ["artifact: a qa_report object is required"] if not isinstance(artifact, dict) else self.w.schemas.validate("qa_report", artifact)
+            if attempt == 2 and not errors:  # still no test named: such a case is open, and gets its test in the next step
+                without = checks.unproven(known["test_plan"], artifact, result.get("tests") or [])
+                for entry in [r for r in artifact["results"] if r["case_id"] in without and r["status"] == "passed"]:
+                    entry.update(status="not_run", evidence="No test of the module checks this case.")
+            errors = errors or checks.check_qa(known["test_plan"], artifact, result.get("tests"))
             if not errors:
                 break
             self._emit(run_id, "artifact.rejected", {"agent_id": "tester", "name": "qa_report", "attempt": attempt, "errors": errors[:8]})
@@ -3174,7 +3322,7 @@ class ModuleBuilder:
         """When the last repair changed only tests and the same test fails again, the code under test is the likelier cause."""
         run = self.store.get(run_id)
         checks_events = [e for e in run.events if e.type == "build.checks"]
-        writes = [e for e in run.events if e.type == "build.files_written"]
+        writes = [e for e in run.events if e.type == "build.files_written" and not str(e.data.get("label")).endswith(": limits")]  # that was no repair
         if len(checks_events) < 2 or not writes:
             return ""
         failing = set(re.findall(r"(?:FAIL|ERROR): (test\w+)", output))
@@ -3211,13 +3359,16 @@ class ModuleBuilder:
 
 def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:
     """The test_plan cases as the Builder needs them: id, layer, criteria and what to check."""
+    with_test = {c["id"] for c in checks.testable_cases(test_plan)}
     lines = [f"- {c['id']} [{c['layer']}{', edge' if c.get('edge_case') else ''}] ({','.join(c.get('criterion_ids', []))}): {c['description']}"
+             + (f" Expects {c['expected']}, worked out from {c['expression']}." if c.get("expression") and c.get("expected") is not None else "")
+             + (f" -> {case_test_name(c['id'])}_<what>" if c["id"] in with_test else "")
              for c in test_plan.get("cases", []) if only is None or c["id"] in only]
     skip = test_plan.get("not_runnable") or []
     sizes = [f"- {m['case_id']}: plot {m['plot']} at {m.get('at', 'the point of the case')} is {m['expected']} (tolerance {m.get('tolerance', 'as the case says')}"
              + (f"; from {m['expression']})" if m.get("expression") else "; an estimate: correct it when theory gives another value)")
              for m in test_plan.get("magnitudes") or [] if m.get("case_id") and m.get("expected") is not None and (only is None or m["case_id"] in only)]
-    return ("test_plan cases (write a test for each runnable one):\n" + "\n".join(lines)
+    return ("test_plan cases (write a test for each runnable one, under the name after the arrow; a test that checks a second case has its ID in the docstring):\n" + "\n".join(lines)
             + ("\nSizes these cases must pin, computed by the code that fills the plot:\n" + "\n".join(sizes) if sizes else "")
             + (f"\nNot runnable here (no test needed): {'; '.join(map(str, skip))[:600]}" if skip else ""))
 
@@ -3277,10 +3428,6 @@ def _shown_change(change: dict) -> str:
         return f"Test {change['test']} BEFORE:\n{before}\n\nAFTER:\n{after}"
     diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), "before", "after", lineterm="", n=6))
     return f"Test {change['test']}, the changed lines (- before, + after):\n{diff}"
-
-
-def case_test_name(case_id: str) -> str:
-    return "test_" + re.sub(r"[^a-z0-9]+", "_", case_id.lower()).strip("_")
 
 
 def repair_purpose(label: str) -> str:
