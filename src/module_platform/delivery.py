@@ -86,14 +86,15 @@ def open_work(run: RunRecord) -> RunEvent | None:
     return None
 
 
-def standing(run: RunRecord) -> list[dict]:
-    """What is not right in the module as it is now, for the library: the open points of the last work that is still in it. A later change that
-    was put back says nothing about them, and the page used to call such a module "built and checked" (audit, 2026-12-29)."""
+def standing(runs: list[RunRecord]) -> list[dict]:
+    """What is not right in the module as it is now, for the library: the open points of the last work that is still in it, in any of its runs. A
+    later change that was put back says nothing about them, and the page used to call such a module "built and checked" (audit, 2026-12-29)."""
+    events = sorted((e for run in runs for e in run.events), key=lambda e: e.created_at)
     undone = False  # passing over the work the person undid, back to where it was asked for
-    edit = next((e for e in reversed(run.events) if e.type in ("file.edited", "file.edit_reverted", "build.completed", "revision.completed")), None)
+    edit = next((e for e in reversed(events) if e.type in ("file.edited", "file.edit_reverted", "build.completed", "revision.completed")), None)
     fails = edit is not None and edit.type.startswith("file.") and edit.data.get("checks_passed") is False
     broken = [{"test": "", "says": f"The checks fail since {edit.data.get('path')} was edited by hand.", "before": False}] if fails else []
-    for event in reversed(run.events):
+    for event in reversed(events):
         if event.type == "build.undone":
             undone = True
         elif undone:
@@ -101,13 +102,18 @@ def standing(run: RunRecord) -> list[dict]:
         elif event.type == "build.accepted":
             break
         elif event.type in ("build.completed", "revision.completed"):
-            return event.data.get("open") or broken
+            points = event.data.get("open") or []
+            if edit is not None and edit.type.startswith("file.") and not fails:  # every check passes since: only what no check shows is left
+                points = [point for point in points if not point.get("test")]
+            return points or broken
     return broken
 
 
-# A remark about the tests, not about the module.
-ABOUT_TESTS = re.compile(r"\btest_\w+|\btraceback\b.{0,120}\btests?\b|\b(?:test|run) output\b|\bcase ids?\b|\bunevidenced\b|\bunverified\b|\bno (?:\w+ ){0,3}tests?\b"
-                         r"|\b(?:not|no|never) (?:\w+ ){0,2}(?:tested|verified|confirmed|exercised|evidence)\b|\bw(?:as|ere) not checked\b|\btests? (?:\w+ ){0,3}(?:named|missing)\b", re.I)
+# A remark about the tests, not about the module. "Test" followed by one of the first words is a part of the data in machine learning.
+_TEST = (r"(?<!and )(?<!or )(?<!/)\btests?\b(?![ -](?:sets?|data\w*|sizes?|splits?|rows?|points?|samples?|images?|parts?|folds?|scores?|errors?|loss|accuracy|curves?"
+         r"|metrics?|predictions?|r2|r²|mae|mse|rmse)\b)")
+ABOUT_TESTS = re.compile(rf"\btest_(?!size|set|data|split|score|error|loss|acc)\w+|\btraceback\b.{{0,120}}{_TEST}|{_TEST} output\b|\bcase ids?\b|\bunevidenced\b|\bunverified\b"
+                         rf"|\b(?:no|not|any) (?:\w+ ){{0,3}}{_TEST}|\bno(?:t in the)? evidence\b|\bw(?:as|ere) not checked\b|{_TEST} (?:\w+ ){{0,3}}(?:named|missing)\b", re.I)
 ABOUT_LOOK = re.compile(r"designer|screenshot|browser|bokeh ?(?:js|error|raise|report)|rendered page|platform check", re.I)
 
 
@@ -115,7 +121,9 @@ def _alike(one: str, other: str) -> bool:
     """Two remarks about the same thing, in other words or another language (then the measured numbers give it away)."""
     words = [set(re.findall(r"\b[^\W\d_]{4,6}", text.lower())) for text in (one, other)]
     numbers = [set(re.findall(r"\d\d+", text)) for text in (one, other)]
-    return 2 * len(words[0] & words[1]) >= max(1, min(map(len, words))) or len(numbers[0] & numbers[1]) >= 2
+    # Half of the words was too little: one in eight pairs of different issues of one review passed for the same.
+    shared = len(words[0] & words[1])
+    return (shared >= 4 and shared >= 0.7 * min(map(len, words))) or len(numbers[0] & numbers[1]) >= 2
 
 
 def defects(run: RunRecord, qa: dict | None) -> list[dict]:

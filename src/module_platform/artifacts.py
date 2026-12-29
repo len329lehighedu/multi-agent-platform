@@ -552,10 +552,13 @@ def tidy_names(name: str, artifact) -> list[str]:
             changes.append("dropped folder entries " + ", ".join(str(f["path"]) for f in folders))
             artifact["files"] = [f for f in artifact["files"] if f not in folders]
         files = [f for f in artifact["files"] if isinstance(f, dict) and isinstance(f.get("path"), str)]
+        entry = any(f.get("role") == "entry" for f in files)
+        scripts = [f["path"] for f in files if f.get("role") not in ROLES and "/" not in f["path"] and f["path"].endswith(".py") and f["path"] not in PLATFORM_FILES]
         for item in files:  # what a file is for shows in its folder: "script", "module" or no role at all is not worth a second answer
             if item.get("role") not in ROLES:
-                root = "/" not in item["path"] and item["path"].endswith(".py") and item["path"] not in PLATFORM_FILES
-                role = "entry" if root and not any(f.get("role") == "entry" for f in files) else FOLDER_ROLES.get(item["path"].split("/")[0], "config")
+                if item["path"] in scripts and not entry and len(scripts) > 1:
+                    continue  # which of them is the app is for the agent to say
+                role = "entry" if item["path"] in scripts and not entry else FOLDER_ROLES.get(item["path"].split("/")[0], "config")
                 changes.append(f"{item['path'][:80]}: its role is {role}, not {str(item.get('role'))[:40]}")
                 item["role"] = role
     elif name == "test_plan" and "magnitudes" in artifact:
@@ -640,6 +643,9 @@ def hidden_placeholder(path: str) -> bool:
     return parts[-1].startswith(".") and safe_relative_path("/".join(parts[:-1] + [parts[-1].lstrip(".") or "x"]))
 
 
+NO_SUCH_TAB = ": the approved plan has no such tab; it puts this into "
+
+
 def check_file_set(file_set: dict, design: dict | None = None, existing: set[str] | None = None) -> list[str]:
     """Deterministic checks on a file_set. Pass `design` for the first build (every designed file must exist)."""
     errors: list[str] = []
@@ -659,7 +665,7 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
         if len(item["content"]) > MAX_FILE_CHARS:
             errors.append(f"{path}: file too large")
         if not item["content"].strip():
-            errors.append(f"{path}: file is empty")
+            errors += [f"{path}: file is empty"] if Path(path).name != "__init__.py" else []  # that one often is
         elif path.endswith(".py"):
             try:
                 ast.parse(item["content"].removeprefix("\ufeff"))
@@ -685,7 +691,7 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
         waiting = sorted(p for p in planned if p.startswith("tabs/") and p.endswith("_tab.py") and p not in seen)
         for path in sorted(seen - planned - (existing or set())) if waiting else []:
             if path.startswith("tabs/") and path.endswith("_tab.py"):
-                errors.append(f"{path}: the approved plan has no such tab; it puts this into {', '.join(waiting)}. Return that file, complete, with the new "
+                errors.append(f"{path}{NO_SUCH_TAB}{', '.join(waiting)}. Return that file, complete, with the new "
                               "controls and plots added to it, and leave this one out")
     return errors
 

@@ -77,9 +77,9 @@ Nothing is built until the user approves the plan.
 2. **Build.** The Builder returns whole files as a `file_set` artifact. Code checks paths (relative,
    no `..`, allowed file types, size) and that every file in the design exists, then writes them to
    `<workspace>/module/` and snapshots them with git. After two answers the files that are good are
-   taken, and a file nobody wrote becomes an open point; only without an app file or an engine is it
-   asked for from the start. Data the user brought is never written over (later changes may add to
-   it, or change it when the user names the file).
+   taken (also when an answer is cut off every time), and a file nobody wrote becomes an open point;
+   only without an app file or an engine is it asked for from the start. Data the user brought is
+   never written over (later changes may add to it, or change it when the user names the file).
 3. **Test.** The orchestrator runs the module's own `tests/` as a subprocess. No model tokens.
    A failure goes back to the Builder, which repairs with tools on a private copy of the module
    (`workbench.py`): it reads, edits, runs the tests, measures, and hands over when they pass. A

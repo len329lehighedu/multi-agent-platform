@@ -229,7 +229,7 @@ is not connected, a planned file that was not written, and a defect the Tester f
 
 `GET /runs/{run_id}/files` lists the module files; `GET /runs/{run_id}/files/{path}` returns one as
 plain text. Events: `plan.approved`, `build.files_written` (`files`, `deleted`, `scaffolded`: boilerplate the
-platform added), `build.files_read` (the files the Builder chose to read in a large module),
+platform added, `brought`: data a person brought that the Builder added to or changed), `build.files_read` (the files the Builder chose to read in a large module),
 `build.checks` (`passed`, `command`, `output`, `round`), `build.completed`, `build.failed`,
 `revision.requested`, `revision.completed`, `revision.failed`, `build.retried`, `module.uncommitted`
 (the folder had uncommitted changes when the build was approved; a warning, never a block) and

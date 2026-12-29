@@ -1224,7 +1224,9 @@ class ModuleBuilder:
             files += more
             if not self._refused.get(run_id) or not more or self._refused[run_id] == before:  # accepted, nothing could be added, or no progress
                 break
-        self._refused.pop(run_id, None)
+            self._left[run_id] = [text for text in left if text not in self._refused[run_id]]  # still open in the next round too
+        for kept in (self._refused, self._ends, self._left):
+            kept.pop(run_id, None)
         return result, left, files
 
     def _not_connected(self, run_id: str, module: Path) -> list[str]:
@@ -1265,7 +1267,6 @@ class ModuleBuilder:
         refused = defects if defects is not None else self._refused[run_id] if run_id in self._refused else self._unmet(run_id, module, request)  # judged already after the round before
         said += [text for text in refused if text not in said]
         if not found and not said:
-            self._ends.pop(run_id, None)
             return result, [], []
         self._emit(run_id, "change.unfinished", {"label": label, "found": found, "said": said})
         self._handoff(run_id, "builder", f"Finish what {label} left unconnected ({len(found) + len(said)}).")
@@ -1287,7 +1288,9 @@ class ModuleBuilder:
                          "asked for says to remove or replace it. " + FLOW_TEST + " Reply in English with the JSON object described in your instructions.")
             step = self._builder(run_id, f"{label}: finish", context, known, initial=False, existing=existing, kind="finish")
             after, answer = result, step["notes"]
-            if step["files"] or step.get("delete"):  # else the Builder found nothing to add, and what is there stands
+            if not step["files"] and not step.get("delete"):  # the Builder found nothing to add: what is there stands, and what it says is open
+                self._left[run_id] = step["unfinished"]
+            else:
                 self._apply(run_id, module, step, f"{label}: finish")
                 after, step = self._check_and_repair(run_id, module, known, step, f"{label}: finish", hint=(
                     "The module passed before this step, which connects parts an earlier step left unconnected:\n" + missing
@@ -1301,7 +1304,7 @@ class ModuleBuilder:
         if after["passed"]:
             snapshot.clear()
             left = still_open() + self._left.pop(run_id, [])
-            left += [text for text in said if text.endswith(usable.NOT_WRITTEN) and not (module / text.removesuffix(usable.NOT_WRITTEN)).is_file()]
+            left += [text for text in usable.still_open(said, module) if text not in left]
             if defects is None:
                 self._refused[run_id] = self._unmet(run_id, module, request, "" if step["files"] else answer)
                 left += [text for text in self._refused[run_id] if text not in left]
@@ -1309,7 +1312,6 @@ class ModuleBuilder:
         else:
             self._restore(self.store.get(run_id), "the unfinished parts could not be connected", step=True)
             left, files = [line for line in found if line not in dropped()] + said, []  # the summary names those itself
-        self._ends.pop(run_id, None)
         self._left.pop(run_id, None)
         self._emit(run_id, "change.finished", {"label": label, "passed": after["passed"], "files": [f["path"] for f in files], "left": left})
         return result, left, files
@@ -1319,8 +1321,9 @@ class ModuleBuilder:
         last = next((e.data for e in reversed(self.store.get(run_id).events) if e.type == "visual.captured"), None)
         if last is None:
             return ""
-        before = {i["problem"] for i in self._seen_by_code(module, {**last, "layout": {}})}
-        return "; ".join(i["problem"] for i in self._browser_faults(run_id, module, known) if i["problem"] not in before)
+        same = lambda problem: re.sub(r"\d+", "", problem)  # Bokeh numbers its glyphs anew each time: Label(p1728)
+        before = {same(i["problem"]) for i in self._seen_by_code(module, {**last, "layout": {}})}
+        return "; ".join(i["problem"] for i in self._browser_faults(run_id, module, known) if same(i["problem"]) not in before)
 
     @staticmethod
     def _untested(files: list[str]) -> str:
@@ -2004,6 +2007,11 @@ class ModuleBuilder:
         started = time.monotonic()
         kept: dict | None = None  # the first answer's files, when the repair only has to add what was missing
         attempt, limit, asked, wordy, good = 0, 2, [], 0, None  # `good`: an answer that passed, kept while its form is asked for
+        last: tuple = ()  # the last answer with files that did not pass, and why
+        # A file the person brought (their dataset) is in the plan and in the folder already: asked to write 12,708 rows again, two answers were
+        # refused for it (live, 2026-12-28).
+        brought = set(provided_files(run))
+        wanted = {**design, "files": [f for f in design["files"] if f["path"] not in brought]} if design else design
         while True:
             attempt += 1
             try:
@@ -2017,10 +2025,16 @@ class ModuleBuilder:
                 salvaged = salvage_files(error.partial) if healing.CUT_OFF.search(str(error)) else []
                 have = {f["path"] for f in (kept or {}).get("files", [])}
                 if not [f for f in salvaged if f["path"] not in have] or attempt >= SALVAGE_LIMIT:
-                    raise
+                    if kept and design:
+                        self._leave_data(run_id, self.module_dir(run), kept)
+                    rest = usable.files(kept, [], wanted, existing) if kept and design else None
+                    if rest is None:
+                        raise
+                    reply = {"message": "My answer was cut off; what came through complete is written.", "summary": "Part of the files.", "artifact": rest}
+                    break
                 kept = self._merge_file_sets(kept or {"files": [], "notes": "(no notes)"}, {"files": salvaged})
                 done = sorted(f["path"] for f in kept["files"])
-                remaining = sorted({f["path"] for f in design["files"]} - set(done) - (existing or set())) if design else None
+                remaining = sorted({f["path"] for f in wanted["files"]} - set(done) - (existing or set())) if design else None
                 self._emit(run_id, "build.salvaged", {"label": label, "attempt": attempt, "kept": done, "remaining": remaining})
                 if remaining == []:
                     response = ModelResponse(text="", structured_output={"message": "Wrote the designed files.", "artifact": {"files": [], "notes": ""}})
@@ -2059,19 +2073,22 @@ class ModuleBuilder:
                     reply["message"] = "I did not make this change: nothing in the module is different."
                 reply["artifact"] = {"files": [], "notes": "(answered)" if only_asked else NOT_DONE}
                 break
-            stays = self._leave_data(run_id, self.module_dir(run), reply["artifact"])
+            if kind in ("finish", "visual", "tests", "repair") and kept is None and reply["message"] != response.text.strip() \
+                    and (reply["artifact"] is None or (isinstance(reply["artifact"], dict) and not reply["artifact"].get("files") and set(reply["artifact"]) <= {"files", "notes", "unfinished", "delete"})):
+                reply["artifact"] = {**(reply["artifact"] or {}), "files": []}  # an answer in the right form without files; prose is asked for again
+            stays, named = self._leave_data(run_id, self.module_dir(run), reply["artifact"])
+            if named and kind in ("build", "revision"):  # "plot mine.csv" names it too, and then the person did not mean this
+                reply["message"] += f" I changed what is in your own data ({', '.join(named)}), because your request names it: look at it under Files."
             if stays and existing is not None and kind in ("build", "revision"):
                 short = all((self.module_dir(run) / path).stat().st_size <= SHOWN_OF_DATA for path in stays)
                 reply["message"] += f" I left your own data as it is ({', '.join(stays)}). To change it, edit it under Files{', or name the file here' if short else ''}."
             if isinstance(reply["artifact"], dict) and reply["artifact"].get("files") == [] and not reply["artifact"].get("delete") \
                     and (kind in ("finish", "visual", "tests", "repair") or (stays and kind == "revision")):
                 # "It is there already" is an answer. It was refused for holding no file and paid for six times (audit, 2026-12-29).
-                reply["artifact"] = {"files": [], "notes": str(reply["artifact"].get("notes") or "").strip() or reply["message"] or "(no notes)", "unfinished": []}
+                said = reply["artifact"].get("unfinished")
+                reply["artifact"] = {"files": [], "notes": str(reply["artifact"].get("notes") or "").strip() or reply["message"] or "(no notes)",
+                                     "unfinished": [t.strip()[:400] for t in said if isinstance(t, str) and len(t.strip()) > 8][:8] if isinstance(said, list) else []}
                 break
-            # A file the person brought (their dataset) is in the plan and in the folder already: asked to write 12,708 rows again, two answers were
-            # refused for it (live, 2026-12-28).
-            brought = set(provided_files(run))
-            wanted = {**design, "files": [f for f in design["files"] if f["path"] not in brought]} if design else design
             errors = self._validate_file_set(reply["artifact"], wanted, existing)
             if not errors and run.kind == "module":
                 errors = checks.check_kit_usage(reply["artifact"])
@@ -2103,7 +2120,9 @@ class ModuleBuilder:
                          {"role": "user", "content": "Your other files are kept, but Python cannot read these:\n- " + "\n- ".join(errors[:8]) + "\nReturn the same JSON object "
                           "with `files` holding ONLY these files (complete content); do not repeat the others."}]
                 continue
-            rest = usable.files(reply["artifact"], errors, wanted, new=existing is None) if attempt >= limit and kind in ("build", "revision") else None
+            if isinstance(reply["artifact"], dict) and reply["artifact"].get("files") or not last:
+                last = reply["artifact"], errors  # an answer without files does not lose the one before it
+            rest = usable.files(*last, wanted, existing) if attempt >= limit and kind in ("build", "revision") else None
             if rest:
                 if rest["unfinished"]:
                     self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"accepted with this open: {text}" for text in rest["unfinished"]][:12]})
@@ -2156,30 +2175,33 @@ class ModuleBuilder:
         return merged
 
     def _made_here(self, run: RunRecord) -> set[str]:
-        """The files of this module that agents wrote, in any of its runs, and nobody edited by hand since."""
+        """The files of this module that agents made, in any of its runs, and nobody edited by hand since. A person's file stays theirs when
+        the Builder has added to it."""
         runs = [r for r in self.store.list() if r.project_id == run.project_id] if run.project_id else [run]
         made: set[str] = set()
         for event in sorted((e for r in runs for e in r.events if e.type in ("build.files_written", "file.edited")), key=lambda e: e.created_at):
             if event.type == "file.edited":
                 made.discard(event.data.get("path"))
             else:
-                made |= {*(event.data.get("files") or []), *(event.data.get("scaffolded") or [])}
+                made |= {*(event.data.get("files") or []), *(event.data.get("scaffolded") or [])} - set(event.data.get("brought") or [])
         return made
 
-    def _leave_data(self, run_id: str, module: Path, file_set) -> list[str]:
-        """What a person brought stays as it is, whatever its size and type; returns the files taken out of the answer. In the first build all of it
-        does. Later the Builder may add to such a file, and change what is in it when the person names the file. A long table is never written
-        again: the Builder was shown only how it begins."""
+    def _leave_data(self, run_id: str, module: Path, file_set) -> tuple[list[str], list[str]]:
+        """What a person brought stays as it is, whatever its size and type. In the first build all of it does (requirements.txt may gain the
+        packages the module needs). Later the Builder may add to such a file, and change what is in it when the person names the file. A long
+        table is never written again: the Builder was shown only how it begins. Returns the files taken out of the answer, and those it
+        changes because the person named them."""
         if not isinstance(file_set, dict):
-            return []
+            return [], []
         run = self.store.get(run_id)
-        start, brought = self._work_start(run), set(provided_files(run))
+        start, brought = self._work_start(run), {path.lower() for path in provided_files(run)}  # readme.md is README.md on Windows and a Mac
         first = run.kind == "module" and (start is None or start.type == "plan.approved")
         asked = "" if first or start is None else " ".join([str(start.data.get("request") or run.goal), *delivery.notes(run)]).lower()
         planned = {f["path"] for f in (self.w.artifacts(run).get("design_spec") or {}).get("files", [])}
         written = {str(f.get("path")): f.get("content") for f in file_set.get("files") or [] if isinstance(f, dict)} if isinstance(file_set.get("files"), list) else {}
         written.update({str(path): None for path in file_set.get("delete") or []} if isinstance(file_set.get("delete"), list) else {})
         made: set[str] | None = None
+        named: list[str] = []
 
         def theirs(path: str, new) -> bool:
             nonlocal made
@@ -2189,12 +2211,17 @@ class ModuleBuilder:
             if suffix in DATA_FILES and new is not None and (module / path).stat().st_size > SHOWN_OF_DATA:
                 return True
             data = suffix not in CODE_FILES and path not in checks.PLATFORM_FILES
-            if not (path in brought and (data or path not in planned)) and not (data and (path.startswith("data/") or suffix in DATA_FILES)):
+            if not (path.lower() in brought and (data or path not in planned)) and not (data and (path.lower().startswith("data/") or suffix in DATA_FILES)):
                 return False
-            if Path(path).name.lower() in asked:
+            made = {name.lower() for name in self._made_here(run)} if made is None else made
+            if path.lower() in made:
                 return False
-            made = self._made_here(run) if made is None else made
-            return path not in made and (first or not isinstance(new, str) or not _keeps_all((module / path).read_text(encoding="utf-8", errors="replace"), new))
+            if (not first or path == "requirements.txt") and isinstance(new, str) and _keeps_all((module / path).read_text(encoding="utf-8", errors="replace"), new):
+                return False
+            if re.search(rf"(?<![\w.-]){re.escape(Path(path).name.lower())}(?!\w)", asked):  # "data.csv" does not name a.csv
+                named.append(path)
+                return False
+            return True
 
         kept = [path for path, new in written.items() if theirs(path, new)]
         if kept:
@@ -2202,7 +2229,7 @@ class ModuleBuilder:
             if file_set.get("delete"):
                 file_set["delete"] = [path for path in file_set["delete"] if path not in kept]
             self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: your data, left as it is" for path in kept]})
-        return kept
+        return kept, named
 
     def _validate_file_set(self, artifact, design, existing) -> list[str]:
         if not isinstance(artifact, dict):
@@ -2244,6 +2271,8 @@ class ModuleBuilder:
             self._emit(run_id, "module.changed_during_run", {"step": label, "files": stale, "asked_again": False})
             raise ModuleChanged(shared_files.stopped(stale))
         run = self.store.get(run_id)
+        there = [item["path"] for item in file_set["files"] if Path(item["path"]).suffix not in CODE_FILES and (module / item["path"]).is_file()]
+        brought = sorted(set(there) - self._made_here(run)) if there else []
         snapshots = (self._change_snapshot(run), self._step_snapshot(run))  # either is a no-op when not begun
         for snapshot in snapshots:
             snapshot.record(module, touched)
@@ -2262,6 +2291,7 @@ class ModuleBuilder:
                                                 + (file_set.get("unfinished") or [])))
         self._emit(run_id, "build.files_written", {"label": label, "files": [f["path"] for f in file_set["files"]],
                                                     "deleted": file_set.get("delete", []), "scaffolded": scaffolded, "notes": file_set["notes"],
+                                                    **({"brought": brought} if brought else {}),
                                                     **({"unfinished": file_set["unfinished"]} if file_set.get("unfinished") else {})})
 
     def _check_and_repair(self, run_id: str, module: Path, known: dict, file_set: dict, label: str,

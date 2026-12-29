@@ -4,13 +4,14 @@ Each case was reproduced on the platform before it was mended (audit, 2026-12-29
 
 import copy
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
 from module_platform import artifacts as checks
 from module_platform import board, delivery, usable
 from module_platform.domain import RunRecord, RunStage, RunStatus
-from module_platform.providers.base import ModelResponse
+from module_platform.providers.base import ModelResponse, ProviderError
 from test_build import ENGINE, Scripted, reply
 from test_planning_fixes import Edited, PlanCase
 from test_stopped_runs import StoppedHelpers
@@ -100,6 +101,12 @@ class Form(PlanCase):
                     self.assertEqual((SCHEMAS.settle(name, artifact), checks.tidy_names(name, artifact), artifact), ([], [], before), name)
         self.assertGreater(found, 5)
 
+    def test_which_of_two_scripts_is_the_app_is_asked(self):
+        roles = lambda *files: (a := {"files": [{"path": p, "role": r} for p, r in files]}, checks.tidy_names("design_spec", a))[0]["files"]
+        self.assertEqual([f["role"] for f in roles(("helpers.py", "helper"), ("App.py", "app"), ("tests/test_a.py", "script"))], ["helper", "app", "test"])
+        self.assertEqual([f["role"] for f in roles(("helpers.py", "helper"), ("App.py", "entry"))], ["config", "entry"])
+        self.assertEqual([f["role"] for f in roles(("App.py", "app"),)], ["entry"])
+
 
 class FirstFiles(StoppedHelpers):
     def last(self, run, kind):
@@ -140,11 +147,72 @@ class FirstFiles(StoppedHelpers):
     def test_what_can_be_written_of_a_rejected_answer(self):
         design = {"files": [{"path": "App.py", "role": "entry"}]}
         files = [{"path": "App.py", "content": "x = 1\n"}, {"path": "engine/a.py", "content": "y = (\n"}, {"path": "../b.py", "content": "z"}, {"path": "c.py", "content": " "}, {"path": "d.py"}, 7]
-        found = usable.files({"files": files}, ["file_set.files[4].content: missing", "engine/a.py, line 1: Python cannot read this file"], design, True)
+        found = usable.files({"files": files}, ["file_set.files[4].content: missing", "engine/a.py, line 1: Python cannot read this file"], design, None)
         self.assertEqual(([f["path"] for f in found["files"]], found["unfinished"]), (["App.py", "engine/a.py"], []))
         for nothing in (None, {}, {"files": "x"}, {"files": files[1:]}, {"files": files[:1]}):
-            self.assertIsNone(usable.files(nothing, [], design, True))
-        self.assertIsNotNone(usable.files({"files": files[:1]}, [], design, False))
+            self.assertIsNone(usable.files(nothing, [], design, None))
+        self.assertIsNotNone(usable.files({"files": files[:1]}, [], design, set()))
+        other = [{"path": "Gas_Laws.py", "content": "curdoc().add_root(x)\n"}, *files[1:]]  # the app under another name than planned opens as well
+        self.assertEqual(usable.files({"files": other}, [], design, None)["unfinished"], ["App.py" + usable.NOT_WRITTEN])
+
+    def test_a_planned_file_that_came_empty_or_without_content_is_named_too(self):
+        design = {"files": [{"path": "App.py", "role": "entry"}, {"path": "tabs/fit_tab.py", "role": "tab"}, {"path": "data/.gitkeep", "role": "data"}]}
+        good = [{"path": "App.py", "content": "x = 1\n"}, {"path": "engine/a.py", "content": "y = 1\n"}, {"path": "engine/__init__.py", "content": ""}]
+        for broken, error in (({"path": "tabs/fit_tab.py", "content": " "}, "tabs/fit_tab.py: file is empty"), ({"path": "tabs/fit_tab.py"}, "file_set.files[3].content: missing")):
+            found = usable.files({"files": [*good, broken]}, [error], design, None)
+            self.assertEqual((len(found["files"]), found["unfinished"]), (3, ["tabs/fit_tab.py" + usable.NOT_WRITTEN]))
+        self.assertEqual(checks.check_file_set({"files": good}), [])  # an empty __init__.py is as it should be
+
+    def test_a_second_answer_that_is_no_file_set_does_not_lose_the_first(self):
+        provider = Agents(spoil=lambda files: files.__setitem__(slice(None), [f for f in files if f["path"] != PAGE] + [{"path": "../x.py", "content": "x = 1\n"}]))
+        whole = provider.generate
+
+        def generate(request):
+            if request.metadata.get("key") == "file_set:build" and len(request.messages) > 1:
+                provider.builder_calls.append("build")
+                return ModelResponse(text="I am sorry, here is what I would do next.", structured_output=None, usage={})
+            return whole(request)
+        provider.generate = generate
+        provider.handlers["finish"] = lambda _t: reply({PAGE: "<p>What the module shows.</p>\n"})
+        _, _, run = self.built(provider)
+        self.assertEqual((run["status"], provider.builder_calls.count("build")), ("ready_for_review", 2))
+        self.assertNotIn("open", self.last(run, "build.completed"))
+
+    def test_an_answer_cut_off_every_time_leaves_what_came_through(self):
+        provider = Agents()
+        whole = provider.generate
+
+        def generate(request):
+            response = whole(request)
+            if request.metadata.get("key") != "file_set:build":
+                return response
+            files = [f for f in response.structured_output["artifact"]["files"] if f["path"] != PAGE] + [{"path": PAGE, "content": "<p>" * 50}]
+            text = json.dumps({"message": "Built.", "artifact": {"notes": "all of it", "files": files}})
+            raise ProviderError("Claude hit the output limit before finishing", partial=text[:-100])
+        provider.generate = generate
+        provider.handlers["finish"] = lambda _t: reply({PAGE: "<p>What the module shows.</p>\n"})
+        _, _, run = self.built(provider)
+        self.assertEqual((run["status"], provider.builder_calls.count("build")), ("ready_for_review", 2), run["events"][-1])
+        self.assertNotIn("open", self.last(run, "build.completed"))
+
+    def test_it_stays_open_when_a_later_round_finishes_something_else(self):
+        provider = Agents(missing=[["a Play button"], ["a Play button in tabs/train_tab.py"], []], spoil=lambda files: files.__setitem__(slice(None), [f for f in files if f["path"] != PAGE]))
+        steps = [reply({"engine/play.py": "STEP = 1\n"}), reply({"engine/play.py": "STEP = 2\n"})]
+        provider.handlers["finish"] = lambda _t: steps.pop(0)
+        _, _, run = self.built(provider)
+        self.assertIn(PAGE, provider.asked("file_set:finish")[1])
+        self.assertEqual([p["says"] for p in self.last(run, "build.completed")["open"]], [PAGE + usable.NOT_WRITTEN])
+
+    def test_a_tab_the_plan_does_not_have_is_open_while_it_is_there(self):
+        design = {"files": [{"path": "tabs/fit_tab.py", "role": "tab"}]}
+        file_set = {"files": [{"path": "tabs/more_tab.py", "content": "x = 1\n"}], "notes": "a tab of its own"}
+        found = usable.files(file_set, checks.check_file_set(file_set, design, {"tabs/fit_tab.py"}), design, {"tabs/fit_tab.py"})
+        self.assertEqual(found["unfinished"], ["tabs/more_tab.py: the approved plan has no such tab; it puts this into tabs/fit_tab.py"])
+        module = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertEqual(usable.still_open(found["unfinished"], module), [])
+        (module / "tabs").mkdir()
+        (module / "tabs" / "more_tab.py").write_text("x = 1\n", encoding="utf-8")
+        self.assertEqual(usable.still_open(found["unfinished"], module), found["unfinished"])
 
 
 class NothingToChange(StoppedHelpers):
@@ -162,6 +230,14 @@ class NothingToChange(StoppedHelpers):
         _, _, run = self.built(provider)
         self.assertEqual(provider.builder_calls.count("finish"), 1)
         self.assertEqual([p["says"] for p in run["recovery"]["open"]], ["a Play button"])
+
+    def test_other_forms_of_an_empty_answer_and_what_it_says_is_open(self):
+        for artifact, left in ((None, []), ({"notes": "It is there."}, []), ({"files": [], "unfinished": ["the export needs a file type I cannot write"]}, ["the export needs a file type I cannot write"])):
+            provider = Agents(missing=[["an Excel export"], []])
+            provider.handlers["finish"] = lambda _t: answers(artifact)
+            _, _, run = self.built(provider)
+            self.assertEqual(provider.builder_calls.count("finish"), 1, artifact)
+            self.assertEqual([p["says"] for p in (run["recovery"] or {}).get("open", [])], left)
 
     def test_an_empty_repair_costs_one_answer_a_round(self):
         provider = Agents(spoil=lambda files: [f.update(content="def fit_line(xs, ys):\n    return 0.0, 0.0\n") for f in files if f["path"] == ENGINE])
@@ -218,8 +294,8 @@ class BroughtData(StoppedHelpers):
 
     def test_what_a_person_brought_is_never_written_over(self):
         table = json.dumps([[1, 2]] * 3000)
-        brought = {"data/mine.csv": self.MINE, "data/mine.json": table, "notes.txt": "my notes\n"}
-        provider = Agents(spoil=lambda files: files.extend({"path": path, "content": "MADE UP\n1\n"} for path in [*brought, "data/late.csv"]))
+        brought = {"data/mine.csv": self.MINE, "data/mine.json": table, "notes.txt": "my notes\n", "readme.md": "# My data\n"}
+        provider = Agents(spoil=lambda files: files.extend({"path": path, "content": "MADE UP\n1\n"} for path in [*brought, "data/late.csv", "README.md"]))
         _, _, module, approved, run = self.files(provider, brought, {"data/late.csv": self.MINE})
         self.assertEqual(approved.status_code, 202, approved.get_json())  # a table put there while the plan was made is no module either
         self.assertEqual(run["status"], "ready_for_review")
@@ -248,8 +324,19 @@ class BroughtData(StoppedHelpers):
         self.change(client, run_id, "Add Jupiter")
         self.assertEqual(mine.read_text(), more)
         provider.handlers["revision"] = lambda _t: reply({"data/mine.csv": self.MINE})
-        self.change(client, run_id, "Take Jupiter out of mine.csv")
+        self.change(client, run_id, "Show gravity in other units")
+        self.assertEqual(mine.read_text(), more)  # it did not become the agents' file when they added to it
+        run = self.change(client, run_id, "Correct determine.csv")  # another file
+        self.assertEqual(mine.read_text(), more)
+        run = self.change(client, run_id, "Take Jupiter out of mine.csv")
         self.assertEqual(mine.read_text(), self.MINE)
+        self.assertIn("I changed what is in your own data (data/mine.csv), because your request names it", str(run["messages"][-4:]))
+
+    def test_the_packages_a_module_needs_are_added_to_a_persons_list(self):
+        for theirs, written, after in (("pandas\n", "pandas\nbokeh\nflask\n", "pandas\nbokeh\nflask\n"), ("pandas\n", "bokeh\n", "pandas\n")):
+            provider = Agents(spoil=lambda files: files.__setitem__(slice(None), [f for f in files if f["path"] != "requirements.txt"] + [{"path": "requirements.txt", "content": written}]))
+            _, _, module, _, _ = self.files(provider, {"requirements.txt": theirs})
+            self.assertEqual((module / "requirements.txt").read_text(encoding="utf-8"), after)
 
 
 class TestersFindings(StoppedHelpers):
@@ -299,8 +386,27 @@ class TestersFindings(StoppedHelpers):
         for new in (FAULT, "The predicted yield is negative at 700 K", "The overdamped case is missing", "A raw traceback stands under the plot",
                     "A negative mass is not checked and gives a complex period"):
             self.assertEqual(news(new), [new])
+        for new in ("There is no curve for the test data", "The test score is missing on the Results tab", "No gap between the training and test error is shown",
+                    "The option test_size changes nothing", "The tree is never tested on rows it did not learn from",
+                    "The slope of the first-order line is ten times too small"):  # machine learning speaks of tests too
+            self.assertEqual(news(new), [new])
         run.events[1:] = []
         self.assertTrue(news("In the browser the bars stand at 0"))  # nobody has looked at the page: the Tester's word is all there is
+
+
+    def test_a_repair_that_breaks_the_page_is_undone(self):
+        # The second page was wrong before the repair and is so in the same way after it: that is no reason to undo the repair.
+        for looks, stands in (([[], ["ReferenceError: x is not defined"]], False), ([["Label(p1728).x is not set"], ["Label(p1950).x is not set"]], True)):
+            provider = Agents(defects=[[finding(FAULT)], []])
+            provider.handlers.update(finish=lambda _t: reply({"engine/message.py": "TEXT = 'R2'\n"}), visual=lambda _t: reply({}, message="I see no fault."))
+            client = self.make_client({"fake": provider})
+            client.application.extensions["module_foundry"]["builder"].screenshots = lambda run, out_dir, titles: {
+                "shots": [], "console_errors": looks.pop(0), "app_rendered": True, "missing_tabs": [], "layout": {}}
+            project = client.post("/api/v1/projects", json={"name": "Late"}).get_json()
+            _, run = self.project_run(client, project["id"], "Build it")
+            self.assertEqual((looks, provider.builder_calls.count("finish")), ([], 1))
+            self.assertEqual((Path(project["module_dir"]) / "engine" / "message.py").exists(), stands)
+            self.assertEqual(FAULT in str(self.last(run, "build.completed")["open"]), not stands)
 
 
 class OpenPoints(StoppedHelpers):
@@ -334,12 +440,14 @@ class OpenPoints(StoppedHelpers):
 
 
 class Library(unittest.TestCase):
-    def reason(self, *events):
-        run = RunRecord.create("x")
-        for kind, data in events:
-            run.append_event(kind, data)
-        run.status, run.stage = RunStatus.READY_FOR_REVIEW, RunStage.REVIEW
-        return board.column_of(run)[1]
+    def reason(self, *parts):
+        runs = []
+        for events in parts if isinstance(parts[0], list) else [parts]:
+            runs.append(RunRecord.create("x"))
+            for kind, data in events:
+                runs[-1].append_event(kind, data)
+            runs[-1].status, runs[-1].stage = RunStatus.READY_FOR_REVIEW, RunStage.REVIEW
+        return board.project_state(runs, 1, None)["reason"]
 
     def test_ready_is_only_said_of_what_is_in_the_module(self):
         point = {"open": [{"test": "t", "says": "s", "before": False}]}
@@ -351,6 +459,15 @@ class Library(unittest.TestCase):
         for events in ((good,), (failing, ask(1), ("revision.completed", {})), (failing, ("build.accepted", {})), (good, ask(1), ("revision.completed", point), ("build.undone", {})),
                        (good, ("file.edited", {"path": "a.py", "checks_passed": False}), ("file.edited", {"path": "a.py", "checks_passed": True}))):
             self.assertEqual(self.reason(("plan.approved", {}), *events), "Module built and checked", events)
+
+    def test_what_a_hand_edit_or_a_later_feature_does_to_it(self):
+        start, point, look = ("plan.approved", {}), {"test": "t", "says": "s", "before": False}, {"test": "", "says": "the legend hides a curve", "before": False}
+        edited, one, clean = ("file.edited", {"path": "a.py", "checks_passed": True}), "Ready to open; 1 thing to look at", "Module built and checked"
+        self.assertEqual(self.reason(start, ("build.completed", {"open": [point]}), edited), clean)
+        self.assertEqual(self.reason(start, ("build.completed", {"open": [point, look]}), edited), one)  # no check shows this one
+        built = [start, ("build.completed", {"open": [point]})]
+        self.assertEqual(self.reason(built, [start, ("build.completed", {"open": [point, look]}), ("build.undone", {})]), one)  # the module below is as it was
+        self.assertEqual(self.reason(built, [start, ("build.completed", {})]), clean)
 
 
 if __name__ == "__main__":

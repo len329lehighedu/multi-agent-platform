@@ -90,7 +90,8 @@ def needs_you(run: RunRecord) -> bool:
     return run.status == RunStatus.AWAITING_USER or (run.status == RunStatus.READY_FOR_REVIEW and _waiting_reason(run) is not None)
 
 
-def column_of(run: RunRecord | None, has_files: bool = False) -> tuple[str, str]:
+def column_of(run: RunRecord | None, has_files: bool = False, points: int = 0) -> tuple[str, str]:
+    """`points`: how many things are not right in the module as it is (`delivery.standing`)."""
     if run is None:
         if has_files:
             return "ready", "Existing module opened. Describe a change in the chat."
@@ -102,7 +103,6 @@ def column_of(run: RunRecord | None, has_files: bool = False) -> tuple[str, str]
             return "planning", "Agents are planning"
         return "building", "Agents are building or changing the module"
     if run.status == RunStatus.READY_FOR_REVIEW:
-        points = len(delivery.standing(run))
         return "ready", f"Ready to open; {points} thing{'s' if points != 1 else ''} to look at" if points else "Module built and checked"
     if run.status == RunStatus.NEEDS_REVIEW:
         return "failed", "It does not open yet; keep going from the attempt"
@@ -123,7 +123,8 @@ def strip(run: RunRecord | None, column: str) -> list[str]:
 def project_state(runs: list[RunRecord], files: int, spent: float | None) -> dict:
     runs = sorted(runs, key=lambda r: r.created_at)
     latest = runs[-1] if runs else None
-    column, reason = column_of(latest, files > 0)
+    points = len(delivery.standing(runs))
+    column, reason = column_of(latest, files > 0, points)
     first = runs[0] if runs else None
     # A module opened from a folder starts with a feature: that feature's title and goal are not the module's.
     built_here = first is not None and first.kind not in ("feature", "change")
@@ -140,7 +141,7 @@ def project_state(runs: list[RunRecord], files: int, spent: float | None) -> dic
         "audience": task.get("learner_audience"),
         "column": column,
         "reason": reason,
-        "open_points": len(delivery.standing(latest)) if latest and column == "ready" else 0,  # the list says "Ready" with these beside it
+        "open_points": points if column == "ready" else 0,  # the list says "Ready" with these beside it
         "strip": strip(latest, column),
         "summary": short_goal(first.goal) if first else "",
         "title": _title(first) if built_here else None,
