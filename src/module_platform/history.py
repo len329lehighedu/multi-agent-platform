@@ -55,6 +55,9 @@ def summary(run: RunRecord) -> dict:
     """The facts of a finished run that a teammate needs, from its events."""
     found = {e.data.get("name"): e.data.get("artifact") or {} for e in run.events if e.type == "artifact.accepted"}
     task, brief, plan, qa = (found.get(name, {}) for name in ("task_spec", "research_brief", "project_plan", "qa_report"))
+    now = {e.data.get("criterion_id"): e.data.get("statement") for e in run.events if e.type == "criterion.changed"}  # as it reads at the end
+    if now:
+        task = {**task, "acceptance_criteria": [{**c, "statement": now.get(c.get("id")) or c.get("statement")} for c in task.get("acceptance_criteria") or []]}
     method = brief.get("method") or {}
     checks = next((e.data for e in reversed(run.events) if e.type == "build.checks"), {})
     seen = next((e.data for e in reversed(run.events) if e.type == "visual.captured"), None)

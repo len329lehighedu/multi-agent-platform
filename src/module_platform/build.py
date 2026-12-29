@@ -94,10 +94,11 @@ value yourself from the definition, even if the module returned it too.
 What the user asked for comes first: when their request, or what they add, names the behaviour a test pins (another unit, default, name,
 a control that goes away), a test that follows it is fair, with the new value derived from the request. A request that does not name it
 ("make it faster") excuses nothing.
-Where a number comes from matters. One an acceptance criterion states belongs to the user and stays. A limit only the test plan or the
-test itself has is an estimate made before anything ran, and it can be impossible: two things that differ by definition (ridge with a
-small penalty and least squares) do not agree to 1e-6. Then work out what a correct implementation gives here; when it misses the old
-limit too, a new limit of that order is fair. The same holds for a direction, an index or an order the test plan guessed.
+Where a number comes from matters. One the user gave (it stands in the words quoted behind a criterion) stays. Every other number, in
+a criterion, the test plan or the test itself, is an estimate made before anything ran, and it can be impossible: two things that
+differ by definition (ridge with a small penalty and least squares) do not agree to 1e-6. Then work out what a correct implementation
+gives here; when it misses the old limit too, a new limit of that order is fair. The same holds for a direction, an index or an order
+that was guessed.
 When the old expectation does not hold and the new one is right and checks the same claim, the change is fair: that the module returns it too is no objection.
 Reply with one JSON object and nothing else:
 {"message": "at most 40 words", "question": null, "handoff_summary": "at most 20 words", "artifact": {
@@ -106,7 +107,9 @@ Reply with one JSON object and nothing else:
     "same_claim_checked": true | false (at least as strictly as before),
     "reason": "one or two sentences with the theory or the number that decides it", "fair": true | false}],
   "advice": "when something is not fair: what to change in the module (estimator, default, algorithm) so the original test passes, or
-   that the original limit cannot be met and why (at most 60 words)"}}
+   that the original limit cannot be met and why (at most 60 words)",
+  "criteria": [] or [{"criterion_id": "AC2", "statement": "the whole statement with the right number"}] only when you ruled a change
+   fair because a criterion's own number, one the user did not give, was wrong}}
 """
 DRAWN_FORMAT = """
 A fix for the look of a page in a science teaching module changed how something it plots is computed. Every test already passed before
@@ -1572,7 +1575,7 @@ class ModuleBuilder:
         ids = self.criterion_failures(result.get("output", ""), known.get("task_spec", {}), known.get("test_plan"), result.get("tests"), partial=True)
         if not ids:
             return {}
-        stated = set().union(*(checks.statement_numbers(c.get("statement", "")) for c in known["task_spec"].get("acceptance_criteria", [])
+        stated = set().union(*(checks.binding_numbers(c) for c in known["task_spec"].get("acceptance_criteria", [])
                                if c.get("id") in ids))
         failing = set(reports.failing_tests(result.get("output", ""))[0]) | {t["name"] for t in result.get("tests") or [] if t.get("status") == "FAIL"}
         found: dict[str, str] = {}
@@ -1650,7 +1653,8 @@ class ModuleBuilder:
             if block:
                 digest.append(block.group(0)[-1_500:])
         digest = digest or [output[:2_000]]
-        criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" for c in known.get("task_spec", {}).get("acceptance_criteria", []))
+        criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" + (f" [the user's words: {c['quote']}]" if c.get("quote") else " [ours; its numbers are estimates]" if c.get("source") == "planner" else "")
+                             for c in known.get("task_spec", {}).get("acceptance_criteria", []))
         tested = related_files(module, {c["path"] for c in changes}, depth=1)
         code, room = [], 14_000
         for path in sorted(p for p in tested if p.startswith("engine/") and (module / p).is_file()):
@@ -1719,7 +1723,20 @@ class ModuleBuilder:
                   "advice": str(artifact.get("advice") or "")[:500] if unfair else "",
                   "fair": {name: str(verdicts[name].get("reason") or "")[:300] for name in names if name not in unfair}}
         self._emit(run_id, "tests.judged", {"tests": names, **ruling})
+        if not unfair:
+            self._correct_estimates(run_id, known, artifact.get("criteria"), reason)
         return ruling
+
+    def _correct_estimates(self, run_id: str, known: dict, changes, why: str) -> None:
+        """A criterion whose own number was a wrong estimate reads right from here on, or the Tester's report and the next
+        repair would hold the module to it again. A number the user gave is never moved here."""
+        now = {c["id"]: c for c in known.get("task_spec", {}).get("acceptance_criteria", [])}
+        moved = [c for c in changes if isinstance(c, dict) and str(c.get("statement") or "").strip() and c.get("criterion_id") in now
+                 and "source" in now[c["criterion_id"]] and checks.binding_numbers(now[c["criterion_id"]]) <= checks.statement_numbers(str(c["statement"]))] if isinstance(changes, list) else []
+        for change in moved:
+            self.w.amend_criterion(run_id, change["criterion_id"], str(change["statement"])[:1000], why[:600], "tester")
+        if moved:
+            known["task_spec"] = self.w.artifacts(self.store.get(run_id))["task_spec"]
 
     def _keep_fixing(self, run_id: str, module: Path, known: dict, result: dict, file_set: dict, label: str,
                      allow_question: bool = False) -> tuple[dict, dict]:
@@ -2128,7 +2145,9 @@ class ModuleBuilder:
             for change in test_edits.changed_tests(original.read_text(encoding="utf-8"), now.get(path), named, others):
                 who = f"approved by the Tester: {fair[change['test']]}" if change["test"] in fair else "not reviewed: it was not failing when a repair changed it"
                 lines.append(f"- {change['test']}: {_first_difference(change)} ({who})")
-        return "\n\nTests a repair changed in what they expect:\n" + "\n".join(lines) if lines else ""
+        corrected = {e.data["criterion_id"]: e.data["statement"] for e in run.events if e.type == "criterion.changed" and e.sequence > since and e.data.get("by") == "tester"}
+        return (("\n\nEstimates of ours in the plan that turned out wrong and were corrected:\n" + "\n".join(f"- {id_} now reads: {text}" for id_, text in corrected.items()) if corrected else "")
+                + ("\n\nTests a repair changed in what they expect:\n" + "\n".join(lines) if lines else ""))
 
     def _moved_starts(self, run: RunRecord, module: Path) -> list[str]:
         """For the summary of a change: controls and example data the module already had that now start at something else."""
@@ -2847,7 +2866,8 @@ def plan_cases(test_plan: dict, only: set[str] | None = None) -> str:
     lines = [f"- {c['id']} [{c['layer']}{', edge' if c.get('edge_case') else ''}] ({','.join(c.get('criterion_ids', []))}): {c['description']}"
              for c in test_plan.get("cases", []) if only is None or c["id"] in only]
     skip = test_plan.get("not_runnable") or []
-    sizes = [f"- {m['case_id']}: plot {m['plot']} at {m.get('at', 'the point of the case')} is {m['expected']} (tolerance {m.get('tolerance', 'as the case says')})"
+    sizes = [f"- {m['case_id']}: plot {m['plot']} at {m.get('at', 'the point of the case')} is {m['expected']} (tolerance {m.get('tolerance', 'as the case says')}"
+             + (f"; from {m['expression']})" if m.get("expression") else "; an estimate: correct it when theory gives another value)")
              for m in test_plan.get("magnitudes") or [] if m.get("case_id") and m.get("expected") is not None and (only is None or m["case_id"] in only)]
     return ("test_plan cases (write a test for each runnable one):\n" + "\n".join(lines)
             + ("\nSizes these cases must pin, computed by the code that fills the plot:\n" + "\n".join(sizes) if sizes else "")

@@ -57,7 +57,7 @@ class MagnitudeRules(unittest.TestCase):
             self.assertEqual(schemas.validate("test_plan", plan), [], rows)
 
     def test_the_builder_is_told_the_sizes(self):
-        self.assertIn("- T1: plot p_predict at t = 0 is 2.0 (tolerance 1%)", plan_cases({**PLAN, "magnitudes": [SIZE]}))
+        self.assertIn("- T1: plot p_predict at t = 0 is 2.0 (tolerance 1%; an estimate: correct it when theory gives another value)", plan_cases({**PLAN, "magnitudes": [SIZE]}))
 
 
 class AskedOnce(Helpers):

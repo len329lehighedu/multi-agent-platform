@@ -982,6 +982,10 @@ async function loadChecks() {
   const accepted = {};
   events.forEach((e) => { if (e.type === 'artifact.accepted' && e.data.artifact) accepted[e.data.name] = e.data.artifact; });
   const criteria = (accepted.task_spec?.acceptance_criteria || []).map((c) => ({ ...c }));
+  events.filter((e) => e.type === 'criterion.changed').forEach((e) => {
+    const criterion = criteria.find((c) => c.id === e.data.criterion_id);
+    if (criterion) criterion.statement = e.data.statement;
+  });
   events.filter((e) => e.type === 'criterion.amended').forEach((e) => {
     const criterion = criteria.find((c) => c.id === e.data.criterion_id);
     if (criterion) criterion.amended = `${e.data.current} → ${e.data.proposed}`;
@@ -1219,7 +1223,7 @@ function handle(event) {
   const data = event.data;
   const hub = HUB.id;
   state.eventTime = event.created_at;
-  if (['build.checks', 'build.completed', 'build.failed', 'visual.reviewed', 'visual.fixed', 'visual.skipped', 'criterion.amended'].includes(event.type)
+  if (['build.checks', 'build.completed', 'build.failed', 'visual.reviewed', 'visual.fixed', 'visual.skipped', 'criterion.amended', 'criterion.changed'].includes(event.type)
     || (event.type === 'artifact.accepted' && ['task_spec', 'test_plan', 'qa_report'].includes(data.name))) scheduleChecks();
   switch (event.type) {
     case 'run.created':
@@ -1454,6 +1458,12 @@ function handle(event) {
       setPhase('running');
       setNode('builder', 'running', 'Working');
       addTimeline(`You chose: ${{ accept: 'accept the new threshold', keep: 'keep the threshold', stop: 'stop the build' }[data.decision]}`, 'blue');
+      break;
+    case 'criterion.changed':
+      if (NAMES[data.by]) addTimeline(`${data.criterion_id} was an estimate and now reads: ${data.statement}`, 'green', data.why || '');
+      break;
+    case 'artifact.accepted_with_notes':
+      addTimeline(`${NAMES[data.agent_id] || 'The agent'}'s work was accepted with open remarks`, '', (data.notes || []).join(' '));
       break;
     case 'criterion.amended':
       addTimeline(`${data.criterion_id} changed: ${data.current} → ${data.proposed}`, 'green', 'Approved by you; recorded in the run.');

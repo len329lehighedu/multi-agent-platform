@@ -188,6 +188,18 @@ class RefereeTests(StoppedHelpers):
         self.assertFalse(first["passed"])
         self.assertIn("test_ac1_best_degree_in_range", first["output"].split("did not run", 1)[1])
 
+    def test_a_wrong_estimate_is_corrected_in_the_plan_and_the_users_number_is_not(self):
+        ours = {"id": "AC1", "statement": "The two fits agree to 1e-6.", "verification": "unit_test", "source": "planner"}
+        theirs = {"id": "AC2", "statement": "It trains within 5 seconds.", "verification": "unit_test", "source": "user", "quote": "at most 5 seconds"}
+        flow = mock.Mock()
+        builder = build.ModuleBuilder(flow)
+        flow.artifacts.return_value = {"task_spec": {"acceptance_criteria": ["as it reads now"]}}
+        known = {"task_spec": {"acceptance_criteria": [ours, theirs]}}
+        builder._correct_estimates("r", known, [{"criterion_id": "AC1", "statement": "The two fits agree to 1e-2."}, {"criterion_id": "AC2", "statement": "It trains within 60 seconds."},
+                                                {"criterion_id": "AC9", "statement": "x"}, "odd"], "They differ by the penalty.")
+        self.assertEqual([call.args[1:3] for call in flow.amend_criterion.call_args_list], [("AC1", "The two fits agree to 1e-2.")])
+        self.assertEqual(known["task_spec"]["acceptance_criteria"], ["as it reads now"])
+
     def test_a_support_file_with_the_tolerance_is_seen(self):
         with tempfile.TemporaryDirectory() as folder:
             module = Path(folder)

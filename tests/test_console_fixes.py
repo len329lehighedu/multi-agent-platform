@@ -169,6 +169,14 @@ class ConsoleTest(unittest.TestCase):
 
     # -- the chat of a stopped run -----------------------------------------------------------
 
+    def sent(self, page, api):
+        """The box is empty and the message has left the page (on a busy computer the second comes later)."""
+        page.wait_for_function("document.querySelector('#prompt').value === ''")
+        for _ in range(100):
+            if api.posts:
+                return
+            page.wait_for_timeout(50)
+
     def test_a_message_to_a_stopped_run_is_a_hint_to_keep_going_with(self):
         api = Api(kind="feature").add("plan.approved").add("build.failed", rolled_back=True, reason="x").ends("failed", CLOSED, True)
         with self.page(api) as page:
@@ -177,7 +185,7 @@ class ConsoleTest(unittest.TestCase):
             self.says(page, "#messages", "up to 1000 characters")
             self.assertEqual(len(page.input_value("#prompt")), 1001)
             self.write(page, "still broken")
-            page.wait_for_function("document.querySelector('#prompt').value === ''")
+            self.sent(page, api)
         self.assertEqual(api.posts, [("/runs/r1/retry", {"note": "still broken"})])
 
     def test_a_message_to_a_run_that_cannot_go_on_plans_again_with_the_request_it_is_about(self):
@@ -186,7 +194,7 @@ class ConsoleTest(unittest.TestCase):
         with self.page(api) as page:
             self.says(page, "#failure-title", CLOSED["title"])
             self.write(page, "still broken")
-            page.wait_for_function("document.querySelector('#prompt').value === ''")
+            self.sent(page, api)
         path, body = api.posts[0]
         self.assertEqual((path, body["mode"], body["setup"]), ("/runs", "feature", True))
         self.assertEqual(body["goal"], GOAL + "\n\nThe step was too large.\n\nstill broken")
@@ -270,7 +278,7 @@ class ConsoleTest(unittest.TestCase):
         with self.page(api, run=False) as page:
             self.assertTrue(page.is_checked("input[name=mode][value=change]"))
             self.write(page, "Make the plot title larger")
-            page.wait_for_function("document.querySelector('#prompt').value === ''")
+            self.sent(page, api)
         self.assertEqual((self.created(api)["mode"], self.created(api)["setup"]), ("change", False))
 
     def test_new_feature_and_plan_it_again_are_planned_first(self):
@@ -284,7 +292,7 @@ class ConsoleTest(unittest.TestCase):
             self.says(page, "#failure-title", CLOSED["title"])
             page.click("#failure-actions button")
             page.click("#send")
-            page.wait_for_function("document.querySelector('#prompt').value === ''")
+            self.sent(page, api)
         self.assertEqual((self.created(api)["goal"], self.created(api)["mode"], self.created(api)["setup"]), ("Finding", "feature", True))
 
     # -- stopping at a threshold -----------------------------------------------------------------

@@ -339,12 +339,6 @@ class PlanningWorkflow:
                 + [f"The person changed {e.data['criterion_id']} from \"{e.data['before']}\" to \"{e.data['statement']}\". An older number elsewhere in the plan no longer counts."
                    for e in run.events if e.type == "criterion.changed" and not self._is_agent(e.data.get("by"))])
 
-    def decisions(self, run: RunRecord) -> list[str]:  # STUB until fix/planning is merged
-        return []
-
-    def amend_criterion(self, *args) -> None:  # STUB until fix/planning is merged
-        return None
-
     # -- execution ---------------------------------------------------------
 
     def _execute(self, run_id: str, start: int) -> None:
