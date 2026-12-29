@@ -37,7 +37,7 @@ from . import reports
 from . import shared_files
 from . import test_edits
 from . import visual
-from .check_results import (_counts, _tail, _timeout_report, failing_names, failing_set, failure_digest, opens, run_checks,  # noqa: F401
+from .check_results import (_counts, _tail, _timeout_report, failing_names, failing_set, failure_digest, opens, rerun_alone, run_checks,  # noqa: F401
                             slow_stack, test_results, TESTS_READ)
 from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_env, module_environment_note
@@ -50,6 +50,7 @@ from .workspaces import (Baseline, Snapshot, file_index, fingerprint, importers,
 from .workflow import MANAGER, PLANNED_FROM, ArtifactRejected, PlanningWorkflow, _add_usage, condense, parse_agent_reply
 
 MAX_REPAIRS = 2
+UNREADABLE = "Python cannot read this file"  # as artifacts.check_file_set says it
 
 BUILD_FORMAT = """
 Build mode: you write real files. Reply with one JSON object and nothing else:
@@ -1539,7 +1540,7 @@ class ModuleBuilder:
         ran = [t for t in result.get("tests") or [] if not str(t.get("where", "")).startswith("unittest.")]
         none = not ran and bool(re.search(r"tests/ directory is missing|NO TESTS RAN|Ran 0 tests|No module named '?pytest", str(result.get("output", ""))))
         self._emit(run_id, "checks.before", {"passed": result["passed"], "failing": sorted(names | unloaded)[:60], **({"no_tests": True} if none else {}),
-                                             "output": "" if result["passed"] else result["output"][-1500:], "duration_ms": result["duration_ms"]})
+                                             "output": "" if result["passed"] else result["output"][:1500], "duration_ms": result["duration_ms"]})
 
     def _without_tests(self, run_id: str, module: Path, result: dict) -> dict:
         """A module that had no test the platform can run (none at all, or pytest without pytest) is judged by loading it: a
@@ -1553,7 +1554,7 @@ class ModuleBuilder:
             loaded = opens(module) or {"passed": True, "output": "", "shown": ""}
         except Exception as error:
             loaded = {"passed": False, "output": f"The app did not finish loading: {error}", "shown": ""}
-        return {**result, "passed": loaded["passed"], "untested": True, "output": loaded["output"][-3500:], "command": "no tests to run" + loaded["shown"]}
+        return {**result, "passed": loaded["passed"], "untested": True, "output": loaded["output"][:3500], "command": "no tests to run" + loaded["shown"]}
 
     def _on_current_files(self, run_id: str, label: str, context: str, ask) -> dict:
         """The Builder's answer, made from the files as they are now: when one it wants to write changed meanwhile, it is
@@ -1877,6 +1878,16 @@ class ModuleBuilder:
                 break
             self._emit(run_id, "artifact.rejected", {"agent_id": "builder", "name": "file_set", "attempt": attempt, "errors": errors[:8],
                                                      **({"reply_head": response.text[:300]} if reply["artifact"] is None else {})})
+            broken = {e.split(", line ")[0] for e in errors if UNREADABLE in e}
+            if broken and all(UNREADABLE in e for e in errors) and isinstance(reply["artifact"], dict) and kind in ("build", "revision"):
+                if attempt >= limit:
+                    break  # written as it is: the checks name the line, and the repair with tools corrects it
+                # The other files are good: a whole new answer would put a different file at risk each time.
+                kept = {**reply["artifact"], "files": [f for f in reply["artifact"]["files"] if f["path"] not in broken]}
+                msgs += [{"role": "assistant", "content": response.text},
+                         {"role": "user", "content": "Your other files are kept, but Python cannot read these:\n- " + "\n- ".join(errors[:8]) + "\nReturn the same JSON object "
+                          "with `files` holding ONLY these files (complete content); do not repeat the others."}]
+                continue
             if attempt >= limit:
                 self._emit(run_id, "agent.billed", {"agent_id": "builder", "step": label, "usage": usage, "outcome": "rejected"})
                 raise ArtifactRejected(f"file_set rejected after repair: {'; '.join(errors[:3])}")
@@ -1993,8 +2004,9 @@ class ModuleBuilder:
             before = self._failed_before(run_id)
             asked_for = self._asked(self.store.get(run_id))
             context = (self._design_context(self.store.get(run_id), known, condensed=True) + (f"\n\n{asked_for}" if asked_for else "")
-                       + f"\n\nThe module's automated checks failed. Real output (tail):\n{result['output']}\n\nRelevant files:\n"
-                       + self._repair_files(module, existing, result["output"], {f["path"] for f in file_set["files"]})
+                       + f"\n\nThe module's automated checks failed. Real output (tail):\n{result['output']}\n\n{self._comes_and_goes(module, result)}Relevant files:\n"
+                       + self._repair_files(module, existing, result["output"] + "\n" + " ".join(f"tests/{str(t.get('where', '')).split('.')[0]}.py" for t in result.get("tests") or []
+                                                                                                  if t.get("status") in ("FAIL", "ERROR", "timeout")), {f["path"] for f in file_set["files"]})
                        + self._same_failure_note(run_id, result["output"])
                        + (f"\n\n{hint}" if hint else "")
                        + (f"\n\nA stronger reader checked whether the criterion can be met as written, and says it can: {advice}"
@@ -2831,6 +2843,19 @@ class ModuleBuilder:
             total += len(text)
             blocks.append(f"--- {path}\n{text}")
         return "\n".join(blocks) or ModuleBuilder._files_block(module, existing)
+
+    @staticmethod
+    def _comes_and_goes(module: Path, result: dict) -> str:
+        """For the Builder: failing tests that pass when run again alone. Without it, it looks for the fault in the science."""
+        failed = [t for t in result.get("tests") or [] if t.get("status") in ("FAIL", "ERROR")]
+        if result.get("partial") or not 0 < len(failed) <= 6:  # a partial run is alone already; many failures have one cause
+            return ""
+        try:
+            names = rerun_alone(module, failed)
+        except Exception:  # a help, never a reason to stop
+            return ""
+        return (f"{', '.join(names)}: passes when run again alone with the same code. It depends on random numbers without a fixed seed, or on what "
+                "another test leaves behind. Fix that, not the science.\n\n") if names else ""
 
     def _same_failure_note(self, run_id: str, output: str) -> str:
         """When the last repair changed only tests and the same test fails again, the code under test is the likelier cause."""

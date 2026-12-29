@@ -151,6 +151,28 @@ class HandedOver(StoppedHelpers):
         self.assertEqual(self.text(client, run_id), ORIGINAL + "# faster\n")
 
 
+    def test_a_file_python_cannot_read_never_costs_the_others(self):
+        """Only that file is asked for again; when it is still wrong it is written, and the repair, which sees the line, corrects it."""
+        def half(_text):
+            return reply({ENGINE: "def fit_line(xs, ys):\nreturn 0\n", "README.md": "# New words\n"})
+
+        provider = Watched(on_revision=half, on_repair=lambda _t: reply({ENGINE: ORIGINAL + "# again\n"}))
+        client, run_id, _ = self.built(provider)
+        run = self.change(client, run_id, "Other words, and a faster fit")
+        self.assertEqual(provider.builder_calls.count("revision"), 2)
+        self.assertTrue(self.last(run, "revision.completed")["checks_passed"], self.types(run)[-6:])
+        self.assertEqual((self.text(client, run_id), self.text(client, run_id, "README.md")), (ORIGINAL + "# again\n", "# New words\n"))
+
+    def test_the_builder_is_told_of_a_test_that_passes_alone(self):
+        leaves = ("import unittest\nimport engine.sindy_model as m\nclass A(unittest.TestCase):\n    def test_a_first(self):\n        m.left = True\n"
+                  "    def test_b_second(self):\n        self.assertFalse(hasattr(m, 'left'))\n")
+        provider = Watched(on_revision=lambda _t: reply({"tests/test_order.py": leaves}), on_repair=lambda _t: reply({"tests/test_order.py": leaves.replace("m.left = True", "pass")}))
+        client, run_id, _ = self.built(provider)
+        run = self.change(client, run_id, "Add a test")
+        self.assertIn("test_b_second: passes when run again alone", provider.texts("file_set:repair")[0])
+        self.assertTrue(self.last(run, "revision.completed")["checks_passed"], self.types(run)[-6:])
+
+
 class Reading(unittest.TestCase):
     def run_with(self, *events):
         run = RunRecord.create("x")
