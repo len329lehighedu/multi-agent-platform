@@ -48,6 +48,8 @@ Every artifact must pass two deterministic checks before the next step begins:
    Researcher's algorithm exactly. Names are compared loosely (case, spacing, a
    trailing "(note)"); a rejection says what to add and what is there now.
 
+Another spelling or a plain synonym of a label, a name that is no identifier and a list left out
+because it is empty are put right by code (`settle` and `tidy_names`), without a second answer.
 A failure triggers a targeted repair request that lists exactly what failed, then fresh
 attempts. An artifact that still fails is mended by code (`usable.py`) and accepted with open
 remarks in the plan (`artifact.accepted_with_notes`); only one that lacks what the next step
@@ -74,7 +76,10 @@ Nothing is built until the user approves the plan.
    closed between `plan.ready` and approval.
 2. **Build.** The Builder returns whole files as a `file_set` artifact. Code checks paths (relative,
    no `..`, allowed file types, size) and that every file in the design exists, then writes them to
-   `<workspace>/module/` and snapshots them with git.
+   `<workspace>/module/` and snapshots them with git. After two answers the files that are good are
+   taken, and a file nobody wrote becomes an open point; only without an app file or an engine is it
+   asked for from the start. Data the user brought is never written over (later changes may add to
+   it, or change it when the user names the file).
 3. **Test.** The orchestrator runs the module's own `tests/` as a subprocess. No model tokens.
    A failure goes back to the Builder, which repairs with tools on a private copy of the module
    (`workbench.py`): it reads, edits, runs the tests, measures, and hands over when they pass. A
@@ -87,7 +92,9 @@ Nothing is built until the user approves the plan.
    its attempt kept. A check that failed before the work began is said to be older than it.
 5. **Verify.** The Tester reads the real test output and reports one result per planned case
    (`qa_report`). Cases the automated run did not exercise must be `not_run` with a reason.
-   Code rejects a report with missing cases or a `ready_for_review` verdict next to failures.
+   Code rejects a report with missing cases or a `ready_for_review` verdict next to failures. A
+   defect that is news (not what the Designer noted, not a remark about tests) goes to the Builder
+   once; what is left is an open point.
 6. **Summary.** Code renders the result for the user (per-case evidence, defects, what was not run).
 7. **Changes.** After a build the chat accepts change requests. The Builder gets the current files
    and what the message before was about, and returns only the files it changes, or an answer when

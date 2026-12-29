@@ -6,7 +6,7 @@
       "case_id": {"type": "string"},
       "status": {"type": "string", "enum": ["passed", "failed", "blocked", "not_run"]},
       "evidence": {"type": "string", "minLength": 3}}}},
-    "defects": {"type": "array", "items": {"type": "object", "required": ["id", "severity", "owner", "expected", "actual"], "properties": {
+    "defects": {"type": "array", "default": [], "items": {"type": "object", "required": ["id", "severity", "owner", "expected", "actual"], "properties": {
       "id": {"type": "string"}, "severity": {"type": "string", "enum": ["blocker", "major", "minor"]},
       "owner": {"type": "string", "enum": ["builder", "researcher", "project_manager"]},
       "expected": {"type": "string"}, "actual": {"type": "string"}}}},

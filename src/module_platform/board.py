@@ -102,7 +102,7 @@ def column_of(run: RunRecord | None, has_files: bool = False) -> tuple[str, str]
             return "planning", "Agents are planning"
         return "building", "Agents are building or changing the module"
     if run.status == RunStatus.READY_FOR_REVIEW:
-        points = len(handed.data["open"]) if (handed := delivery.open_work(run)) else 0
+        points = len(delivery.standing(run))
         return "ready", f"Ready to open; {points} thing{'s' if points != 1 else ''} to look at" if points else "Module built and checked"
     if run.status == RunStatus.NEEDS_REVIEW:
         return "failed", "It does not open yet; keep going from the attempt"
@@ -140,6 +140,7 @@ def project_state(runs: list[RunRecord], files: int, spent: float | None) -> dic
         "audience": task.get("learner_audience"),
         "column": column,
         "reason": reason,
+        "open_points": len(delivery.standing(latest)) if latest and column == "ready" else 0,  # the list says "Ready" with these beside it
         "strip": strip(latest, column),
         "summary": short_goal(first.goal) if first else "",
         "title": _title(first) if built_here else None,

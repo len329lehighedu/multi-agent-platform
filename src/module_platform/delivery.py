@@ -64,7 +64,8 @@ def just_before(run: RunRecord, number: int) -> str:
             lines.append(f"Why it did not work: {cause.get('cause', '')} What would fix it: {cause.get('fix', '')}")
     points = [point for point in ended.data.get("open") or [] if isinstance(point, dict)]
     lines += [f"Not right yet: {point.get('says', '')}" + (f" ({point['test']})" if point.get("test") else "") for point in points[:OPEN_LIMIT]]
-    lines += [f"Not finished yet: {line}" for line in (ended.data.get("unfinished") or [])[:OPEN_LIMIT]]
+    told = {point.get("says") for point in points}
+    lines += [f"Not finished yet: {line}" for line in (ended.data.get("unfinished") or [])[:OPEN_LIMIT] if line[:400] not in told]
     return "What happened just before (the new message may be about this, or about something else):\n" + "\n".join(f"- {line}" for line in lines) if lines else ""
 
 
@@ -83,6 +84,51 @@ def open_work(run: RunRecord) -> RunEvent | None:
         if (event.type == "build.continued" and not event.data.get("auto")) or (event.type == "revision.requested" and event.data.get("number") not in answered):
             return None
     return None
+
+
+def standing(run: RunRecord) -> list[dict]:
+    """What is not right in the module as it is now, for the library: the open points of the last work that is still in it. A later change that
+    was put back says nothing about them, and the page used to call such a module "built and checked" (audit, 2026-12-29)."""
+    undone = False  # passing over the work the person undid, back to where it was asked for
+    edit = next((e for e in reversed(run.events) if e.type in ("file.edited", "file.edit_reverted", "build.completed", "revision.completed")), None)
+    fails = edit is not None and edit.type.startswith("file.") and edit.data.get("checks_passed") is False
+    broken = [{"test": "", "says": f"The checks fail since {edit.data.get('path')} was edited by hand.", "before": False}] if fails else []
+    for event in reversed(run.events):
+        if event.type == "build.undone":
+            undone = True
+        elif undone:
+            undone = event.type not in ("plan.approved", "revision.requested")
+        elif event.type == "build.accepted":
+            break
+        elif event.type in ("build.completed", "revision.completed"):
+            return event.data.get("open") or broken
+    return broken
+
+
+# A remark about the tests, not about the module.
+ABOUT_TESTS = re.compile(r"\btest_\w+|\btraceback\b.{0,120}\btests?\b|\b(?:test|run) output\b|\bcase ids?\b|\bunevidenced\b|\bunverified\b|\bno (?:\w+ ){0,3}tests?\b"
+                         r"|\b(?:not|no|never) (?:\w+ ){0,2}(?:tested|verified|confirmed|exercised|evidence)\b|\bw(?:as|ere) not checked\b|\btests? (?:\w+ ){0,3}(?:named|missing)\b", re.I)
+ABOUT_LOOK = re.compile(r"designer|screenshot|browser|bokeh ?(?:js|error|raise|report)|rendered page|platform check", re.I)
+
+
+def _alike(one: str, other: str) -> bool:
+    """Two remarks about the same thing, in other words or another language (then the measured numbers give it away)."""
+    words = [set(re.findall(r"\b[^\W\d_]{4,6}", text.lower())) for text in (one, other)]
+    numbers = [set(re.findall(r"\d\d+", text)) for text in (one, other)]
+    return 2 * len(words[0] & words[1]) >= max(1, min(map(len, words))) or len(numbers[0] & numbers[1]) >= 2
+
+
+def defects(run: RunRecord, qa: dict | None) -> list[dict]:
+    """The Tester's defects that are news. In the recorded builds (72 of them) nearly all repeated what the Designer had noted, also when it was
+    fixed since (the visual review repairs that and hands over what is left), or only said that a test is missing or named after no case."""
+    seen = [e for e in _since(run) if e.type in ("visual.captured", "visual.reviewed")]
+    noted = [f"{issue.get('where', '')} {issue.get('problem', '')}" for e in seen for issue in e.data.get("issues") or []]
+    news = []
+    for defect in (qa or {}).get("defects") or []:
+        said = str(defect.get("actual") or "")
+        if not ABOUT_TESTS.search(said) and not (seen and ABOUT_LOOK.search(said)) and not any(_alike(said, note) for note in noted):
+            news.append(defect)
+    return news
 
 
 def _words(test: str) -> str:

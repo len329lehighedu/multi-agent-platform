@@ -1172,7 +1172,10 @@ async function loadChecks() {
   const summary = el('section', 'check-summary');
   const counts = { passed: 0, failed: 0, blocked: 0, not_run: 0 };
   Object.values(results).forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; });
-  const verdict = qa ? VERDICT[qa.verdict] || ['idle', qa.verdict] : ['idle', cases.length ? 'Planned, not run yet' : 'No QA report'];
+  // Once the work is handed over, the facts say how it stands: the Tester's word stood as "Needs repair" beside checks that all passed.
+  const ended = events.filter((e) => ['build.completed', 'revision.completed'].includes(e.type)).at(-1)?.data;
+  const verdict = ended && hasOpenPoints(ended) ? ['warn', `${plural((ended.open || []).length || 1, 'thing')} to look at`]
+    : ended && qa ? ['ok', counts.not_run ? `Passed, ${counts.not_run} not tried` : 'Passed'] : qa ? VERDICT[qa.verdict] || ['idle', qa.verdict] : ['idle', cases.length ? 'Planned, not run yet' : 'No QA report'];
   summary.append(el('span', `verdict ${verdict[0]}`, verdict[1]));
   const facts = el('p', 'check-facts');
   if (qa) {
@@ -1286,10 +1289,10 @@ async function loadChecks() {
   }
 
   body.replaceChildren(...sections);
-  // The tab says when something needs a look: failed or blocked cases, a failed test run, or a
-  // verdict that is not "ready for review".
+  // The tab says when something needs a look: failed or blocked cases, a failed test run, open points, or,
+  // before the work is handed over, a verdict that is not "ready for review".
   const bad = counts.failed + counts.blocked + (last && !last.data.passed ? 1 : 0);
-  const flagged = bad || (qa && qa.verdict !== 'ready_for_review');
+  const flagged = bad || (ended ? hasOpenPoints(ended) : qa && qa.verdict !== 'ready_for_review');
   $('#checks-badge').hidden = !flagged;
   $('#checks-badge').textContent = bad || '!';
   $('#checks-badge').setAttribute('aria-label', flagged ? `${verdict[1]}${bad ? `, ${bad} failing` : ''}` : '');
@@ -1562,7 +1565,7 @@ function handle(event) {
       setPhase('built');
       [...SPECIALISTS.map((a) => a.id), hub].forEach((id) => setNode(id, 'done'));
       loadTeam(false);
-      if (data.checks_passed === false) addTimeline(data.kind === 'feature' ? 'Feature added, with points to look at' : 'Module built, with points to look at', 'amber', `${data.version} · ${data.files.length} files in the module`);
+      if (hasOpenPoints(data)) addTimeline(data.kind === 'feature' ? 'Feature added, with points to look at' : 'Module built, with points to look at', 'amber', `${data.version} · ${data.files.length} files in the module`);
       else addTimeline(data.kind === 'feature' ? 'Feature verified' : 'Build verified', 'green', `${data.version} · ${data.files.length} files in the module`);
       scheduleRefresh(true);
       break;
@@ -1593,7 +1596,7 @@ function handle(event) {
       setPhase('built');
       scheduleRefresh();
       scheduleRefresh(true);
-      if (data.checks_passed === false) addTimeline(`Change ${data.number} applied, with points to look at`, 'amber', '', { files: data.files });
+      if (hasOpenPoints(data)) addTimeline(`Change ${data.number} applied, with points to look at`, 'amber', '', { files: data.files });
       else addTimeline(`Change ${data.number} applied`, 'green', '', { files: data.files });
       loadTeam(false);
       break;
@@ -1691,11 +1694,15 @@ function handle(event) {
   }
 }
 
-// The module was delivered while some checks still fail: a card to look at, not an error.
+function hasOpenPoints(data) {
+  return data.checks_passed === false || (data.open || []).length > 0; // passing tests do not show everything
+}
+
+// The module was delivered with points that are not right yet: a card to look at, not an error.
 function showOpenPoints(data) {
-  if (data.checks_passed !== false) return;
+  if (!hasOpenPoints(data)) return;
   setFailure({ kind: 'open_points', title: 'The module is ready to open; a few points are worth a look', open: data.open,
-    reason: 'You can use it now. These checks do not pass yet:', actions: [{ action: 'change', label: 'Describe what to fix' }] });
+    reason: 'You can use it now. This is not right yet:', actions: [{ action: 'change', label: 'Describe what to fix' }] });
 }
 
 // Messages without a message.created event (older runs) are shown once the replay has caught up.
@@ -3034,7 +3041,8 @@ function libraryRow(project, open) {
   text.append(el('span', 'shelf-title', name));
   if (name !== project.name) text.append(el('span', 'shelf-project', project.name));
   const facts = [project.versions ? `v${project.versions}` : project.has_module ? 'uploaded' : 'not built', project.last_activity && ago(project.last_activity)];
-  head.append(text, el('span', `pill ${project.column}`, COLUMN_LABEL[project.column] || 'Planning'),
+  const points = project.open_points || 0; // it opens, and something in it is not right yet: not the same green word as a module that passed
+  head.append(text, el('span', `pill ${points ? 'needs_you' : project.column}`, points ? `Ready, ${points} to look at` : COLUMN_LABEL[project.column] || 'Planning'),
     el('span', 'shelf-facts', facts.filter(Boolean).join(', ')), icon('down'));
   heading.append(head);
 

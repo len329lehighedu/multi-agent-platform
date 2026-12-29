@@ -104,7 +104,7 @@ class Finishing(test_build.BuildTests):
         self.assertEqual(self.data(run, "change.finished")["left"], [])
         done = self.data(run, "revision.completed")
         self.assertEqual(done["files"], [NEW, "tabs/keep_tab.py", "tests/test_extra.py"])
-        self.assertNotIn("Not finished", run["messages"][-1]["content"])
+        self.assertNotIn("Not right yet", run["messages"][-1]["content"])
 
     def test_what_the_builder_says_is_missing_is_finished_too(self):
         def half(_text):
@@ -127,7 +127,7 @@ class Finishing(test_build.BuildTests):
         provider.handlers["repair"] = lambda _t: reply({"tabs/keep_tab.py": STORED, "tests/test_extra.py": TEST.replace("assertTrue(True)", "assertFalse(False)")})
         _, _, run = self.change(provider)
         self.assertNotIn("change.unfinished", self.types(run))
-        self.assertNotIn("Not finished", run["messages"][-1]["content"])
+        self.assertNotIn("has to store the series", run["messages"][-1]["content"])
 
     def test_when_it_cannot_be_finished_the_user_is_told_and_the_change_stands(self):
         broken = 'import unittest\n\n\nclass T(unittest.TestCase):\n    def test_no(self):\n        self.fail("no")\n'
@@ -136,7 +136,7 @@ class Finishing(test_build.BuildTests):
         client, run_id, run = self.change(provider)
         self.assertEqual(run["status"], "ready_for_review")
         last = run["messages"][-1]["content"]
-        self.assertIn("Not finished", last)
+        self.assertIn("Not right yet:", last)
         self.assertIn("whole_series", last)
         paths = {f["path"] for f in client.get(f"/api/v1/runs/{run_id}/files").get_json()["items"]}
         self.assertIn(NEW, paths)

@@ -11,6 +11,7 @@ import ast
 import json
 import re
 from collections import Counter
+from copy import deepcopy
 from pathlib import Path
 
 from .formula import evaluate
@@ -41,7 +42,8 @@ class ArtifactSchemas:
         return errors
 
     def settle(self, name: str, data) -> list[str]:
-        """What a schema settles by itself: a required value that was left out and has a default, and a label outside a list that has `other`.
+        """What a schema settles by itself: a required value that was left out and has a default, a label written another way or by a
+        plain synonym, and a label outside a list that has `other`. A label that could mean something else is asked for.
         Four plans of four were written again for a tag such as "random_forest" (live, 2026-12-28). Returns what changed."""
         changes: list[str] = []
         _settle(self._schemas[name], data, name, changes)
@@ -69,12 +71,41 @@ def _default(schema: dict):
     return fields if fields and None not in fields.values() else None
 
 
+# Other words for a label, each with the labels it stands for: the one the field knows is meant.
+SYNONYMS = {
+    "dropdown": ("select",), "drop_down": ("select",), "combobox": ("select",), "menu": ("select",),
+    "checkbox": ("toggle",), "switch": ("toggle",), "textbox": ("text",), "text_input": ("text",),
+    "upload": ("file_input", "user_upload"), "file_upload": ("file_input", "user_upload"), "data_table": ("table",),
+    "primary": ("main",), "secondary": ("diagnostic",), "logarithmic": ("log",),
+    "unit": ("unit_test",), "integration": ("engine",), "integration_test": ("engine",),
+    "ui": ("ui_contract", "ui_contract_test"), "ui_test": ("ui_contract", "ui_contract_test"), "browser": ("browser_check",), "browser_test": ("browser", "browser_check"),
+    "ui_contract": ("ui_contract_test",), "scientific": ("scientific_oracle",), "oracle": ("scientific", "scientific_oracle"),
+    "regression": ("regressor",), "classification": ("classifier",), "analyse": ("analyze",),
+    "pass": ("passed",), "ok": ("passed",), "fail": ("failed",), "skipped": ("not_run",), "critical": ("blocker",),
+}
+
+
+def label(options: list, value) -> str | None:
+    """The label of `options` that `value` is another spelling or a plain synonym of, or None."""
+    key = name_key(value)
+    same = next((option for option in options if name_key(option).replace("_", "") == key.replace("_", "")), None) if key else None
+    return same or next((option for option in SYNONYMS.get(key, ()) if option in options), None)
+
+
 def _settle(schema: dict, value, path: str, changes: list[str]) -> None:
+    def spelled(sub: dict, given, where: str):
+        meant = label(sub["enum"], given) if "enum" in sub and isinstance(given, str) and given not in sub["enum"] else None
+        if meant:
+            changes.append(f"{where}: {given[:60]} is {meant}")
+        return meant or given
+
     if isinstance(value, dict):
         for key, sub in schema.get("properties", {}).items():
             if value.get(key) is None and key in schema.get("required", []) and _default(sub) is not None:
-                value[key] = _default(sub)
-                changes.append(f"{path}.{key}: {value[key]}, as usual")
+                value[key] = deepcopy(_default(sub))
+                changes.append(f"{path}.{key}: {value[key] if value[key] != [] else 'none'}, as usual")
+            elif key in value:
+                value[key] = spelled(sub, value[key], f"{path}.{key}")
             _settle(sub, value.get(key), f"{path}.{key}", changes)
     elif isinstance(value, list):
         labels = schema.get("items", {}).get("enum", [])
@@ -82,6 +113,8 @@ def _settle(schema: dict, value, path: str, changes: list[str]) -> None:
             known = [name for name in dict.fromkeys(re.sub(r"[\s-]+", "_", str(item).strip().lower()) for item in value) if name in labels]
             changes.append(f"{path}: kept {', '.join(known) or 'other'} of {', '.join(map(str, value))[:200]}")
             value[:] = known or ["other"]
+        elif labels:
+            value[:] = [spelled(schema["items"], item, f"{path}[]") for item in value]
         for item in value:
             _settle(schema.get("items", {}), item, f"{path}[]", changes)
 
@@ -477,6 +510,10 @@ def strip_folder_prefix(artifact, folder: str | None) -> list[str]:
     return changed
 
 
+FOLDER_ROLES = {"tests": "test", "tabs": "tab", "templates": "page", "engine": "engine", "static": "static", "data": "data"}
+ROLES = {*FOLDER_ROLES.values(), "entry", "config"}  # as design_spec lists them
+
+
 def tidy_names(name: str, artifact) -> list[str]:
     """Fix by code what a repair round would only rename: a hyphenated section name, a hyperparameter written as a
     label, a design entry that is just a folder (`data/`). Returns what changed, for the run's records."""
@@ -484,23 +521,26 @@ def tidy_names(name: str, artifact) -> list[str]:
     if not isinstance(artifact, dict):
         return changes
 
-    def rename(items, pattern, kind):
+    def rename(items, pattern, kind, key="name"):
         if not isinstance(items, list):
             return
-        taken = {i.get("name") for i in items if isinstance(i, dict)}
+        taken = {str(i.get(key)) for i in items if isinstance(i, dict)}
         for item in items:
-            if not isinstance(item, dict) or not isinstance(item.get("name"), str) or pattern.match(item["name"]):
+            if not isinstance(item, dict) or not isinstance(item.get(key), str) or pattern.match(item[key]):
                 continue
-            fixed = name_key(item["name"])[:40].strip("_")
+            fixed = name_key(item[key])[:40].strip("_")
+            if fixed[:1].isdigit():  # "2D view"
+                fixed = f"{kind}_{fixed}"[:40].strip("_")
             if fixed and pattern.match(fixed) and fixed not in taken:
-                changes.append(f"{kind} '{item['name'][:60]}' -> '{fixed}'")
+                changes.append(f"{kind} '{item[key][:60]}' -> '{fixed}'")
                 taken.add(fixed)
-                item["name"] = fixed
+                item[key] = fixed
 
     if name == "research_brief":
         rename(artifact.get("hyperparameters"), HYPERPARAMETER_NAME, "hyperparameter")
     elif name == "ui_spec":
         rename(artifact.get("sections"), IDENTIFIER, "section")
+        rename(artifact.get("tabs"), IDENTIFIER, "tab", "id")
         for tab in artifact.get("tabs") if isinstance(artifact.get("tabs"), list) else []:
             plots = [p for p in tab.get("plots") or [] if isinstance(p, dict)] if isinstance(tab, dict) and isinstance(tab.get("plots"), list) else []
             if plots and not any(p.get("role") == "main" for p in plots):
@@ -511,6 +551,13 @@ def tidy_names(name: str, artifact) -> list[str]:
         if folders:
             changes.append("dropped folder entries " + ", ".join(str(f["path"]) for f in folders))
             artifact["files"] = [f for f in artifact["files"] if f not in folders]
+        files = [f for f in artifact["files"] if isinstance(f, dict) and isinstance(f.get("path"), str)]
+        for item in files:  # what a file is for shows in its folder: "script", "module" or no role at all is not worth a second answer
+            if item.get("role") not in ROLES:
+                root = "/" not in item["path"] and item["path"].endswith(".py") and item["path"] not in PLATFORM_FILES
+                role = "entry" if root and not any(f.get("role") == "entry" for f in files) else FOLDER_ROLES.get(item["path"].split("/")[0], "config")
+                changes.append(f"{item['path'][:80]}: its role is {role}, not {str(item.get('role'))[:40]}")
+                item["role"] = role
     elif name == "test_plan" and "magnitudes" in artifact:
         # Optional, so a malformed entry must never cost the plan: it is dropped and its plot reads as not checked.
         rows = artifact["magnitudes"] if isinstance(artifact["magnitudes"], list) else []
@@ -1100,8 +1147,8 @@ def check_qa(test_plan: dict, qa: dict) -> list[str]:
     return errors
 
 
-def render_build_summary(task_spec: dict, qa: dict | None, files: list[str], checks: dict, version: str) -> str:
-    """User-facing result of a build, written by code from evidence rather than by a model."""
+def render_build_summary(task_spec: dict, qa: dict | None, files: list[str], checks: dict, version: str, points: int = 0) -> str:
+    """User-facing result of a build, written by code from evidence rather than by a model. `points`: what is listed as not right yet."""
     lines = [f"Build {version}: {len(files)} files written. Automated checks: {'PASSED' if checks['passed'] else 'FAILED'}."]
     if qa:
         label = {"passed": "passed", "failed": "FAILED", "blocked": "blocked", "not_run": "not run"}
@@ -1112,9 +1159,10 @@ def render_build_summary(task_spec: dict, qa: dict | None, files: list[str], che
         for defect in qa["defects"]:
             lines.append(f"- DEFECT [{defect['severity']}] {defect['actual']} (expected: {defect['expected']})")
         open_cases = [r["case_id"] for r in qa["results"] if r["status"] == "not_run"]
-        if checks["passed"] and qa["verdict"] == "needs_repair" and open_cases and not qa["defects"] and not any(r["status"] in ("failed", "blocked") for r in qa["results"]):
+        settled = checks["passed"] and not points and not qa["defects"] and not any(r["status"] in ("failed", "blocked") for r in qa["results"])
+        if settled and open_cases:
             lines.append(f"Nothing failed. {len(open_cases)} planned check(s) have no test yet ({', '.join(open_cases)}): try them by hand, or ask for their tests to be added.")
-        else:
+        elif not settled and not points:  # else what is open is listed already, or the first line says it: "PASSED" and "needs repair" stood in one message
             lines.append(f"Tester verdict: {qa['verdict'].replace('_', ' ')}.")
     lines += ["", "Tell me what to change (layout, labels, colours, plots, defaults) and the Builder will edit the module and re-run the checks."]
     return "\n".join(lines)

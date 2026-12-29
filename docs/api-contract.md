@@ -142,7 +142,8 @@ hidden folders or caches. The download is offered under the project's own name (
 written into the module): `python3 flask_app.py` for modules whose page the platform wrote, two commands
 for a module with its own `flask_app.py`, `bokeh serve --show` for a Bokeh-only module.
 
-`GET /projects` lists projects with `run_count`, `versions` (completed builds), `files`, `has_module` and
+`GET /projects` lists projects with `run_count`, `versions` (completed builds), `files`, `has_module`, `open_points` (how many things are
+not right in a module that is ready, also when a later change was put back) and
 their `runs` (each with a short `name` for lists, `status`, `built`, and `needs_you` while it waits for an answer or for a plan to be
 approved); `GET /projects/{id}` returns one, with `module_dir`, `external`, `entry` (the Bokeh entry
 file), `has_page` (a Flask page with `templates/index.html`), `python` (the interpreter that runs it) and
@@ -215,8 +216,9 @@ code works out into `expected`. `artifact.accepted_with_notes` (`agent_id`, `nam
 ### Work handed over with open points
 
 A build or change ends in `build.completed` / `revision.completed` whenever the module opens. `checks_passed` says whether every check
-passes; if not, `open` lists `{"test", "says", "before"}` (`before`: it failed already when this work began; `checks.before` holds that first
-run), `can_undo`, and `halted` when a spent budget or a refused key ended the repairs. `recovery` then has `kind: "open_points"`, the same `open`, and these actions:
+passes. `open` lists what is not right yet as `{"test", "says", "before"}`: a failing check (`before`: it failed already when this work began;
+`checks.before` holds that first run) and, with an empty `test` and also when every check passes, what the page still shows wrong, a part that
+is not connected, a planned file that was not written, and a defect the Tester found and the Builder could not mend in one try. With it come `can_undo`, and `halted` when a spent budget or a refused key ended the repairs. `recovery` then has `kind: "open_points"`, the same `open`, and these actions:
 
 - `retry`: the Builder goes on from here, with an optional `note`. A try that leaves more open, or stops with an error (`build.try_stopped`), is undone.
 - `accept`: `POST /runs/{run_id}/accept` keeps it as it is (`build.accepted`).
@@ -428,7 +430,7 @@ Passing tests do not show that a change is complete. After the checks pass, the 
 file stores and for a control whose value no file reads (`loose_ends.py`, by code, only what this work added), and takes the
 Builder's own `unfinished` list from its `file_set`. When there is any, the Builder gets one step to finish it, with the files it needs
 and a test that does what the user does. Events: `change.unfinished` (`label`, `found`, `said`) and `change.finished` (`passed`,
-`files`, `left`). What is still open is in the closing message and in `unfinished` of `revision.completed` or `build.completed`. The
+`files`, `left`). What is still open is among the open points (`open`), and also in `unfinished` of `revision.completed` or `build.completed`. The
 message also says when a change to `engine/` or `tabs/` came without a test.
 
 ## Spend
