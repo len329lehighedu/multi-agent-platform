@@ -90,8 +90,9 @@ class RunsKeepPulledWork(LinkedModule):
         def builder(content):
             if "BOB" in content:  # asked again, with the pulled version
                 return reply({TAB: tab("BOB and ALICE")})
-            self.teammate({TAB: tab("BOB")})
-            self.pull()
+            if len(provider.builder_calls) == 1:  # the second call only asks for the planned tests
+                self.teammate({TAB: tab("BOB")})
+                self.pull()
             return reply({TAB: tab("ALICE")})
 
         provider = Scripted(on_build=builder)
@@ -112,7 +113,7 @@ class RunsKeepPulledWork(LinkedModule):
         client = self.make_client({"replay": Scripted(on_build=builder)})
         run = self.build(client, self.link(client))
         self.assertEqual(run["status"], "failed")
-        self.assertIn("EDIT2", (self.mine / TAB).read_text())
+        self.assertIn(f"EDIT{next(count) - 1}", (self.mine / TAB).read_text())  # the last edit by hand
         self.assertIn(f"{TAB} changed while the agents were working", self.events(run, "agent.failed")[-1]["error"])
         self.assertTrue(client.get(f"/api/v1/runs/{run['id']}").get_json()["can_retry"])
 
