@@ -43,7 +43,7 @@ from .orchestrator import Orchestrator
 from .providers.base import ModelProvider, ModelRequest, loads_lenient
 from .skills import SkillLibrary
 from .layout import entry_stem
-from .workspaces import file_index, fingerprint, module_files, provided_files, provided_files_note
+from .workspaces import file_index, fingerprint, module_files, provided_files, provided_files_note, repeated_rows_note
 
 MANAGER = "project_manager"
 PLANNED_FROM = "module-at-plan.json"  # in the run's records: the commit and the files the planning agents worked from
@@ -488,6 +488,8 @@ class PlanningWorkflow:
                        f"to the module folder: write `engine/model.py`, never `{Path(run.module_path).name}/engine/model.py`.\n\n")
         if existing is None and run.module_path:
             prefix += provided_files_note(Path(run.module_path), provided_files(run))
+        if agent.id == "researcher" and run.module_path:
+            prefix += repeated_rows_note(Path(run.module_path))
         prefix += retry_note(run, index)
         messages = [{"role": "user", "content": prefix + self._feature_note(run, existing) + self._context(run, step, resumed, known, self.decisions(run))}]
         usage: dict = {}
@@ -599,6 +601,8 @@ class PlanningWorkflow:
         store, agent = self.orchestrator.store, self.orchestrator.agents.get(step.agent_id)
         run = store.get(run_id)
         known = self.artifacts(run)
+        if step.artifact == "ui_spec" and not question:
+            notes = [*notes, *checks.ui_remarks(reply["artifact"], self._existing(run))]
         if step.artifact == "task_spec" and isinstance(reply["artifact"], dict) and not question:
             setup.mark_sources(reply["artifact"], setup.persons_words(run))
         if not question and "task_spec" in known:

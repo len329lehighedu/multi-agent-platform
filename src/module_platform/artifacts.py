@@ -227,8 +227,6 @@ def check_ui(task_spec: dict, brief: dict, ui: dict, existing: set[str] | None =
     if len(set(names)) != len(names):
         errors.append("sections: names must be unique")
     if existing is None:
-        if len(names) < 2 or names[0] != "storyline":
-            errors.append("sections: a new module starts with 'storyline' and has at least two sections")
         if "questions" not in names and not no_questions(ui):
             errors.append("sections: a new module ends with 'questions' (check your understanding); only when the user asked for none, "
                           "name it in `left_out`")
@@ -238,9 +236,16 @@ def check_ui(task_spec: dict, brief: dict, ui: dict, existing: set[str] | None =
     for tab in ui["tabs"]:
         if not IDENTIFIER.match(tab["id"]):
             errors.append(f"tabs: id '{tab['id']}' must be a lowercase identifier such as 'train' (it becomes tabs/<id>_tab.py)")
-        if len(tab["plots"]) > MAX_PLOTS_PER_TAB:
-            errors.append(f"tab '{tab['id']}' has {len(tab['plots'])} plots; maximum is {MAX_PLOTS_PER_TAB}")
     return errors + _hyperparameter_errors(brief, ui["tabs"], "ui_spec")
+
+
+def ui_remarks(ui: dict, existing: set[str] | None = None) -> list[str]:
+    """What a page design does otherwise than usual, said in the plan. It can be built, and the person may have asked for exactly that, so
+    it is never sent back."""
+    names = [section["name"] for section in ui["sections"]]
+    said = [] if existing is not None or (len(names) > 1 and names[0] == "storyline") else [
+        "The page does not begin with a storyline section followed by at least one more, as modules usually do."]
+    return said + [f"The tab '{tab['title']}' has {len(tab['plots'])} plots, which is a lot for one screen." for tab in ui["tabs"] if len(tab["plots"]) > MAX_PLOTS_PER_TAB]
 
 
 def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] | None = None, ui: dict | None = None) -> list[str]:
@@ -274,8 +279,6 @@ def check_design(task_spec: dict, brief: dict, design: dict, existing: set[str] 
             errors.append(f"tab '{tab['id']}' has no file: add {{\"path\": \"tabs/{tab['id']}_tab.py\", \"role\": \"tab\", "
                           f"\"responsibility\": \"the {tab['id']} tab of the ui_spec\"}} to files "
                           f"(files under tabs/ now: {', '.join(tab_files) or 'none'})")
-        if ui is None and len(tab["plots"]) > MAX_PLOTS_PER_TAB:
-            errors.append(f"tab '{tab['id']}' has {len(tab['plots'])} plots; maximum is {MAX_PLOTS_PER_TAB}")
     for section in (ui or {}).get("sections", []):
         page = f"templates/fragment/{section['name']}.html"
         if page not in known:
@@ -652,6 +655,12 @@ def hidden_placeholder(path: str) -> bool:
 NO_SUCH_TAB = ": the approved plan has no such tab; it puts this into "
 
 
+def unplanned_tabs(file_set: dict, design: dict, existing: set[str] | None = None) -> list[str]:
+    """New tabs that the approved plan does not have: most often the same plots a second time, under another name."""
+    known = {entry["path"] for entry in design["files"]} | (existing or set())
+    return sorted({f["path"] for f in file_set["files"] if re.fullmatch(r"tabs/\w+_tab\.py", f["path"])} - known)
+
+
 def check_file_set(file_set: dict, design: dict | None = None, existing: set[str] | None = None) -> list[str]:
     """Deterministic checks on a file_set. Pass `design` for the first build (every designed file must exist)."""
     errors: list[str] = []
@@ -693,12 +702,10 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
                 errors.append(f"design file not written: {entry['path']}")
         # Live (2026-12-27): the approved plan put two plots into an existing tab; the Builder made a second tab instead, the visual
         # review missed them in the planned one, and the module ended with the same plots in both.
-        planned = {entry["path"] for entry in design["files"]}
-        waiting = sorted(p for p in planned if p.startswith("tabs/") and p.endswith("_tab.py") and p not in seen)
-        for path in sorted(seen - planned - (existing or set())) if waiting else []:
-            if path.startswith("tabs/") and path.endswith("_tab.py"):
-                errors.append(f"{path}{NO_SUCH_TAB}{', '.join(waiting)}. Return that file, complete, with the new "
-                              "controls and plots added to it, and leave this one out")
+        waiting = sorted(p for p in {entry["path"] for entry in design["files"]} if p.startswith("tabs/") and p.endswith("_tab.py") and p not in seen)
+        for path in unplanned_tabs(file_set, design, existing) if waiting else []:
+            errors.append(f"{path}{NO_SUCH_TAB}{', '.join(waiting)}. Return that file, complete, with the new "
+                          "controls and plots added to it, and leave this one out")
     return errors
 
 

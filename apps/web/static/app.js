@@ -631,6 +631,7 @@ async function loadRun() {
   }
   if (runId !== state.runId || phase !== state.phase) return;
   if (run.status === 'active' || (run.events.at(-1)?.sequence ?? 0) > state.cursor) return openStream(state.cursor);
+  if (run.notice) setRunNotice(run.notice);
   const waits = run.status === 'awaiting_user';
   const card = waits ? null : run.recovery;
   if (!card && !['running', 'failed', 'built'].includes(phase)) return;

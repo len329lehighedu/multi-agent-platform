@@ -202,7 +202,7 @@ class SentBack(test_build.BuildTests):
         self.assertIn(f"Not right yet:\n- The page {page} is not written in English.", run["messages"][-1]["content"])
 
     def test_a_module_that_is_right_costs_no_second_answer(self):
-        _, _, _, asked = self.built("from engine.sindy_model import fit_line\n")
+        _, _, _, asked = self.built("from engine.sindy_model import fit_line\n", path="engine/extra.py")  # a new tab is one the plan has
         self.assertEqual(len(asked), 1)
 
 

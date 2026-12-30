@@ -120,7 +120,6 @@ class ArtifactTests(unittest.TestCase):
         ui["sections"] = [s for s in ui["sections"] if s["name"] != "questions"] + [{"name": "Bad Name", "label": "x", "purpose": "purpose", "outline": ["a", "b"]}]
         errors = " | ".join(checks.check_ui(TASK, BRIEF, ui))
         self.assertIn("'threshold'", errors)
-        self.assertIn("maximum is 9", errors)
         self.assertIn("ends with 'questions'", errors)
         self.assertIn("'Bad Name' must be a lowercase file name", errors)
 
