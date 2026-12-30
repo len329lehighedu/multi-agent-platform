@@ -10,6 +10,7 @@ One JSON object a line: first {"name", "where", "doc", "status": "running", "at"
 
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -27,7 +28,10 @@ def _write(record):
 def _record(test):
     kind = type(test)
     doc = (test.shortDescription() or "").strip()
-    return {"name": getattr(test, "_testMethodName", str(test)), "where": kind.__module__ + "." + kind.__qualname__, **({"doc": doc[:160]} if doc else {})}
+    # unittest shows the first line only: the IDs of the cases and criteria that stand below it belong to the test as well.
+    more = [name for name in re.findall(r"\b[A-Z][\w-]*\d\w*", (getattr(test, "_testMethodDoc", None) or "").strip().partition("\n")[2]) if name not in doc[:160]]
+    doc = doc[:160] + (f" ({', '.join(dict.fromkeys(more))})"[:80] if doc and more else "")
+    return {"name": getattr(test, "_testMethodName", str(test)), "where": kind.__module__ + "." + kind.__qualname__, **({"doc": doc} if doc else {})}
 
 
 def _one_line(error):

@@ -6,9 +6,11 @@ The tests run in check_hooks/foundry_run_tests.py, which writes the result of ea
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -19,6 +21,7 @@ from pathlib import Path
 from . import layout
 from . import reports
 from .environment import LIBRARY_PATH, UTF8_TEXT, module_env
+from .workbench import SKIPPED
 
 CHECK_TIMEOUT = 180
 OUTPUT_TAIL = 3500
@@ -82,6 +85,94 @@ def rerun_alone(module: Path, tests: list[dict], python: str | None = None) -> l
              if t.get("status") in ("FAIL", "ERROR") and t.get("where") and not t["where"].startswith("unittest.")}
     found = run_checks(module, list(again), python)["tests"] if again else []
     return sorted({t["name"] for t in found if t["status"] == "ok" and f"{t['where']}.{t['name']}" in again})
+
+
+# With what tabs have: a test that every tab has a button or a plot is a fair one.
+MATES_TAB = '''"""A tab as a teammate adds it."""
+
+from bokeh.layouts import column
+from bokeh.models import Button, Div, Slider
+from bokeh.plotting import figure
+
+TAB = {"title": "A teammate's tab", "order": 9990}
+
+
+def zz_mate_tab_layout(engine, storage):
+    plot = figure(title="A teammate's plot", height=300, sizing_mode="stretch_width", x_axis_label="x", y_axis_label="y")
+    plot.line([0, 1], [0, 1], legend_label="y = x")
+    slider, run, status = Slider(title="x", start=0, end=1, step=0.1, value=0.5), Button(label="Run", button_type="primary"), Div(text="Ready.")
+    run.on_click(lambda: None)
+    return column(slider, run, status, plot, sizing_mode="stretch_width"), {"run": lambda: None, "refresh": lambda: None}
+'''
+MATES_SECONDS = 10  # the slowest tests are left out beyond this
+WHOLE_APP = re.compile(r"\btabs\b(?!\.\w+_tab\b)|\b(Tabs|TabPanel|titles|build_app|build_tabs|find_tabs)\b")
+
+
+def _whole_app_tests(source: str) -> set[str]:
+    """The tests of a file that look at the whole app, themselves or through setUp or a helper of the file."""
+    try:
+        tree = ast.parse(source.removeprefix("\ufeff"))
+    except (SyntaxError, ValueError):
+        return set()
+    texts = [(node.name, ast.unparse(node)) for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    helpers, found = [(name, text) for name, text in texts if not name.startswith("test")], set()
+    for test, text in texts:
+        if not test.startswith("test"):
+            continue
+        used = {name for name, _ in helpers if name in ("setUp", "setUpClass", "setUpModule")}
+        for _ in range(3):  # a helper that calls a helper
+            seen = text + "\n" + "\n".join(body for name, body in helpers if name in used)
+            used |= {name for name, _ in helpers if re.search(rf"\b{re.escape(name)}\(", seen)}
+        found |= {test} if WHOLE_APP.search(seen) else set()
+    return found
+
+
+def another_tab(module: Path, tests: list[dict], paths: set[str], python: str | None = None) -> dict:
+    """The `tests` in these files (records of `run_checks`) that pass, and fail once the module has one more tab: such a test speaks about the
+    whole module, and stops the next person who adds a tab. {} when there is none, else a result of `run_checks` with those tests
+    only. Only a module whose tabs register themselves is tried, on a copy, with the tests that look at the whole app."""
+    module, entry = Path(module), layout.find_entry(module)
+    if not entry or "build_tabs(" not in (module / entry).read_text(encoding="utf-8", errors="replace"):
+        return {}
+    speaks = {name for path in paths if path.startswith("tests/") and path.endswith(".py") and (module / path).is_file()
+              for name in _whole_app_tests((module / path).read_text(encoding="utf-8", errors="replace"))}
+    files = {Path(path).stem for path in paths}
+    chosen, room = [], MATES_SECONDS
+    for test in sorted((t for t in tests if t["name"] in speaks and t.get("status") == "ok" and t.get("where", "").split(".")[0] in files), key=lambda t: t.get("seconds") or 0):
+        room -= test.get("seconds") or 0
+        chosen += [test] if room >= 0 else []
+    if not chosen:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="foundry-tab-", ignore_cleanup_errors=True) as folder:
+        copy = shutil.copytree(module, Path(folder) / module.name, ignore=lambda _, names: [n for n in names if n in SKIPPED])
+        (copy / "tabs").mkdir(exist_ok=True)
+        (copy / "tabs" / "zz_mate_tab.py").write_text(MATES_TAB, encoding="utf-8")
+        python = python or layout.python_for(module)
+        result = run_checks(copy, [f"{t['where']}.{t['name']}" for t in chosen], python)
+        failing = [t for t in result["tests"] if t["status"] in ("FAIL", "ERROR") and not t["where"].startswith("unittest.")]
+        if failing:  # one that fails in the copy without the tab as well has another reason
+            (copy / "tabs" / "zz_mate_tab.py").unlink()
+            alone = {(t["where"], t["name"]) for t in run_checks(copy, [f"{t['where']}.{t['name']}" for t in failing], python)["tests"] if t["status"] == "ok"}
+            failing = [t for t in failing if (t["where"], t["name"]) in alone]
+    return {**result, "tests": failing} if failing else {}
+
+
+DRAWN_SECONDS = 25  # a module that needs longer to open and draw is not compared
+
+
+def drawn_numbers(module: Path, python: str | None = None) -> dict:
+    """What the module's plots draw with its default settings (see check_hooks/foundry_numbers.py); {} when it does not open."""
+    entry, python = layout.find_entry(module), python or layout.python_for(module)
+    if not entry:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="foundry-drawn-", ignore_cleanup_errors=True) as folder:
+        target = Path(folder) / "drawn.json"
+        try:
+            subprocess.run([python, "-c", "import foundry_numbers; foundry_numbers.main()", str(module), entry, str(target)], cwd=module, env=_check_env(module),
+                           capture_output=True, timeout=DRAWN_SECONDS, **UTF8_TEXT)
+            return json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
 
 
 def _check_env(module: Path, **extra: str) -> dict[str, str]:

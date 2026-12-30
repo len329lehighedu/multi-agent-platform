@@ -209,7 +209,7 @@ Builder (`revision.requested`). When it only asks something, the Builder answers
 `POST /runs/{run_id}/criteria` `{"criterion_id", "statement"}` rewords one criterion of a plan that waits for approval (HTTP 200, no model
 call; 400 before a plan and after approval). Event `criterion.changed` (`criterion_id`, `before`, `statement`, `why`, `by`, `quote`?), also
 used when an answer or the Tester changes one; `GET /runs/{run_id}/artifacts` returns criteria as they read now. Code sets `source` (`user` or
-`planner`) and `quote` on each criterion: only numbers in the user's words bind a repair. `test_plan.magnitudes` may carry `expression`, which
+`planner`) and `quote` on each criterion: only numbers in the user's words bind a repair. `test_plan.magnitudes` and `cases` may carry `expression`, which
 code works out into `expected`. `artifact.accepted_with_notes` (`agent_id`, `name`, `step`, `notes`): accepted with open remarks.
 
 ### Work handed over with open points
@@ -403,6 +403,17 @@ event `criterion.answered`). `accept` lets the Builder change only that assertio
 listed in the final summary and given to the Tester), `keep` gives the Builder further repair rounds
 (`criterion.kept`), `stop` hands over what is there with the point open. Chat returns 400 while a question waits.
 
+## Limits that were guessed
+
+A new test that misses its limit by less than ten times goes to the Tester (strong model, one call, once for each test) before any repair, when
+the limit is not the user's. When no correct implementation can meet it, the limit is corrected in the test and in the criterion; else the
+repair is told what is wrong. Event `limits.checked`: `tests`, `corrected` (test -> why). `tests.judged` and `tests.changed` follow as for a repair.
+
+## Tests about the whole module
+
+At the end of a build or change that wrote tests, the tests that look at the whole app run once more on a copy with an empty tab. Event
+`tests.whole_module` names those that then fail; the Builder corrects them and they are run with that tab again, or they stay and the summary says so (`left`).
+
 ## Changes to failing tests
 
 A repair that changes what a failing test checks (its body, decorators, or the helpers, constants and fixtures it uses in
@@ -413,8 +424,8 @@ sent. A suite that ran out of time counts the test it was in as failing. Event `
 (`build.repair_refused`) and the rest is kept. The checks also fail when a planned test was skipped, or when a test that failed
 before is skipped or gone without a ruling (`build.checks` lists them in `must_run`).
 
-A fix for the look of the page may not change what a plot computes. When it does, the Tester rules on it before it is written: event
-`plots.judged` with `plotted` (data source and column), `allowed` and `reason`. A refused fix is asked for once more. The summary of a
+A fix for the look of the page may not change what a plot computes or, with the default settings, the numbers it draws. When it does, the Tester rules on it before it is written: event
+`plots.judged` with `plotted` (data source and column, or series, plot and tab), `allowed` and `reason`. A refused fix is asked for once more. The summary of a
 change also lists controls and example data the module already had that now start at something else.
 
 Every repair that writes or deletes a file under `tests/` keeps a diff in the run's records (`artifacts/test-changes/<build or

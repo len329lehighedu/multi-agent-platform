@@ -1191,11 +1191,11 @@
           },
           {
             "path": "tests/test_engine.py",
-            "content": "import unittest\n\nfrom engine.check_datafile import validate_table\nfrom engine.sindy_model import fit_line\n\n\nclass EngineTests(unittest.TestCase):\n    def test_fit_recovers_known_line(self):\n        slope, intercept = fit_line([0, 1, 2, 3], [1, 3, 5, 7])\n        self.assertAlmostEqual(slope, 2.0)\n        self.assertAlmostEqual(intercept, 1.0)\n\n    def test_rejects_non_increasing_time(self):\n        with self.assertRaises(ValueError):\n            validate_table([0, 2, 1], [[1], [2], [3]])\n\n    def test_rejects_nan(self):\n        with self.assertRaises(ValueError):\n            validate_table([0, 1, 2], [[1], [float(\"nan\")], [3]])\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+            "content": "import unittest\n\nfrom engine.check_datafile import validate_table\nfrom engine.sindy_model import fit_line\n\n\nclass EngineTests(unittest.TestCase):\n    def test_fit_recovers_known_line(self):\n        slope, intercept = fit_line([0, 1, 2, 3], [1, 3, 5, 7])\n        self.assertAlmostEqual(slope, 2.0)\n        self.assertAlmostEqual(intercept, 1.0)\n\n    def test_rejects_non_increasing_time(self):\n        \"\"\"AC2, T2.\"\"\"\n        with self.assertRaises(ValueError):\n            validate_table([0, 2, 1], [[1], [2], [3]])\n\n    def test_rejects_nan(self):\n        \"\"\"AC2, T2.\"\"\"\n        with self.assertRaises(ValueError):\n            validate_table([0, 1, 2], [[1], [float(\"nan\")], [3]])\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
           },
           {
             "path": "tests/test_ui_contracts.py",
-            "content": "import unittest\n\nfrom pendulum_sindy import build_app\n\n\nclass UiContractTests(unittest.TestCase):\n    def test_every_tab_has_controls_and_a_plot(self):\n        for name, tab in build_app().items():\n            self.assertTrue(tab[\"controls\"], name)\n            self.assertTrue(tab[\"plots\"], name)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+            "content": "import unittest\n\nfrom pendulum_sindy import build_app\n\n\nclass UiContractTests(unittest.TestCase):\n    def test_every_tab_has_controls_and_a_plot(self):\n        \"\"\"AC3, T5.\"\"\"\n        for name, tab in build_app().items():\n            self.assertTrue(tab[\"controls\"], name)\n            self.assertTrue(tab[\"plots\"], name)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
           },
           {
             "path": "tests/test_app_smoke.py",
@@ -1339,7 +1339,7 @@
           }
         ],
         "not_runnable": [
-          "Real-browser WebSocket and layout checks need a running server and are not part of planning"
+          "Real-browser WebSocket and layout checks need a running server and are not part of planning", "T1, T3, T4 and T6 need the full engine, which the demo stub does not have"
         ],
         "magnitudes": [
           {"plot": "p_model", "case_id": "T1", "at": "mu = 1, after the first cycle", "expected": "x swings between -2 and 2", "tolerance": "5%"},

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 import re
 from collections import Counter
 from pathlib import Path
@@ -290,14 +291,14 @@ def _pins_a_size(entry: dict, cases: set[str]) -> bool:
 
 
 def fill_size(entry: dict) -> str | None:
-    """Work out a plot's size from its `expression` and write it as `expected`. A live plan (2026-12-28) had Earth's range,
-    40.7 m, for a throw on Jupiter, where it is 16.1 m: a correct module would have failed that test. A formula that cannot be
-    worked out is dropped. Returns what was corrected, for the run's records."""
+    """Work out a plot's size, or the number a case expects, from its `expression` and write it as `expected`. A live plan (2026-12-28)
+    had Earth's range, 40.7 m, for a throw on Jupiter, where it is 16.1 m: a correct module would have failed that test. A formula that
+    cannot be worked out is dropped. Returns what was corrected, for the run's records."""
     if "expression" not in entry:
         return None
-    value, given = evaluate(entry["expression"]), entry.get("expected")
+    name, value, given = entry.get("plot") or entry.get("id"), evaluate(entry["expression"]), entry.get("expected")
     if value is None:
-        return f"{entry['plot']}: dropped a formula that cannot be worked out ({entry.pop('expression')[:80]})"
+        return f"{name}: dropped a formula that cannot be worked out ({entry.pop('expression')[:80]})"
     value = float(f"{value:.10g}")
     try:
         number, numbers = float(given), []
@@ -310,7 +311,7 @@ def fill_size(entry: dict) -> str | None:
     if number == 0 and close(number) or any(map(close, numbers)):
         return None  # right as it is; words such as "about 16.1 m" stay
     entry["expected"] = value
-    return None if given is None or (number is not None and close(number)) else f"{entry['plot']}: expected {str(given)[:60]} -> {value:g} ({entry['expression'][:80]})"
+    return None if given is None or (number is not None and close(number)) else f"{name}: expected {str(given)[:60]} -> {value:g} ({entry['expression'][:80]})"
 
 
 def unchecked_magnitudes(ui: dict | None, plan: dict, qa: dict | None = None) -> list[tuple[str, str]]:
@@ -538,6 +539,11 @@ def tidy_names(name: str, artifact) -> list[str]:
                 changes.append(f"case {case.get('id')}: layer '{layer}' -> 'engine'")
             elif layer == "manual":
                 by_hand.append(case)
+            for key in [k for k in ("expression", "expected") if k in case and (isinstance(case[k], bool) or not isinstance(case[k], (str, int, float)))]:
+                del case[key]  # both are optional: one of another kind never costs the plan
+            if "expression" in case:
+                case["expression"] = str(case["expression"])
+                changes += filter(None, [fill_size(case)])
         if by_hand and isinstance(artifact.get("not_runnable", []), list):
             artifact["cases"] = [c for c in artifact["cases"] if not any(c is moved for moved in by_hand)]
             artifact["not_runnable"] = artifact.get("not_runnable", []) + [
@@ -641,6 +647,175 @@ def check_file_set(file_set: dict, design: dict | None = None, existing: set[str
                 errors.append(f"{path}: the approved plan has no such tab; it puts this into {', '.join(waiting)}. Return that file, complete, with the new "
                               "controls and plots added to it, and leave this one out")
     return errors
+
+
+def case_test_name(case_id: str) -> str:
+    return "test_" + re.sub(r"[^a-z0-9]+", "_", case_id.lower()).strip("_")
+
+
+def _name_words(name: str) -> list[str]:
+    """`T-ENG-07` and `test_tc_eng_07_seed` begin alike: [eng, 7]. The 2d of `test_2d_grid` is a word, not case 2."""
+    words = [str(int(w)) if w.isdigit() else w for w in re.findall(r"[a-z]+|[0-9]+[a-z]*", name.lower())]
+    while words and words[0] in ("test", "t", "tc", "case"):
+        words.pop(0)
+    return words
+
+
+def tests_of_cases(cases: list[dict], tests: dict[str, str]) -> dict[str, list[str]]:
+    """{case id: the tests that check it}. `tests`: each test's name with its docstring. A test says so by its name or by writing
+    the case's ID. Read loosely: with every test written, 20 of 40 cases of a live plan counted as having none, because
+    case T07 had become `test_tc_eng_07_...` (2026-12-29)."""
+    begin, found = {case["id"]: _name_words(case["id"]) for case in cases}, {}
+    number = lambda words: next((at for at, word in enumerate(words) if word.isdigit()), len(words))
+    named = {name: _name_words(name) for name in tests}
+    for case, words in begin.items():
+        short = words[:number(words) + 1]
+        alone = sum(other[:len(short)] == short for other in begin.values()) == 1  # `T07_seed` is known by its number, `AC8-seed` beside `AC8-size` is not
+
+        def same(name: str, has: list[str]) -> bool:
+            if words and has[:len(words)] == words or (alone and short and has[:len(short)] == short):
+                return True
+            at = number(has)  # the layer added to a number, or written out: `E7` and `eng_07`
+            return alone and at == 1 < len(has) and len(short) in (1, 2) and has[1] == short[-1] and (len(short) == 1 or has[0].startswith(short[0]) or short[0].startswith(has[0]))
+
+        written = re.compile(rf"(?<![\w-]){re.escape(case)}(?![\w-])", re.I)
+        found[case] = [name for name, text in tests.items() if same(name, named[name]) or written.search(text or "")]
+    return found
+
+
+def testable_cases(plan: dict) -> list[dict]:
+    """The planned cases a test of the module can check: a browser is not there, and the platform itself opens the app."""
+    by_hand = " ".join(map(str, plan.get("not_runnable") or []))
+    return [case for case in plan.get("cases", []) if case.get("layer") not in ("browser", "smoke")
+            and not re.search(rf"(?<![\w-]){re.escape(case['id'])}(?![\w-])", by_hand)]
+
+
+def test_functions(source: str) -> dict[str, tuple[str, ast.AST, ast.Module]]:
+    """{name: (its lines with the comments right above it, the function, the file)}."""
+    source = source.removeprefix("\ufeff")
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return {}
+    lines, found = source.split("\n"), {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            first = node.lineno - 1
+            while first and lines[first - 1].lstrip().startswith(("#", "@")):
+                first -= 1
+            found[node.name] = ("\n".join(lines[first:node.end_lineno]), node, tree)
+    return found
+
+
+def _said(text: str, function) -> str:
+    """The docstring and comments of a test: `T1 = 300` in its code is a temperature and not case T1."""
+    return "\n".join([ast.get_docstring(function) or "", *re.findall(r"#.*", text)])
+
+
+def _written_tests(file_set: dict) -> dict[str, dict]:
+    return {item["path"]: test_functions(item.get("content") or "") for item in file_set.get("files", [])
+            if item["path"].startswith("tests/") and item["path"].endswith(".py")}
+
+
+# What a feature's plan says of the module it extends is checked by the tests that are there.
+AS_BEFORE = re.compile(r"\b(existing|earlier|unchanged|untouched|regression|as before|still (pass|work)\w*)\b", re.I)
+
+
+def untested_cases(file_set: dict, plan: dict | None, extends: bool = False) -> list[str]:
+    """One line for the Builder when its first answer leaves planned cases without a test: 15 of 29 in one live build, which nobody saw before the
+    Tester's report. `extends`: the plan is for an addition to a module that has tests."""
+    cases = testable_cases(plan or {})
+    has = tests_of_cases(cases, {name: _said(text, function) for tests in _written_tests(file_set).values() for name, (text, function, _) in tests.items()})
+    left = [case for case in cases if not has[case["id"]] and not (extends and AS_BEFORE.search(re.sub(r"[_-]", " ", case["id"]) + " " + str(case.get("description", ""))))]
+    if not left:
+        return []
+    return ["tests/: these planned cases have no test: " + ", ".join(f"{case['id']} ({case_test_name(case['id'])}_<what>)" for case in left)
+            + ". Write one test method for each under that name, in a new file under tests/. A case that a test of yours checks already needs only "
+              "its ID in that test's docstring"]
+
+
+EQUAL = {"assertAlmostEqual", "assertEqual", "isclose", "allclose", "assert_allclose", "assert_almost_equal"}  # their first two arguments are compared
+
+
+def _plain(node, known: dict) -> float | None:
+    """The number an expression of constants stands for, None when it is computed from anything else."""
+    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} & set(known)
+    text = re.sub(r"\b(?:math|np|numpy)\.", "", ast.unparse(node))
+    for name in names:
+        text = re.sub(rf"(?<![\w.]){name}\b", f"({known[name]!r})", text)
+    return evaluate(text)
+
+
+def _allowed(check, value: float, right: float, known: dict, given_in: list[float]) -> bool:
+    """The number a test expects is no wrong one: within its own tolerance, the same in another unit (63 % for 0.63), or an input of the formula."""
+    room = [0.01 * abs(right)]
+    if isinstance(check, ast.Call):
+        kind = getattr(check.func, "attr", getattr(check.func, "id", ""))
+        given = [(k.arg, k.value) for k in check.keywords] + ([("places" if kind == "assertAlmostEqual" else "rtol", check.args[2])] if kind in EQUAL and len(check.args) > 2 else [])
+        given += [("limit", side) for side in check.args[1:]] if kind not in EQUAL else []
+    else:
+        given = [("limit", side) for node in ast.walk(check) if isinstance(node, ast.Compare) for side in node.comparators]
+    relative = any(isinstance(node, ast.Div) for node in ast.walk(check))
+    for name, node in given:
+        if (size := _plain(node, known)) is None:
+            continue
+        if name in ("places", "decimal"):
+            room.append(0.5 * 10 ** -min(max(size, -300), 300))
+        elif name in ("rel_tol", "rtol") or (name == "limit" and relative):
+            room.append(size * abs(value))
+        elif name in ("delta", "abs_tol", "atol", "limit"):
+            room.append(size)
+    if abs(value - right) <= max(room) or any(abs(value - given) <= 1e-3 * abs(given) for given in given_in):
+        return True
+    power = math.log10(value / right) if value and right and value / right > 0 else 0.5
+    return abs(power - round(power)) < 0.005
+
+
+def wrong_numbers(file_set: dict, plan: dict | None) -> list[str]:
+    """One line for each planned case that works its number out from a formula while its tests expect one other number. A correct module
+    was repaired again and again for a velocity of 0.31 where 4.33 is right (live, 2026-12-28). Only tests that compare with one
+    plain number are read; those that compute what they expect, or check several things, are left alone."""
+    cases, found = (plan or {}).get("cases", []), []
+    tests = {name: (path, *parts) for path, functions in _written_tests(file_set).items() for name, parts in functions.items()}
+    of = tests_of_cases(cases, {name: _said(text, function) for name, (_, text, function, _) in tests.items()})
+    for case in cases:
+        right = case.get("expected")
+        if not case.get("expression") or not isinstance(right, (int, float)):
+            continue
+        expects, numbers, computes = [], [], False
+        inputs = [float(number) for number in re.findall(r"\d+(?:\.\d+)?(?:e[-+]?\d+)?", case["expression"])]
+        for name in of[case["id"]]:
+            path, _, function, tree = tests[name]
+            known: dict[str, float] = {}
+            for node in [*tree.body, *ast.walk(function)]:
+                if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and (value := _plain(node.value, known)) is not None:
+                    known[node.targets[0].id] = value
+            numbers += [value for node in ast.walk(function) if isinstance(node, ast.expr) and (value := _plain(node, known)) is not None]
+            for call in [n for n in ast.walk(function) if isinstance(n, (ast.Call, ast.Assert))]:
+                kind = getattr(call.func, "attr", getattr(call.func, "id", "")) if isinstance(call, ast.Call) else "assert"
+                pairs = [call.args[:2]] if kind in EQUAL and len(call.args) >= 2 else [
+                    (n.left, n.right) for n in ast.walk(call) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Sub)] if kind.startswith("assert") else []
+                for pair in pairs:
+                    if any(isinstance(side, ast.Constant) and isinstance(side.value, str) or getattr(getattr(side, "func", None), "id", "") == "len" for side in pair):
+                        continue  # a text or a count is not the number
+                    plain = [value for side in pair if (value := _plain(side, known)) is not None]
+                    if kind == "assertEqual" and len(plain) == 1 and plain[0].is_integer() and not float(right).is_integer():
+                        continue  # a count too
+                    expects += [(value, f"{path}, line {call.lineno}: {name}") for value in plain] if len(plain) == 1 else []
+                    computes |= len(plain) == 1 and _allowed(call, plain[0], right, known, inputs)
+                    computes |= not plain
+        if len({value for value, _ in expects}) == 1 and expects[0][0] and not computes and not any(abs(n - right) <= max(0.01 * abs(right), 1e-9) for n in numbers):
+            value, where = expects[0]
+            found.append(f"{where} expects {value:g}, but case {case['id']} works out {right:g} from {case['expression'][:120]}. Correct the number in the test; when that "
+                         "formula is not what the test measures, say so in its docstring and keep the test")
+    return found
+
+
+def worked_out(plan: dict | None, names: set[str]) -> str:
+    """For whoever repairs or judges these tests: the numbers their planned cases expect, as worked out by code."""
+    cases = [case for case in (plan or {}).get("cases", []) if case.get("expression") and case.get("expected") is not None]
+    of = tests_of_cases((plan or {}).get("cases", []), dict.fromkeys(names, "")) if cases else {}
+    return "\n".join(f"- {', '.join(of[case['id']])}: {case['expected']}, worked out from {case['expression'][:200]}" for case in cases if of[case["id"]])
 
 
 def check_kit_usage(file_set: dict) -> list[str]:
@@ -1135,8 +1310,17 @@ def check_criterion_proposal(proposal: dict, failing_ids: list[str], output: str
     return errors
 
 
-def check_qa(test_plan: dict, qa: dict) -> list[str]:
+def unproven(test_plan: dict, qa: dict, tests: list[dict]) -> list[str]:
+    """Cases reported as passed that no test checks: none is named after the case, and the evidence names none."""
+    has = tests_of_cases(testable_cases(test_plan), {t["name"]: t.get("doc", "") for t in tests})
+    names, said = {t["name"] for t in tests}, {r["case_id"]: r for r in qa["results"] if r["status"] == "passed"}
+    return [case for case, named in has.items() if case in said and not named and not names & set(re.findall(r"\btest_?\w*", said[case]["evidence"]))]
+
+
+def check_qa(test_plan: dict, qa: dict, tests: list[dict] | None = None) -> list[str]:
     errors: list[str] = []
+    if tests and (without := unproven(test_plan, qa, tests)):
+        errors.append(f"results: no test is named after {', '.join(without)}. Write the whole name of the test that shows it into `evidence`, or report not_run")
     reported = {r["case_id"] for r in qa["results"]}
     for case in test_plan["cases"]:
         if case["id"] not in reported:
