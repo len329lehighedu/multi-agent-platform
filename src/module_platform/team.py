@@ -95,6 +95,8 @@ class TeamService:
             repo = module_repo.look(Path(project.module_path))
             if repo.remote:
                 error = self._fetch(repo, project_id)
+                if error is None:
+                    self._notice_pull_request(project_id, repo)
         return self._describe(project_id, fetch_error=error)
 
     def _describe(self, project_id: str, fetch_error: str | None = None, repo: module_repo.Repo | None = None) -> dict:
@@ -843,6 +845,21 @@ class TeamService:
         url = record.get("url") or (self._compare_url(page, repo, record) if page else None)
         return {"branch": repo.branch, "url": url, "created": bool(record.get("url")), "merged": repo.merged, "empty": repo.empty, "pushed": bool(repo.own),
                 "message": None if page else "The branch is pushed. Open a pull request for it on your git host."}
+
+    def _notice_pull_request(self, project_id: str, repo: module_repo.Repo) -> None:
+        """Without GitHub's tool the person opens the pull request on GitHub's page, and nothing says so here. GitHub lists every
+        pull request as a ref of the repository: the newest one that holds what the branch holds there is this branch's own."""
+        page = module_repo.github_page(repo.remote_url)
+        if not page or repo.on_default or not repo.own or self._records(project_id).get(repo.branch, {}).get("url"):
+            return
+        try:
+            listed = self._run(repo.path, "ls-remote", repo.remote, "refs/pull/*/head", timeout=NETWORK_TIMEOUT, network=repo.remote_url or "")
+        except Refused:
+            return  # it is asked again next time
+        sent = gitinfo.read(repo.path, "rev-parse", repo.own)
+        numbers = [int(ref.split("/")[2]) for commit, _, ref in (line.partition("\t") for line in (listed.stdout or "").splitlines()) if commit == sent]
+        if listed.returncode == 0 and numbers:
+            self._remember(project_id, repo.branch, url=f"{page}/pull/{max(numbers)}")
 
     @staticmethod
     def _compare_url(page: str, repo: module_repo.Repo, record: dict) -> str:

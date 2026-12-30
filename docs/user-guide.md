@@ -9,7 +9,7 @@ build one module together through GitHub, the way software teams do.
 - [Work on one module together](#3-work-on-one-module-together)
 - [When something goes wrong](#4-when-something-goes-wrong)
 - [Try it out with four people](#5-try-it-out-with-four-people)
-- Only two of you? Use [the two-person test](two-person-test.md), with a form for feedback
+- Only two of you, or a Mac and a Windows computer? Use [the two-person test](two-person-test.md), with a form for feedback
 
 ## 1. Set up your computer
 
@@ -30,7 +30,7 @@ cd multi-agent-platform
 ./run.sh
 ```
 
-On Windows write `run.bat` instead of the last line, or double-click that file. The first start takes a few minutes. It makes a file named `.env` in that folder: open it, paste
+On Windows write `.\run.bat` instead of the last line (PowerShell needs the `.\`), or double-click that file. The first start takes a few minutes. It makes a file named `.env` in that folder: open it, paste
 your key after `CLAUDE_API_KEY=`, save, stop the platform with Ctrl+C, and start it again. Open <http://127.0.0.1:8080>.
 
 An amber line at the top that says there is no API key means the agents are not live: you would see a recorded demo, whatever you ask.
@@ -174,9 +174,9 @@ Your work is kept. In this order:
 "An Application Control policy has blocked this file" is Windows 11 protecting the computer (**Smart App Control**, or a rule of your school or
 company): it does not know one of the program files that Python packages carry. Your key and your request are fine.
 
-1. Stop the platform, run `git pull` in its folder, start it with `run.bat`, open the run and press **Keep going**. The platform works around the
+1. Stop the platform, run `git pull` in its folder, start it with `.\run.bat`, open the run and press **Keep going**. The platform works around the
    file this was first seen with (`jiter`), so nothing has to be switched off for it.
-2. Still there? Run `run.bat --check`: it names each package this computer refuses to load. Without pandas or scikit-learn the agents build with what
+2. Still there? Run `.\run.bat --check`: it names each package this computer refuses to load. Without pandas or scikit-learn the agents build with what
    is left; without numpy or Bokeh no module can run. Send the list with the problem report.
 3. Smart App Control has no exception for a single program. Switching it off lowers the protection against every other program too, so that is your own
    decision (on a school or company computer: theirs). Another computer is the safer way.

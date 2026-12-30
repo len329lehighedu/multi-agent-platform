@@ -14,7 +14,7 @@ the check of each module in a real browser, Chrome, Edge or Chromium. macOS, Win
 ```bash
 git clone https://github.com/len329lehighedu/multi-agent-platform.git
 cd multi-agent-platform
-./run.sh                # on Windows: double-click run.bat, or type run.bat
+./run.sh                # on Windows: double-click run.bat, or type .\run.bat
 ```
 
 The first start makes the `.venv` folder, installs the packages (a few minutes) and creates `.env`. Open `.env`, put your API key after

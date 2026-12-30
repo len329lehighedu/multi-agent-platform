@@ -2669,7 +2669,7 @@ async function submitShare(event, anyway = false) {
       $('#share-done-title').textContent = pr.created ? 'Your pull request is open' : 'One step left on GitHub';
       // The backend's message already says where the changes are; the UI adds only the one next step.
       const next = pr.created
-        ? 'Teammates can try it under Teammates\u2019 work, review it and merge it on GitHub.'
+        ? 'Teammates can try it from Team at the top right, review it and merge it on GitHub.'
         : 'Press \u201cCreate pull request\u201d there and it is open for review.';
       $('#share-done-text').textContent = result.done?.message ? `${result.done.message} ${next}`
         : pr.created ? next : `GitHub opens with the title and text filled in. ${next}`;
@@ -3747,6 +3747,10 @@ async function init() {
   $('#share-close').addEventListener('click', () => $('#share-dialog').close());
   $('#share-direct').addEventListener('change', syncShareCount);
   $('#team-button').addEventListener('click', () => showTeamPanel($('#team-panel').hidden));
+  // Back from GitHub, where a pull request may have been opened or merged: ask what is new.
+  let onGitHub = false;
+  document.addEventListener('click', (e) => { if (state.project && e.target.closest?.('#team a, #share-done a')) onGitHub = true; });
+  window.addEventListener('focus', () => { if (onGitHub && !team.busy) { onGitHub = false; loadTeam(true); } });
   $('#team').addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || $('#team-panel').hidden) return;
     showTeamPanel(false);

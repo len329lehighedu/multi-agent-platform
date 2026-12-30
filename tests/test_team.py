@@ -23,6 +23,7 @@ from test_team_safety import TAB, LinkedModule, tab
 from test_workflow import PROJECT_ROOT, Helpers, Tweaked
 
 ADDRESS = "https://github.com/team/pendulum"
+WHICH = shutil.which
 
 
 class Member:
@@ -381,6 +382,22 @@ class Sharing(TeamCase):
         self.assertEqual((bob.branch(), (bob.folder / "engine/together.py").is_file()), (branch, True))
 
     @unittest.skipIf(os.name == "nt", "the stand-in for GitHub's tool is a shell script")
+    def test_a_pull_request_opened_on_githubs_page_is_noticed(self):
+        """Without GitHub's tool the console went on asking for a pull request that was open already."""
+        bob = self.bob
+        bob.write({"engine/a.py": "A = 1\n"})
+        with mock.patch("shutil.which", side_effect=lambda name, *a, **k: None if name == "gh" else WHICH(name, *a, **k)):
+            branch = bob.share(["engine/a.py"], "Add A", title="Add A")["work_branch"]
+            git(self.github, "update-ref", "refs/pull/3/head", "main")  # another one
+            before = bob.state()["pull_request"]
+            self.assertEqual((before["created"], "/compare/" in before["url"]), (False, True))
+            git(self.github, "update-ref", "refs/pull/12/head", branch)  # what "Create pull request" does
+            self.assertFalse(bob.team("", method="GET")["pull_request"]["created"])  # nobody asked GitHub
+            after = bob.state()["pull_request"]
+            self.assertEqual((after["created"], after["url"]), (True, f"{ADDRESS}/pull/12"))
+            bob.write({"engine/a.py": "A = 2\n"})
+            self.assertIn("up to date", bob.share(["engine/a.py"], "A is two")["done"]["message"])
+
     def test_github_tool_creates_the_pull_request_when_it_is_signed_in(self):
         tools = self.home / "bin"
         tools.mkdir()
