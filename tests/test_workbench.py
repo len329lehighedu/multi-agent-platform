@@ -153,6 +153,21 @@ class RepairsWithTools(StoppedHelpers):
         self.assertEqual(self.text(client, run_id), ORIGINAL)
         self.assertIn("The slope was never computed", json.dumps(run["messages"]))
 
+    def test_a_name_that_is_not_there_is_said_once_when_the_work_is_handed_over(self):
+        """The tests passed on the copy because none of them opens the tab; said twice, the repair could go round in circles."""
+        class Works(Scripted):
+            def work(inner, request, call):
+                call("write_file", {"path": ENGINE, "content": ORIGINAL})
+                call("write_file", {"path": "tabs/extra_tab.py", "content": "def show():\n    from engine.sindy_model import fit_lines\n"})
+                inner.said = [call("finish", {"notes": "The slope is computed."}), call("finish", {"notes": "The slope is computed."})]
+                return ModelResponse(text="", usage={}, provider_metadata={"ended": "finished"})
+
+        provider = Works(on_build=broken_build)
+        _, _, run = self.built(provider)
+        self.assertIn('tabs/extra_tab.py:2 uses "fit_lines"', provider.said[0])
+        self.assertIsNone(provider.said[1])
+        self.assertEqual(run["status"], "ready_for_review")
+
 
 if __name__ == "__main__":
     unittest.main()

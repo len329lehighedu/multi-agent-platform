@@ -422,10 +422,20 @@ revision-N>/NN-<label>.diff`; event `tests.changed`: `label`, `files`, `tests` t
 summary, and the message of a finished change, list every test that ends up expecting something else than before the repairs, with
 the line that changed and whether the Tester approved it.
 
+## Read before it runs
+
+Before an answer of the Builder is written, its Python files are read together with the module's (`static_pass.py`): a name another
+file does not define, a package that is not installed, Bokeh names, keywords and uses of `select()` that do not exist (asked of the
+module's own interpreter). For a build, a feature or a change also the loose ends below and pages whose text is not in English. The
+Builder is asked once more for the files concerned (event `artifact.rejected`), and the second answer is taken as it is. A repair with
+tools is told once when it calls `finish`. A plan artifact in another language is sent back once, too. If the second answer fails other checks, the first one is taken. What stays is named in the
+closing message (a plan: `artifact.accepted_with_notes`), never a reason to stop.
+
 ## Parts left unconnected
 
 Passing tests do not show that a change is complete. After the checks pass, the platform looks for data that is read but that no
-file stores and for a control whose value no file reads (`loose_ends.py`, by code, only what this work added), and takes the
+file stores (every entry of the tabs' shared `storage`), for a control whose value no file reads (both `loose_ends.py`) and for names
+that are not there (`static_pass.py`), by code and only what this work added, and takes the
 Builder's own `unfinished` list from its `file_set`. When there is any, the Builder gets one step to finish it, with the files it needs
 and a test that does what the user does. Events: `change.unfinished` (`label`, `found`, `said`) and `change.finished` (`passed`,
 `files`, `left`). What is still open is in the closing message and in `unfinished` of `revision.completed` or `build.completed`. The

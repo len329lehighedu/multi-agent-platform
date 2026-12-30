@@ -17,4 +17,4 @@ Implement the `ui_spec`: its tabs, controls (ids and `hyperparameter` names), pl
 - A property callback is exactly `def handler(attr, old, new)`: no defaults, no `*args`. A Button callback is `def handler()` with `on_click`.
 - Put the work in a no-argument `def refresh(): ...` and register `slider.on_change("value", lambda attr, old, new: refresh())`. Tests call `refresh()`, or a handler as `handler("value", None, None)`.
 - Register callbacks once, inside the per-session code; build every model there, never at import time of `engine/`.
-- Bokeh 3.x: `Tabs(tabs=[TabPanel(child=layout, title="Train")])` from `bokeh.models` (`Panel` is gone); figure size is `width=`/`height=`, never `plot_width`.
+- Bokeh 3.x: `Tabs(tabs=[TabPanel(child=layout, title="Train")])` from `bokeh.models` (`Panel` is something else); figure size is `width=`/`height=`, never `plot_width`.

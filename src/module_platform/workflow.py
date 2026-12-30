@@ -493,6 +493,7 @@ class PlanningWorkflow:
         usage: dict = {}
         started = time.monotonic()
         attempts = 0
+        foreign = None  # an answer whose only fault was its language: better than none, should the second one be worse
         asked_sizes, before_asking = any(e.type == "magnitudes.asked" for e in run.events), None  # the Tester is asked once which size each plot must have
         while True:
             attempts += 1
@@ -501,9 +502,9 @@ class PlanningWorkflow:
             try:
                 response = self.providers[self._provider_id(run)].generate(request)
             except Exception:
-                if before_asking is None:
+                if before_asking is None and foreign is None:
                     raise
-                reply = before_asking  # the extra question never costs the plan
+                reply = before_asking or foreign  # the extra question never costs the plan
                 break
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
@@ -547,6 +548,9 @@ class PlanningWorkflow:
                 added = setup.add_criteria(chosen, reply["artifact"])
                 if added:
                     self._emit(run_id, "artifact.tidied", {"agent_id": agent.id, "name": step.artifact, "changes": [f"added {a}" for a in added]})
+            abroad = checks.plan_language(reply["artifact"]) if attempts == 1 else []  # sent back once; a plan is never refused for its language
+            if abroad:
+                foreign, errors = None if errors else reply, errors + abroad
             if step.artifact == "design_spec" and errors:
                 added = checks.add_missing_files(reply["artifact"], errors)
                 if added:
@@ -572,6 +576,9 @@ class PlanningWorkflow:
                 continue
             self._emit(run_id, "artifact.rejected", {"agent_id": agent.id, "name": step.artifact, "attempt": attempts, "errors": errors[:8],
                                                      "path": self._keep_rejected(run_id, step.artifact, attempts, reply["artifact"])})
+            if attempts >= 2 and foreign:
+                reply = foreign
+                break
             if attempts >= 2:
                 # The calls were paid for even though the step failed: record them so usage reports match the spend.
                 self._emit(run_id, "agent.billed", {"agent_id": agent.id, "step": index, "usage": usage, "outcome": "rejected"})
@@ -583,7 +590,8 @@ class PlanningWorkflow:
         if step.artifact == "project_plan" and not question:  # what the review changed reaches the criteria and those who wrote their part before
             self._own_criteria(run_id, known["task_spec"], reply.get("changed_criteria"))
             colleagues.follow(self, run_id, first)
-        return self._finish_step(run_id, index, step, reply, question, usage=usage, attempts=attempts, latency_ms=int((time.monotonic() - started) * 1000))
+        abroad = step.artifact and not question and checks.plan_language(reply["artifact"])
+        return self._finish_step(run_id, index, step, reply, question, [f"The {step.artifact.replace('_', ' ')} is not written in English."] if abroad else [], usage=usage, attempts=attempts, latency_ms=int((time.monotonic() - started) * 1000))
 
     def _finish_step(self, run_id: str, index: int, step: Step, reply: dict, question: str | None = None, notes: list[str] = (), **cost) -> bool:
         """Record a step's answer: its message, and its artifact or the question it asks. Returns True when the run pauses.

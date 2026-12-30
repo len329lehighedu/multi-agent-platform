@@ -33,7 +33,7 @@ from . import gitinfo
 from . import healing
 from . import history
 from . import layout
-from . import loose_ends
+from . import loose_ends, static_pass
 from . import reports
 from . import shared_files
 from . import test_edits
@@ -249,7 +249,8 @@ class ModuleBuilder:
         # (run, out_dir, tab_titles) -> visual.capture result; set by the API when a browser is available.
         self.screenshots = None
         self._shown: dict[str, dict] = {}  # run -> the files as the Builder saw them, until its answer is written
-        self._ends: dict[str, list] = {}  # run -> the module's loose ends before this work (see loose_ends)
+        self._ends: dict[str, list] = {}  # run -> the module's loose ends before this work (see loose_ends, static_pass)
+        self._foreign: dict[str, list] = {}  # run -> the module's pages that were not in English before this work
         self._controls: dict[str, dict] = {}  # run -> the controls the module had before this work (see drawn.controls)
         self._fair: dict[str, dict] = {}  # run -> the changes of tests that the Tester found fair, as they were then
         self._refused: dict[str, list[str]] = {}  # run -> what the Project Manager found missing at its last look
@@ -1039,6 +1040,7 @@ class ModuleBuilder:
                 checks_result = closed
                 files = [f["path"] for f in self.list_files(self.store.get(run_id))]
                 qa = self._verify_healing(run_id, known, checks_result, files) or qa
+        points += self._still_foreign(run_id, module)
         self._note_for_the_team(run_id, module)
         run = self.store.get(run_id)
         version = self._version(run)
@@ -1185,11 +1187,12 @@ class ModuleBuilder:
     def _watch_ends(self, run_id: str, module: Path | None) -> None:
         """Remember the controls and the loose ends the module already had (None: a new module): the developer's own are not
         this work's to report. Those the last change left, and the developer was told about, stay open."""
-        before = loose_ends.find(module) if module else []
+        before = loose_ends.find(module) + static_pass.find(static_pass.sources(module), layout.python_for(module)) if module else []
+        self._foreign[run_id] = self._pages_abroad(module) if module else []
         self._controls[run_id] = drawn.controls(module) if module else {}
         done = next((e for e in reversed(self.store.get(run_id).events) if e.type in ("revision.completed", "build.completed")), None)
         told = " ".join(done.data.get("unfinished") or []) if done else ""
-        self._ends[run_id] = [end for end in before if f'"{end["name"]}"' not in told]
+        self._ends[run_id] = [end for end in before if (end["text"].partition(" ")[2] if end["kind"] == "missing" else f'"{end["name"]}"') not in told]
         self._left.pop(run_id, None)
 
     def _gone_controls(self, run_id: str, module: Path) -> str:
@@ -1217,8 +1220,10 @@ class ModuleBuilder:
 
         Returns the checks result, what is still open, and the files the step wrote."""
         def still_open() -> list[str]:
-            found = loose_ends.added(self._ends[run_id], module) if run_id in self._ends else []
-            return [loose_ends.line(end) for end in found]
+            if run_id not in self._ends:
+                return []
+            names = static_pass.added(self._ends[run_id], static_pass.find(static_pass.sources(module), layout.python_for(module)))
+            return [loose_ends.line(end) for end in loose_ends.added(self._ends[run_id], module)] + [end["text"] for end in names]
 
         # A feature adds: a control it dropped goes back. What a change request removes may be just what the user asked for, and so may
         # what a feature removes when its request asks for that: a button the user wanted gone was put back, and taken out again (live, 2026-12-28).
@@ -1441,7 +1446,7 @@ class ModuleBuilder:
             self._emit(run_id, "revision.completed", {"number": number, "files": sorted({f["path"] for f in file_set["files"]}), "checks_passed": result["passed"]})
             self._finish_build(run_id, module, known, result, False, False, label=label)
             return
-        points += [{"test": "", "says": f"{fault['where']}: {fault['problem']}"[:400], "before": False} for fault in self._browser_faults(run_id, module, known)]
+        points += [{"test": "", "says": f"{fault['where']}: {fault['problem']}"[:400], "before": False} for fault in self._browser_faults(run_id, module, known)] + self._still_foreign(run_id, module)
         run = self.store.get(run_id)
         files = list(dict.fromkeys(f["path"] for f in file_set["files"]))
         if points:
@@ -1512,6 +1517,7 @@ class ModuleBuilder:
                           python, module_env(PYTHONPATH="."))
         done: dict = {}
         refused = questions = 0
+        read = False
 
         def handed_over(notes: str) -> dict:
             fix = bench.file_set(notes.strip() or "(no notes)")
@@ -1520,7 +1526,7 @@ class ModuleBuilder:
             return fix
 
         def call(name: str, given: dict) -> str | None:
-            nonlocal refused, questions
+            nonlocal refused, questions, read
             if name == "ask_colleague":
                 asks = colleagues.wanted({"ask_colleague": given}, "builder")
                 if asks is None or questions >= 3:
@@ -1535,8 +1541,10 @@ class ModuleBuilder:
                 return bench.call(name, given)
             fix = handed_over(str(given.get("notes") or ""))
             errors = (self._validate_file_set(fix, None, existing) if fix["files"] else []) or (checks.check_kit_usage(fix) if run.kind == "module" else [])
+            if not errors and not read:  # said once: the tests of the copy have the last word
+                read, errors = True, self._not_there(run_id, fix, False)
             if errors:
-                return "Not accepted yet:\n- " + "\n- ".join(errors[:8])
+                return "Not accepted yet:\n- " + "\n- ".join(errors[:20])
             moved = self._moved_limits(run_id, module, known, result, fix, redesign)
             ruling = None if moved else self._judge_tests(run_id, module, known, result, fix, hint, every=True)
             if (moved or (ruling and ruling["unfair"])) and refused < REFUSALS:
@@ -2030,15 +2038,17 @@ class ModuleBuilder:
             if errors and good:  # the second answer is worse: the first one passed
                 reply = good
                 break
-            if not errors and not asked and kind in ("build", "revision"):
+            if not errors and not asked:
                 # Asked once, for these files only, and what comes back is taken as it is: a module that works is never refused for its form.
-                asked = checks.science_in_tabs(reply["artifact"], self.module_dir(run)) + (checks.tabs_without_panel(reply["artifact"]) if run.kind == "module" and kind == "build" else [])
+                asked = self._not_there(run_id, reply["artifact"], kind in ("build", "revision"))
+                if kind in ("build", "revision"):
+                    asked += checks.science_in_tabs(reply["artifact"], self.module_dir(run)) + (checks.tabs_without_panel(reply["artifact"]) if run.kind == "module" and kind == "build" else [])
                 if asked:
                     self._emit(run_id, "artifact.rejected", {"agent_id": "builder", "name": "file_set", "attempt": attempt, "errors": asked[:8]})
                     good = {**reply, "artifact": {**reply["artifact"], "files": list(reply["artifact"]["files"])}}
                     kept, limit = reply["artifact"], max(limit, attempt + 1)
                     msgs = msgs + [{"role": "assistant", "content": response.text},
-                                   {"role": "user", "content": "Your files are kept. Write only these again:\n- " + "\n- ".join(asked[:8]) + "\nReturn the same JSON object with `files` holding ONLY "
+                                   {"role": "user", "content": "Your files are kept. Write only these again:\n- " + "\n- ".join(asked[:20]) + "\nReturn the same JSON object with `files` holding ONLY "
                                     "the files that change (complete content, same functions, controls and actions, so that the tests still fit); do not repeat the others."}]
                     continue
             if not errors:
@@ -2109,6 +2119,28 @@ class ModuleBuilder:
         if kept:
             file_set["files"] = [f for f in files if f.get("path") not in kept]
             self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: your data, left as it is" for path in kept]})
+
+    def _not_there(self, run_id: str, file_set: dict, whole: bool) -> list[str]:
+        """What reading the files shows before anything runs: names that do not exist and, in a `whole` piece of work, parts that
+        are not connected and pages in another language. What the module had before this answer is not the answer's."""
+        run = self.store.get(run_id)
+        module = self.module_dir(run)
+        found = [end["text"] for end in static_pass.slips(file_set, module, layout.python_for(module))]
+        if whole:
+            found += [loose_ends.line(end) for end in loose_ends.added(loose_ends.find(module), module, file_set)]
+            before = self._pages_abroad(module)
+            found += [f"{path}: write the text in English" for path in checks.foreign_pages({f["path"]: f["content"] for f in file_set["files"]}) if path not in before]
+        return found
+
+    @staticmethod
+    def _pages_abroad(module: Path) -> list[str]:
+        return checks.foreign_pages({p.relative_to(module).as_posix(): p.read_text(encoding="utf-8", errors="replace") for p in (module / "templates").rglob("*.html")})
+
+    def _still_foreign(self, run_id: str, module: Path) -> list[dict]:
+        """Open points for the pages this work left in another language, asked for once already."""
+        before = self._foreign.pop(run_id, None)
+        return [{"test": "", "says": f"The page {path} is not written in English.", "before": False} for path in self._pages_abroad(module)
+                if before is not None and path not in before]
 
     def _validate_file_set(self, artifact, design, existing) -> list[str]:
         if not isinstance(artifact, dict):

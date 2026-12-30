@@ -839,6 +839,53 @@ def _plain_text(text: str) -> str:
     return "".join(out) + POWER.sub(r"<sup>\1</sup>", text[at:])
 
 
+# Common English words that other languages do not have ("a", "in", "no" and "on" are left out).
+ENGLISH_WORDS = set("the of and is to for with that it at by from this are be or not each how which when if you your one than its have does what "
+                    "shows show use between both only more into after same they then their".split())
+# Common words of other languages in Latin letters. Few English words alone prove nothing: short instructions, a table or a list of references have few.
+OTHER_WORDS = set("de la el los las del que en un una es se por para con der die das und ist ein eine nicht mit von auf den le les des et est une dans "
+                  "pour qui il di che per sono non della os dos ao uma com na het een van zijn og er det som til av att och yang dan ini untuk dari jest ve bir".split())
+ENGLISH_LEAST, OTHER_LEAST, WORDS_LEAST = 0.10, 0.12, 60  # measured: English plans 0.12 and more (700), English pages 0.18 and more (122); Spanish and Vietnamese ones 0.09 and less
+NOT_PROSE = {"id", "quote", "reference", "references", "source", "sources", "path", "expression", "tags", "notes"}  # names, remarks among the agents, and what the person said
+
+
+UNSPACED = "[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff]"  # Thai, Japanese, Chinese: written without spaces, so a character counts as a word
+
+
+def _in_english(text: str) -> bool:
+    """By the share of common English words. A short text says too little, and names or a quotation in another language do no harm."""
+    words = re.findall(rf"{UNSPACED}|[^\W\d_]+", text.lower())
+    if len(words) < WORDS_LEAST or sum(word in ENGLISH_WORDS for word in words) >= ENGLISH_LEAST * len(words):
+        return True
+    return sum(word in OTHER_WORDS or not word.isascii() for word in words) < OTHER_LEAST * len(words)
+
+
+def _sentences(value) -> list[str]:
+    if isinstance(value, dict):
+        return [text for key, part in value.items() if key not in NOT_PROSE for text in _sentences(part)]
+    if isinstance(value, list):
+        return [text for part in value for text in _sentences(part)]
+    if not isinstance(value, str) or value.count(" ") < 3 and not re.search(UNSPACED, value):  # a name or a label
+        return []
+    return [re.sub(r"\$[^$]*\$|`[^`]*`|[!-~]*[_/=(){}\\][!-~]*", " ", value)]  # without formulas and code
+
+
+def plan_language(artifact) -> list[str]:
+    """What the agents plan is in English, whatever language the person writes in: the module is written from it."""
+    return [] if _in_english(" ".join(_sentences(artifact))) else [
+        "the text is not in English: write every title, sentence, label and question of it in English (what the person said stays as they said it)"]
+
+
+def _page_text(html: str) -> str:
+    html = re.sub(r"(?s)<(script|style|code|pre)\b.*?</\1>|\{#.*?#\}|\{%.*?%\}|\{\{.*?\}\}|<!--.*?-->|\$\$.*?\$\$|\\\(.*?\\\)|\\\[.*?\\\]", " ", html)
+    return re.sub(r"<[^>]*>|&\w+;", " ", html)
+
+
+def foreign_pages(texts: dict[str, str]) -> list[str]:
+    """The pages (path -> html) whose text is in another language than English."""
+    return sorted(path for path, html in texts.items() if path.endswith(".html") and not _in_english(_page_text(html)))
+
+
 def tidy_pages(file_set: dict) -> list[str]:
     """What a page would show as typed or typeset by mistake: "the gap between n^2 and n log n" (live, 2026-12-28), and two prices in one
     sentence ("from $1,000 to $1,629"), which MathJax reads as one formula. Returns the pages changed."""
