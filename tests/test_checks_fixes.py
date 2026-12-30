@@ -144,7 +144,9 @@ class ReadResults(Module):
         self.assertIsInstance(by_name["test_doc"]["seconds"], float)
 
     def test_a_crash_says_so_and_where(self):
-        module = self.module(engine="import faulthandler\ndef solve():\n    faulthandler._sigsegv()\n",
+        # On a Mac a real crash puts "Python quit unexpectedly" on the screen at every run of the tests, so there Python only says the same and ends.
+        ends = '(sys.stderr.write("Fatal Python error: Segmentation fault\\n\\n"), sys.stderr.flush(), faulthandler.dump_traceback(), os._exit(3))'
+        module = self.module(engine=f"import faulthandler, os, sys\ndef solve():\n    faulthandler._sigsegv() if sys.platform != 'darwin' else {ends}\n",
                              tests__test_c="import engine\n" + CASE + "    def test_a(self):\n        pass\n    def test_s(self):\n        engine.solve()\n")
         result = run_checks(module)
         self.assertFalse(result["passed"])

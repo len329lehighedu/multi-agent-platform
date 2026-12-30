@@ -87,8 +87,13 @@ def _marks(plot, renderer) -> tuple[np.ndarray, np.ndarray]:
     return there, there & can
 
 
+def _quoted(names) -> str:
+    return ", ".join(repr(name) for name in sorted(names)[:4])
+
+
 def _miscoloured(renderer) -> str:
-    """Why no mark of a renderer gets the colour it should have: it is not drawn, or all of it is grey."""
+    """Why marks of a renderer do not get the colour they should have: not drawn, or grey. `1` in the data and `+1` in the colours left a whole
+    class of a live module grey (2026-12-29); a category that is only absent, or one left grey while all the others are there, is quiet."""
     for name in ("fill_color", "line_color"):
         spec = _spec(renderer.glyph, name)
         column = list(renderer.data_source.data.get(spec.field, []))[:200] if isinstance(spec, Field) else []  # none for a colour given by its name; (r, g, b) is one too
@@ -96,6 +101,9 @@ def _miscoloured(renderer) -> str:
             return f"its colour column '{spec.field}' holds words that are no colours, such as {column[0]!r}"
         if column and isinstance(spec.transform, CategoricalColorMapper) and all(isinstance(value, Real) for value in column) and all(isinstance(f, str) for f in spec.transform.factors):
             return f"all of it is grey: the column '{spec.field}' holds numbers and the named categories are texts: make the column texts too"
+        if column and isinstance(spec.transform, CategoricalColorMapper) and (strange := {str(value) for value in column} - set(factors := list(map(str, spec.transform.factors)))) and set(factors) - {str(value) for value in column}:
+            return (f"those with {_quoted(strange)} in the column '{spec.field}' are grey: the named categories are {_quoted(factors)}, and {_quoted(set(factors) - {str(value) for value in column})} "
+                    "is in no row: write both the same way")
     return ""
 
 

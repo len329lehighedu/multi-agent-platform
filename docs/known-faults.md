@@ -1,6 +1,6 @@
 # Faults seen before, and what stops them now
 
-Every fault found in the builds, the test campaigns and the work of two people on one module, with the test that shows it is caught. 201 faults: 130 are
+Every fault found in the builds, the test campaigns and the work of two people on one module, with the test that shows it is caught. 202 faults: 131 are
 stopped by code, 49 partly, and 22 are only mentioned to the agents or not looked for at all.
 
 **When a new fault is found:** write a check in code that would have caught it, in any module and not only in the one where it was seen, and a test that fails
@@ -41,6 +41,7 @@ what code cannot judge, and such a fault belongs in the last two lists.
 - Two rounds were spent on the text of the browser's own file button, which no module can change. (`test_module_folders.test_the_browsers_own_file_input_text_is_not_an_issue`)
 - A false alarm about 344 px of empty space cost a repair and left a good module as 'needs repair'. (`test_module_folders.test_sliders_count_as_content_when_centering_is_measured`)
 - The build was delivered with display faults the review had already named. (`test_judged_by_code.test_one_thing_that_cannot_be_mended_does_not_keep_the_others`)
+- One of two classes was grey, because the data said 1 and the colours +1. (`test_what_is_drawn.test_a_category_written_in_two_ways_is_grey`)
 - The boundary and the margins of a support vector machine were never drawn: the code gave a line lists instead of numbers, Bokeh said nothing, and 41 tests passed. (`test_what_is_drawn.test_a_line_whose_places_are_lists_is_not_drawn`)
 - Three plots stood in one row beside the controls, 294 px wide each, and the Builder could not mend it from the tab. (`test_data_presentation.test_at_most_two_plots_stand_beside_each_other`)
 - One plot without an axis title kept the Project Manager from comparing the work with the request, and a missing part was not named. (`test_hard_to_read.test_the_manager_still_compares_the_work_with_the_request`)

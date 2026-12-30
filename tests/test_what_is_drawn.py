@@ -235,6 +235,12 @@ app(Fit=column(button("Fit", lambda: s.update(data=dict(x=[1, 2, 3, 4, 5], y=%s)
         self.one(self.opened(body % ("line", pieces, pieces, "x='a', y='b'")), "not drawn as meant", "'boundary' in 'Margin'", "multi_line")
         self.assertEqual(self.opened(body % ("multi_line", pieces, pieces, "xs='a', ys='b'"))["faults"], "")
 
+    def test_a_category_written_in_two_ways_is_grey(self):
+        body = "p = figure(title='Classes', **NAMED); s = ColumnDataSource(dict(x=x, y=x, label=['-1', %s] * 25)); p.scatter('x', 'y', source=s, color=factor_cmap('label', ['red', 'blue', 'green'][:len(%s)], %s)); app(Fit=p)"
+        self.one(self.opened(body % ("'1'", "['-1', '+1']", "['-1', '+1']")), "not drawn as meant", "those with '1' in the column 'label' are grey", "'+1' is in no row")
+        for cell, factors in (("'+1'", "['-1', '+1']"), ("'-1'", "['-1', '+1']"), ("'other'", "['-1']")):  # both there; one absent; the rest left grey on purpose
+            self.assertEqual(self.opened(body % (cell, factors, factors))["faults"], "")
+
     def test_groups_that_look_alike_are_a_question(self):
         body = "p = figure(title='Classes', **NAMED); s = ColumnDataSource(dict(x=x, y=x, label=['a', 'b'] * 25)); p.scatter('x', 'y', source=s, legend_label='points'%s); app(Fit=p)"
         self.assertIn("'points' has 2 kinds in its column 'label'", " ".join(self.opened(body % "")["look"]))
