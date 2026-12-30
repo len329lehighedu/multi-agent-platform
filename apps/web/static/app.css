@@ -732,6 +732,8 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
 /* A break before the team part: for a longer message, and on narrow screens. */
 .team-strip.own-line::before { content: ""; flex: 1 0 100%; height: 0; }
 .team-strip.own-line .team-main { margin-left: 0; }
+.console:not(.chat-closed) .team-strip::before { content: ""; flex: 1 0 100%; height: 0; } /* over the conversation: what to do and its button on one line, below the name */
+.console:not(.chat-closed) .team-main { margin-left: 0; }
 .project-bar:has(.team-strip[data-tone=amber]) { background: var(--amber-soft); }
 .project-bar:has(.team-strip[data-tone=red]) { background: var(--red-soft); }
 .team-main { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
