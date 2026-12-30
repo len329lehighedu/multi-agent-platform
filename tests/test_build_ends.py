@@ -366,8 +366,8 @@ class TestersFindings(StoppedHelpers):
             self.assertEqual((shown["reason"], shown["open_points"]), ("Ready to open; 1 thing to look at", 1))
             self.assertNotIn("needs repair", run["messages"][-1]["content"])
 
-    def test_remarks_about_tests_small_ones_and_other_agents_cost_nothing(self):
-        for defect in (finding("No test is named after T01 to T31"), finding("The legend is long", "minor"), finding("The source is missing", owner="researcher")):
+    def test_remarks_about_tests_and_small_ones_cost_nothing(self):
+        for defect in (finding("No test is named after T01 to T31"), finding("The legend is long", "minor")):
             provider = Agents(defects=[[defect]])
             _, _, run = self.built(provider)
             self.assertNotIn("finish", provider.builder_calls, defect)

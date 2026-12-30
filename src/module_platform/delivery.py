@@ -118,7 +118,7 @@ ABOUT_TESTS = re.compile(rf"\btest_(?!size|set|data|split|score|error|loss|acc)\
 ABOUT_LOOK = re.compile(r"designer|screenshot|browser|bokeh ?(?:js|error|raise|report)|rendered page|platform check", re.I)
 
 
-def _alike(one: str, other: str) -> bool:
+def alike(one: str, other: str) -> bool:
     """Two remarks about the same thing, in other words or another language (then the measured numbers give it away)."""
     words = [set(re.findall(r"\b[^\W\d_]{4,6}", text.lower())) for text in (one, other)]
     numbers = [set(re.findall(r"\d\d+", text)) for text in (one, other)]
@@ -135,7 +135,7 @@ def defects(run: RunRecord, qa: dict | None) -> list[dict]:
     news = []
     for defect in (qa or {}).get("defects") or []:
         said = str(defect.get("actual") or "")
-        if not ABOUT_TESTS.search(said) and not (seen and ABOUT_LOOK.search(said)) and not any(_alike(said, note) for note in noted):
+        if not ABOUT_TESTS.search(said) and not (seen and ABOUT_LOOK.search(said)) and not any(alike(said, note) for note in noted):
             news.append(defect)
     return news
 

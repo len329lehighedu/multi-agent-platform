@@ -162,7 +162,7 @@ class InPlatformTests(Helpers):
         done = self.wait_settled(client, run["id"])
         self.assertEqual(done["status"], "ready_for_review", done["events"][-3:])
         self.assertIn("revision.completed", [e["type"] for e in done["events"]])
-        self.assertEqual(provider.builder_calls, ["revision"])  # no planning agents, no design
+        self.assertEqual(provider.builder_calls, ["revision", "tests"])  # no planning agents, no design; a test of the change is asked for once
         prompt = next(r for r in reversed(provider.requests) if r.metadata.get("key") == "file_set:revision").messages[0]["content"]
         self.assertIn("written outside the platform", prompt)
         changes = client.get(f"/api/v1/projects/{project['id']}/changes").get_json()["changes"]

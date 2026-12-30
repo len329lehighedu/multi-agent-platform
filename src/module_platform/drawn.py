@@ -112,6 +112,23 @@ def plotted(source: str) -> dict[str, str] | None:
     return {key: " | ".join(sorted(set(ways))) for key, ways in found.items()}
 
 
+LOOK = {"width", "height", "min_height", "line_width", "size", "alpha", "fill_alpha", "line_alpha", "margin", "spacing", "border_radius"}
+
+
+def only_look(before: str, after: str) -> bool:
+    """Two versions of a file differ in nothing but words, colours and sizes, which no test has to follow."""
+    trees = [_parse(before), _parse(after)]
+    if None in trees:
+        return False
+    for tree in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                node.value = ""
+            elif isinstance(node, ast.keyword) and node.arg in LOOK:
+                node.value = ast.Constant("")
+    return ast.dump(trees[0]) == ast.dump(trees[1])
+
+
 def recomputed(before: str, after: str) -> list[dict]:
     """The plotted columns both versions have and compute differently: [{"plotted", "before", "after"}]. New columns are no change
     of what was drawn; a column that is gone is, unless its source is gone too (a plot removed is seen in the browser)."""

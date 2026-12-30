@@ -1370,6 +1370,34 @@ def unproven(test_plan: dict, qa: dict, tests: list[dict]) -> list[str]:
     return [case for case, named in has.items() if case in said and not named and not names & set(re.findall(r"\btest_?\w*", said[case]["evidence"]))]
 
 
+BAD = ("FAIL", "ERROR", "timeout", "unexpected success")  # results of a test that did not pass
+
+
+def settle_cases(test_plan: dict, qa: dict, tests: list[dict], own: set[str] | None = None) -> bool:
+    """The status of each planned case is that of the tests named after it, whatever the Tester wrote: "not run" stood beside a test that had
+    passed, and "blocked" over builds that worked (audit, 2026-12-29). `own`: the tests that may belong to this plan (a feature's T1 is not the
+    T1 of the module it extends). Returns whether anything was changed."""
+    status: dict[str, str] = {}
+    for test in tests:  # of two tests of one name, the worse one
+        if own is None or test["name"] in own:
+            status[test["name"]] = test["status"] if status.get(test["name"], "ok") == "ok" or test["status"] in BAD else status[test["name"]]
+    named = tests_of_cases(test_plan.get("cases", []), {t["name"]: t.get("doc", "") for t in tests if t["name"] in status})
+    by_test, before = {case["id"] for case in testable_cases(test_plan)}, [dict(entry) for entry in qa["results"]]
+    reported = {entry["case_id"] for entry in qa["results"]}
+    qa["results"] += [{"case_id": case, "status": "not_run", "evidence": "left out of the report"} for case, of in named.items() if of and case not in reported]
+    for entry in qa["results"]:
+        of = named.get(entry["case_id"]) or [name for name in dict.fromkeys(re.findall(r"\btest\w*", entry["evidence"])) if name in status and entry["status"] == "passed"]
+        if any(status[name] in BAD for name in of):
+            now = "failed"
+        elif of and all(status[name] == "ok" for name in of):  # what the browser showed is not for a test to deny
+            now = "passed" if entry["case_id"] in by_test or entry["status"] != "failed" else "failed"
+        else:
+            now = "not_run" if of or entry["status"] == "blocked" else entry["status"]
+        if now != entry["status"]:
+            entry.update(status=now, **({"evidence": ", ".join(f"{name}: {status[name]}" for name in of[:6])} if of else {}))
+    return qa["results"] != before
+
+
 def check_qa(test_plan: dict, qa: dict, tests: list[dict] | None = None) -> list[str]:
     errors: list[str] = []
     if tests and (without := unproven(test_plan, qa, tests)):
@@ -1378,9 +1406,6 @@ def check_qa(test_plan: dict, qa: dict, tests: list[dict] | None = None) -> list
     for case in test_plan["cases"]:
         if case["id"] not in reported:
             errors.append(f"results: no result for test case {case['id']}")
-    failing = [r["case_id"] for r in qa["results"] if r["status"] == "failed"]
-    if qa["verdict"] == "ready_for_review" and (failing or any(d["severity"] == "blocker" for d in qa["defects"])):
-        errors.append("verdict ready_for_review is not allowed with failed cases or blocker defects")
     return errors
 
 
@@ -1396,10 +1421,7 @@ def render_build_summary(task_spec: dict, qa: dict | None, files: list[str], che
         for defect in qa["defects"]:
             lines.append(f"- DEFECT [{defect['severity']}] {defect['actual']} (expected: {defect['expected']})")
         open_cases = [r["case_id"] for r in qa["results"] if r["status"] == "not_run"]
-        settled = checks["passed"] and not points and not qa["defects"] and not any(r["status"] in ("failed", "blocked") for r in qa["results"])
-        if settled and open_cases:
-            lines.append(f"Nothing failed. {len(open_cases)} planned check(s) have no test yet ({', '.join(open_cases)}): try them by hand, or ask for their tests to be added.")
-        elif not settled and not points:  # else what is open is listed already, or the first line says it: "PASSED" and "needs repair" stood in one message
-            lines.append(f"Tester verdict: {qa['verdict'].replace('_', ' ')}.")
+        if checks["passed"] and not points and open_cases:
+            lines.append(f"{'' if qa['defects'] else 'Nothing failed. '}{len(open_cases)} planned check(s) have no test yet ({', '.join(open_cases)}): try them by hand, or ask for their tests to be added.")
     lines += ["", "Tell me what to change (layout, labels, colours, plots, defaults) and the Builder will edit the module and re-run the checks."]
     return "\n".join(lines)

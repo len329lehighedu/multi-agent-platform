@@ -137,8 +137,11 @@ class FeatureDesignTests(unittest.TestCase):
         text = checks.render_build_summary({}, qa, ["a.py"], {"passed": True}, "v1")
         self.assertIn("Nothing failed. 1 planned check(s) have no test yet (T2)", text)
         self.assertNotIn("needs repair", text)
-        qa["results"][1]["status"] = "failed"
-        self.assertIn("Tester verdict: needs repair.", checks.render_build_summary({}, qa, ["a.py"], {"passed": True}, "v1"))
+        qa["defects"] = [{"severity": "minor", "actual": "The legend is long", "expected": "a short one"}]
+        text = checks.render_build_summary({}, qa, ["a.py"], {"passed": True}, "v1")
+        self.assertIn("The legend is long", text)
+        self.assertIn("1 planned check(s) have no test yet (T2)", text)
+        self.assertNotIn("needs repair", text)
 
 
 if __name__ == "__main__":

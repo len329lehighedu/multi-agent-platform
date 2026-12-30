@@ -1,4 +1,4 @@
-"""Writes down the numbers a module's plots draw with its default settings: after opening each tab, and after pressing its first button.
+"""Writes down the numbers a module's plots draw with its default settings: after opening each tab, and after pressing each of its buttons.
 
 Used only while the platform compares a module before and after a fix for its look (see check_results.drawn_numbers); it
 never goes into one. Arguments: the module's folder, its entry file, the file to write.
@@ -15,10 +15,17 @@ import time
 from pathlib import Path
 
 SECONDS = 10  # of pressing buttons
+WHOLE = 21  # with the time the module takes to open: the platform waits check_results.DRAWN_SECONDS
+TURNS = 6  # buttons of one tab
 KEPT = 1000  # numbers of one column
 PLACES = ("x", "y", "x0", "y0", "x1", "y1", "cx", "cy", "xs", "ys", "left", "right", "top", "bottom", "lower", "upper", "base", "width", "height", "start_angle",
           "end_angle", "radius", "image", "dw", "dh")
 NOT_PRESSED = re.compile(r"reset|clear|delete|remove|download|export|save|upload|undo", re.I)
+
+
+def found_in(box, kind):
+    """As they were made: Bokeh gives a set, whose order changes from run to run."""
+    return sorted(box.select({"type": kind}), key=lambda model: (len(model.id), model.id))
 
 
 def numbers(values):
@@ -63,7 +70,7 @@ def columns(model, source):
 def plots_of(box):
     from bokeh.models import BoxAnnotation, GlyphRenderer, Legend, Plot, Slope, Span
     found = []
-    for plot in box.select({"type": Plot}):
+    for plot in found_in(box, Plot):
         labels = {r.id: str(getattr(item.label, "value", None) or getattr(item.label, "field", None) or item.label)
                   for legend in plot.select({"type": Legend}) for item in legend.items for r in item.renderers}
         series = []
@@ -85,6 +92,7 @@ def plots_of(box):
 
 
 def main():
+    started = time.monotonic()
     module, entry, target = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
     from bokeh.application import Application
     from bokeh.application.handlers.directory import DirectoryHandler
@@ -101,7 +109,7 @@ def main():
         target.write_text(json.dumps(found), encoding="utf-8")
         os._exit(0)
 
-    watch = threading.Timer(SECONDS, leave)
+    watch = threading.Timer(max(1, min(SECONDS, WHOLE - time.monotonic() + started)), leave)
     watch.daemon = True
     watch.start()
     tabs = max(doc.select({"type": Tabs}), key=lambda t: len(t.tabs), default=None)
@@ -114,10 +122,12 @@ def main():
         except Exception:  # such a fault is another check's to report
             continue
     began = time.monotonic()
-    for at, (title, box) in enumerate(panels):
-        button = next((b for b in box.select({"type": Button}) if not b.disabled and b._event_callbacks.get("button_click") and not NOT_PRESSED.search(b.label)), None)
+    pressed = set()
+    for at, (title, box) in [*enumerate(panels)] * TURNS:  # the first button of every tab, then the second ones
+        button = next((b for b in found_in(box, Button) if not b.disabled and b.id not in pressed and b._event_callbacks.get("button_click") and not NOT_PRESSED.search(b.label)), None)
         if button is None or time.monotonic() - began > SECONDS / 2:
             continue
+        pressed.add(button.id)
         try:
             if tabs:
                 tabs.set_from_json("active", at)
@@ -125,5 +135,6 @@ def main():
             read = plots_of(box)
         except Exception:
             continue
-        found = {**found, f"{title}, after '{button.label}'": read}
+        when = f"{title}, after '{button.label}'"
+        found = {**found, when + " again" * sum(key.startswith(when) for key in found): read}
     leave()
