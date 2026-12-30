@@ -53,6 +53,11 @@ HINTS = {
 }
 
 
+def clipped(text: str, limit: int) -> str:
+    """A sentence for the person, never cut in the middle of a word."""
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + " ..."
+
+
 def shortened(text: str, limit: int) -> str:
     """What fits into a prompt. The reader is told that it was cut here: a live Project Manager took the end of such a copy for a fault
     of the design and wrote it into the plan as an open point (2026-12-29)."""

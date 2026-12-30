@@ -259,6 +259,9 @@ where the user uploads or trains). Reply with one JSON object and nothing else:
 """
 
 
+DECIDE = re.compile(r"\bcaveat\b|\bplease (?:decide|confirm)\b|\bdecide whether\b|\b(?:human|person|user|you) (?:has|have|needs?) to (?:choose|decide)\b|\byour (?:call|decision)\b", re.I)
+
+
 class ModuleBuilder:
     _run_checks = staticmethod(run_checks)
 
@@ -1086,7 +1089,7 @@ class ModuleBuilder:
                 checks_result = closed
                 files = [f["path"] for f in self.list_files(self.store.get(run_id))]
                 qa = self._verify_healing(run_id, known, checks_result, files) or qa
-        left += self._serious(run_id, qa, known) if works(checks_result) else []
+        left += (self._serious(run_id, qa, known) if works(checks_result) else []) + self._to_decide(run_id)
         if points:  # a later step may have settled one of them
             names = set().union(*failing_names(checks_result))
             still = {same_fault(fault[:400]) for fault in checks_result.get("app") or []}
@@ -1309,6 +1312,26 @@ class ModuleBuilder:
             return result, []
         self._step_snapshot(self.store.get(run_id)).clear()
         return after, fix["files"]
+
+    def _to_decide(self, run_id: str) -> list[str]:
+        """What the Builder itself says the person has to know or decide. It had given the two runs of a comparison different start values, so
+        that a test passed, and wrote so in its notes, where nobody reads it (live, 2026-12-29). Only from steps that are in the module."""
+        run, found, notes = self.store.get(run_id), [], ""
+        start = self._work_start(run)
+        for event in run.events:
+            if start is not None and event.sequence <= start.sequence:
+                continue
+            if event.type == "build.files_written":
+                notes = str(event.data.get("notes") or "")
+            elif event.type == "build.checks" and notes and (event.data.get("passed") or event.data.get("app")):
+                said = re.split(r"(?<=[.!?])\s+", notes)
+                marked = [at for at, sentence in enumerate(said) if DECIDE.search(sentence)]
+                if marked:
+                    found.append("The Builder says that you have to know or decide this: " + " ".join(said[max(0, marked[0]):marked[-1] + 1]))
+                notes = ""
+            elif event.type in ("module.restored", "build.checks"):
+                notes = ""
+        return [reports.clipped(text, 390) for text in dict.fromkeys(found)][:3]
 
     def _not_connected(self, run_id: str, module: Path) -> list[str]:
         """What this work leaves open while a check still fails, so that no finishing step ran: found by code, or named by the Builder."""
@@ -1615,6 +1638,7 @@ class ModuleBuilder:
                 result = closed
                 file_set = {**file_set, "files": file_set["files"] + [{"path": p} for p in self._change_snapshot(run).changed(module)]}
         points += [{"test": "", "says": f"{fault['where']}: {fault['problem']}"[:400], "before": False} for fault in self._browser_faults(run_id, module, known)]
+        left += self._to_decide(run_id)
         points += self._as_points(left, points)
         points += self._still_foreign(run_id, module)
         run = self.store.get(run_id)
@@ -3150,7 +3174,7 @@ class ModuleBuilder:
                 response = self.w.providers[self.w._provider_id(run)].generate(asking)
                 _add_usage(usage, response.usage)
                 said = parse_agent_reply(response)["artifact"]["missing"] or []
-                missing = [str(text)[:300] for text in ([said] if isinstance(said, str) else said) if str(text).strip()][:6]
+                missing = [reports.clipped(str(text), 390) for text in ([said] if isinstance(said, str) else said) if str(text).strip()][:6]
                 compared = True
                 break
             except Exception as error:

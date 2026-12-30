@@ -9,7 +9,7 @@ from module_platform import build, delivery
 from module_platform.artifacts import tests_of_cases
 from module_platform.check_results import works
 from module_platform.domain import RunRecord
-from module_platform.reports import shortened
+from module_platform.reports import clipped, shortened
 from test_build_ends import Agents, answers
 from test_stopped_runs import StoppedHelpers
 
@@ -220,6 +220,15 @@ class Whole(StoppedHelpers):
             _, run = self.go(team)
             self.assertEqual([p["says"] for p in self.last(run, "build.completed").get("open", [])], left)
 
+    def test_what_the_builder_asks_the_person_to_decide_reaches_the_person(self):
+        """Live, 2026-12-29: a comparison was made to pass with two different start values, and the note that said so was read by nobody."""
+        note = "All tests pass. Caveat: the two runs now differ in start value as well. Please decide whether that is acceptable. Nothing else changed."
+        team = Team(check='Equal(__import__("importlib").util.find_spec("engine.play") is None, False)',
+                    scripts={"file_set:repair": lambda _r: {"files": [{"path": "engine/play.py", "content": "STEP = 1\n"}], "notes": note}})
+        _, run = self.go(team)
+        says, = [p["says"] for p in self.last(run, "build.completed")["open"]]
+        self.assertTrue(says.endswith("Caveat: the two runs now differ in start value as well. Please decide whether that is acceptable."), says)
+
     def test_the_tester_is_told_what_is_listed(self):
         team = Team(titles="")
         self.go(team)
@@ -281,6 +290,7 @@ class Small(unittest.TestCase):
     def test_a_reader_is_told_where_a_text_was_cut(self):
         self.assertEqual(shortened("abc", 3), "abc")
         self.assertTrue(shortened("abcd", 3).startswith("abc\n[shortened here"))
+        self.assertEqual(clipped("the walk tab should read it, and more", 30), "the walk tab should read it ...")
 
     def test_one_rule_for_which_test_belongs_to_a_case(self):
         known = {"task_spec": {"acceptance_criteria": [{"id": "AC1", "statement": "The slope is right"}]},

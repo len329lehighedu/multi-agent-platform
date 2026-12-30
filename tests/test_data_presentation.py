@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from bokeh.document import Document
+from bokeh.events import ButtonClick
 from bokeh.layouts import gridplot
 from bokeh.models import Button, CDSView, Column, ColumnDataSource, Div, IndexFilter, Plot, Row, Slider
 from bokeh.plotting import figure
@@ -65,6 +66,28 @@ class Kit(unittest.TestCase):
             r = self.kit["draw_points"](self.plot, data, "x", "y", role, color=factor_cmap("label", self.kit["PALETTE"], ["cat", "dog"]))
         self.assertEqual(r.glyph.marker, "triangle")
         self.assertEqual(self.labels(), ["cat", "dog", "Training data (2)", "Test data (1)"])
+
+    def test_a_setting_that_waits_for_the_button_says_so(self):
+        """In three of three new modules a setting was changed, the old result stayed, and nothing said that it was old (live, 2026-12-29)."""
+        waits, acts, throttled, run = Slider(title="Noise", start=0, end=9, value=1), Slider(title="Zoom", start=0, end=9, value=1), Slider(title="C", start=0, end=9, value=1), Button(label="Fit", button_type="primary")
+        pressed = []
+        run.on_click(lambda: pressed.append(1))
+        acts.on_change("value", lambda attr, old, new: None)
+        panel = self.kit["control_panel"](("1 Data", [waits, Row(acts, throttled)]), ("2 Run", [run]))
+        throttled.on_change("value_throttled", lambda attr, old, new: None)  # connected after the panel was made
+        note = panel.children[-1]
+        self.assertFalse(note.visible)
+        for control in (acts, throttled):
+            control.value = 5
+            self.assertFalse(note.visible)
+        waits.value = 5
+        self.assertTrue(note.visible and "Fit" in note.text)
+        run._trigger_event(ButtonClick(run))
+        self.assertEqual((note.visible, pressed), (False, [1]))
+        self.assertNotIsInstance(self.kit["control_panel"](("1 Data", [Slider(start=0, end=9, value=1)])).children[-1], Div)  # no button, nothing to wait for
+
+    def test_a_table_shows_no_numbers_of_its_own(self):
+        self.assertIsNone(self.kit["THEME"]._json["attrs"]["DataTable"]["index_position"])
 
     def test_at_most_two_plots_stand_beside_each_other(self):
         """Live, 2026-12-29: `[p, [q, r]]` became three plots of 294 px in one row, and the Builder could not mend it from the tab."""

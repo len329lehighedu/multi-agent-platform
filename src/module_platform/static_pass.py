@@ -331,6 +331,17 @@ class _Module:
         return None if found is None or found.star or "__getattr__" in found.top else found.top
 
 
+def _padded_means(tree: ast.AST) -> list[int]:
+    """Lines where a running average is taken with zeros beside the data: `np.convolve(x, np.ones(20) / 20, mode="same")` starts and ends far too
+    low (live, 2026-12-29: 8 steps on average where every episode had 14)."""
+    flat = lambda node: isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Mult)) and any(
+        isinstance(side, ast.Call) and ast.unparse(side.func).split(".")[-1] == "ones" for side in (node.left, node.right))
+    windows = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and flat(n.value) for t in n.targets if isinstance(t, ast.Name)}
+    return [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] == "convolve" and len(n.args) > 1
+            and (flat(n.args[1]) or isinstance(n.args[1], ast.Name) and n.args[1].id in windows)
+            and any(isinstance(v, ast.Constant) and v.value == "same" for v in [*n.args[2:], *(k.value for k in n.keywords)])]
+
+
 def find(texts: dict[str, str], python: str) -> list[dict]:
     """[{"kind", "name", "path", "line", "text"}]: every use of something that is not there, in files as `sources` gives them."""
     module, found, asked = _Module(texts), [], []
@@ -382,6 +393,9 @@ def find(texts: dict[str, str], python: str) -> list[dict]:
     for path, file in module.files.items():
         if file is None or path in PLATFORM_FILES:
             continue
+        for line in _padded_means(ast.parse(texts[path].removeprefix("\ufeff"))) if not path.startswith("tests/") else []:
+            say("convolve", path, line, "takes a running average with mode=\"same\", which counts zeros before the first and after the last value: "
+                "divide by how many values each window really holds (`np.convolve(x, np.ones(k), \"same\") / np.convolve(np.ones(len(x)), np.ones(k), \"same\")`)")
         for dotted, name, level, line in file.imports:
             if own(path, dotted, [name] if name and name != "*" else [], level, line):
                 continue

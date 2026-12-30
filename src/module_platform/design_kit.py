@@ -180,8 +180,8 @@ import re
 
 from bokeh.core.properties import value
 from bokeh.layouts import column, row
-from bokeh.models import (AbstractSlider, CategoricalAxis, CheckboxButtonGroup, Column, ColumnDataSource, DataRange1d, DataTable, DatetimeAxis, Div, HoverTool,
-                          LayoutDOM, Legend, LegendItem, Plot, RadioButtonGroup, Range1d, Row, Scatter, Slope, TableColumn)
+from bokeh.models import (AbstractSlider, Button, CategoricalAxis, CheckboxButtonGroup, Column, ColumnDataSource, DataRange1d, DataTable, DatetimeAxis, Div, HoverTool,
+                          LayoutDOM, Legend, LegendItem, Plot, RadioButtonGroup, Range1d, Row, Scatter, Slope, TableColumn, Toggle)
 from bokeh.themes import Theme
 
 CONTROL_WIDTH = 300       # the control panel at the left of every tab
@@ -229,6 +229,8 @@ THEME = Theme(json={
         # Its tabs share one grid column: one tab that cannot shrink (three 320 px readouts in a row) made every tab run past
         # the right edge of a narrower window.
         "Row": {"stylesheets": [":host { min-width: 0; } .bk-Div, .bk-Figure, .bk-DataTable { flex-shrink: 1; min-width: 0; }"]},
+        # Bokeh numbers the rows of a table itself, from 0, beside whatever the module numbers.
+        "DataTable": {"index_position": None},
         "Tabs": {"sizing_mode": "stretch_width",
                  "stylesheets": [":host { min-width: 0; } :host(.bk-above), :host(.bk-below) { grid-template-columns: minmax(0, 1fr); } .bk-header { flex-wrap: wrap; overflow: visible; max-width: 100%; } "
                                  # A hidden tab keeps its size, so a short tab had the empty space of the longest one below it.
@@ -518,8 +520,34 @@ def control_panel(*groups) -> LayoutDOM:
             parts.append(part)
 
     add(list(groups))
+    parts += _reminder(parts)
     return column(*parts, width=CONTROL_WIDTH, sizing_mode="stretch_height", stylesheets=[":host { flex: none; box-sizing: border-box; }"], styles={
         "background": "#f5f8fb", "border": "1px solid #dbe3ea", "border-radius": "10px", "padding": "12px 12px 14px"})
+
+
+def _reminder(parts) -> list:
+    """A line that says when what is on the page is older than the settings: a control that nothing listens to only counts once the button is pressed.
+    It is left out where every control acts at once."""
+    inside = [part for one in parts for part in ([one] if not getattr(one, "children", None) else one.children)]
+    buttons = [part for part in inside if isinstance(part, Button)]
+    main = next((b for b in buttons if b.button_type in ("primary", "success")), buttons[0] if len(buttons) == 1 else None)
+    if main is None:
+        return []
+    note = Div(text="", visible=False, width=CONTROL_WIDTH - 36, styles={"font-size": "13px", "color": "#9a5b00"})
+
+    def watch(part, name):
+        def changed(attr, old, new):
+            alone = len(part._callbacks.get(name, [])) == 1 and not part._callbacks.get(f"{name}_throttled") and not part.js_property_callbacks
+            if old != new and alone:  # the module does nothing with it yet
+                note.update(text=f"You changed a setting. Press \\u201c{main.label}\\u201d to use it.", visible=True)
+        part.on_change(name, changed)
+
+    for part in inside:
+        name = next((name for name in ("value", "active") if name in part.properties()), None)
+        if name and not isinstance(part, (Button, Toggle)):
+            watch(part, name)
+    main.on_click(lambda: note.update(visible=False))
+    return [note]
 
 
 ALONG = re.compile(r"\\b(time|date|day|days|hours?|minutes?|seconds?|months?|years?|epochs?|iterations?|steps?|t)\\b", re.I)
@@ -750,7 +778,7 @@ KIT_FILES = {"templates/base.html": BASE_HTML, "static/css/module.css": MODULE_C
 EARLIER_THEMES = {
     "5ace20cceba593d1",
     "4200bb6844c25792", "8473830cc270cb38", "1adef48cfd2189a4", "9b78a4c85ee57bb8",
-    "5b40862857c945b1", "b9a6f813760420ea", "576af9b7318a2438", "d0ca7f2c54d4be53",
+    "5b40862857c945b1", "b9a6f813760420ea", "576af9b7318a2438", "d0ca7f2c54d4be53", "09fb977553ccd97c",
 }
 
 

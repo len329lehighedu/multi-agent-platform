@@ -30,6 +30,14 @@ class NamesOfTheModule(unittest.TestCase):
         self.assertIn('tabs/a_tab.py:1 uses "missing" from engine/x.py, which does not define it (it has ', said)
         self.assertIn("fit", said.split("it has")[1])
 
+    def test_a_running_average_that_counts_zeros_beside_the_data(self):
+        code = "import numpy as np\n\n\ndef mean(x, k=20):\n    window = np.ones(k) / k\n    return np.convolve(x, window, mode='%s')\n"
+        said, = found(engine__x=code % "same")
+        self.assertIn("engine/x.py:6 takes a running average", said)
+        self.assertEqual(found(engine__x=code % "valid"), [])
+        self.assertEqual(found(engine__x="import numpy as np\n\n\ndef mean(x, k):\n    return np.convolve(x, np.ones(k), 'same') / np.convolve(np.ones(len(x)), np.ones(k), 'same')\n"), [])
+        self.assertEqual(found(engine__x="import numpy as np\n\n\ndef edges(x):\n    return np.convolve(x, [1, 0, -1], mode='same')\n"), [])
+
     def test_also_through_the_module_and_through_a_file_that_is_not_there(self):
         said = found(tabs__a_tab="from engine import x\nimport engine.x as em\nfrom engine.gone import z\nprint(x.fit, x.other, em.third)\n", engine__x=self.MODEL)
         self.assertEqual(len(said), 3, said)
