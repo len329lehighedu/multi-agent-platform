@@ -42,9 +42,9 @@ Every artifact must pass two deterministic checks before the next step begins:
 2. **Consistency** (`src/module_platform/artifacts.py`): every acceptance criterion
    is mapped by the design, covered by a test case and listed in the plan's success
    definition; every UI-exposed hyperparameter has a control in the ui_spec; every
-   ui_spec tab and section has its file in the design; a main plot and at most 9
-   plots per tab; a new module's sections start with `storyline` and end with
-   `questions`; an edge case and an oracle check exist; the plan names the
+   ui_spec tab and section has its file in the design; a main plot per tab; a new
+   module's sections end with `questions` (no `storyline` first, or more than 9 plots
+   in a tab, is only remarked in the plan); an edge case and an oracle check exist; the plan names the
    Researcher's algorithm exactly. Names are compared loosely (case, spacing, a
    trailing "(note)"); a rejection says what to add and what is there now.
 
@@ -158,7 +158,8 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
   errors); the Designer reviews the screenshots against the ui_spec; the Builder fixes what was found in
   one round, the checks run again, and a fix that breaks them is undone. The Designer thinks before it
   answers here (without that, Haiku repeated its old notes about new pictures), and the check never waits for
-  the browser to close. Events: `visual.captured`,
+  the browser to close. At the time limit the finished pictures are used; tabs nobody opened are `not_seen` and named in
+  the closing message. Events: `visual.captured`,
   `visual.reviewed` (`verdict`, `issues`), `visual.fixed`, or `visual.skipped` with the reason. It costs
   about a cent (Haiku with images), is skipped for replay runs, and can be turned off with
   `MODULE_FOUNDRY_VISUAL=off`. Screenshots stay in the run's `artifacts/screens/`.

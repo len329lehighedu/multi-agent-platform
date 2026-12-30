@@ -97,6 +97,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     builder = ModuleBuilder(workflow)
     builder.recover_stopped()
     previews = previews or PreviewManager()
+    loaded = readiness.platform_version(root)
 
     def screenshots(run, out_dir, tab_titles):
         """Start the module's preview and capture the page and each tab (visual review after a build)."""
@@ -109,8 +110,10 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
                     return {"error": f"the preview did not start: {info.get('message')}"}
                 start = log.stat().st_size if log.is_file() else 0
                 result = visual.capture(info["url"], out_dir, tab_titles)
-                if last or not visual.lost_server(result):
+                if not visual.lost_server(result):
                     break
+                if last:  # nothing it saw says anything about the module, so no agent is sent to repair it
+                    return {"error": "the module's page lost its connection twice"}
         if log.is_file() and "error" not in result:
             with log.open(encoding="utf-8", errors="replace") as handle:
                 handle.seek(start)
@@ -168,7 +171,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
     @app.get("/api/v1/config")
     def config():
         return jsonify(providers=[{"id": name} for name in providers], default_provider=default_provider,
-                       wanted_provider=wanted_provider, notice=provider_notice(wanted_provider, default_provider))
+                       wanted_provider=wanted_provider, notice=provider_notice(wanted_provider, default_provider) or updated())
 
     @app.get("/api/v1/readiness")
     def ready():
@@ -211,6 +214,23 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         except ProviderError:
             return False
         return True
+
+    def updated() -> str | None:
+        return readiness.UPDATED if readiness.platform_version(root) != loaded else None
+
+    def before_going_on(run) -> str | None:
+        """What to know before the next build or change starts, or None. It is said and refuses nothing."""
+        if run.status == RunStatus.ACTIVE:
+            return None
+        said, types = [updated()], {e.type for e in run.events}
+        change = builder.has_build(run)
+        ledger = getattr(providers.get(workflow._provider_id(run)), "ledger", None)
+        if ledger is not None and (change or "plan.ready" in types and "plan.approved" not in types):
+            usual = reports.usual_cost(orchestrator.store.list(), change)
+            if usual is not None and (left := ledger.left(run.project_id)) < usual:
+                said.append(f"${left:.2f} is left of the spending limit, and {'a change' if change else 'a build'} usually costs about ${usual:.2f} here, so it may stop part way. "
+                            "You can go on, or ask the owner to raise the limit first.")
+        return " ".join(filter(None, said)) or None
 
     def project_spend(project_id: str):
         ledger = getattr(providers.get("claude"), "ledger", None)
@@ -397,7 +417,7 @@ def create_app(project_root: Path | None = None, data_root: Path | None = None, 
         run = orchestrator.store.get(run_id)
         can_retry = workflow.can_retry(run) or builder.can_retry(run) or builder.can_continue(run)
         return jsonify({**run.to_dict(), "can_retry": can_retry, "recovery": recovery.explain(run, can_retry, can_spend(run)), "brief": brief.latest(run),
-                        "stale": builder.stale_plan(run)})
+                        "stale": builder.stale_plan(run), "notice": before_going_on(run)})
 
     @app.get("/api/v1/runs/<run_id>/problem-report")
     def problem_report(run_id: str):

@@ -8,6 +8,7 @@ read, stored or shown here: only whether git's own helper knows an account.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -18,6 +19,21 @@ from .native import refused
 
 NEEDED = ("numpy", "bokeh", "anthropic")  # refused by the computer, these leave nothing to build with
 GIT_PAGE, GH_PAGE = "https://git-scm.com/downloads", "https://cli.github.com"
+
+
+UPDATED = "The platform was updated while it was running, so the agents still work with the old version. Stop it and start it again to use the new one."
+
+
+def platform_version(root: Path) -> str:
+    """The platform's code and settings on disk: by content, so a file that was only touched changes nothing."""
+    found = hashlib.sha256()
+    for path in sorted(path for folder in ("src/module_platform", "config") for path in (Path(root) / folder).rglob("*")
+                       if path.suffix in (".py", ".md", ".json") and "__pycache__" not in path.parts):
+        try:
+            found.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes())
+        except OSError:  # being replaced right now
+            continue
+    return found.hexdigest()
 
 
 def _quiet(*command: str, timeout: float = 15) -> bool:

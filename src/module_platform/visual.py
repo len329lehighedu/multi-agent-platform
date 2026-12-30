@@ -137,6 +137,7 @@ from playwright.sync_api import sync_playwright
 url, out, titles, browsers = sys.argv[1], Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4])
 out.mkdir(parents=True, exist_ok=True)
 began = time.monotonic()
+done = out / "done.json"  # what is seen after each tab: at the time limit the finished pictures are still used
 result = {"shots": [], "console_errors": [], "app_rendered": False, "missing_tabs": []}
 with sync_playwright() as p:
     browser = None
@@ -240,6 +241,8 @@ with sync_playwright() as p:
         after = f", after pressing {', '.join(pressed)}" if pressed else ""
         result["shots"].append({"name": f"tab {title}", "what": f"the app with the '{title}' tab open{after}", "path": str(out / name)})
         result.setdefault("pressed", {})[title] = pressed
+        done.with_suffix(".new").write_text(json.dumps(result), encoding="utf-8")
+        done.with_suffix(".new").replace(done)
     # The result first: with every screenshot made, closing the browser once took more than five minutes, in three
     # processes at the same time (2026-12-28), and the build waited for it.
     print(json.dumps(result), flush=True)
@@ -322,14 +325,23 @@ def server_errors(log_text: str, limit: int = 4) -> list[str]:
     return found
 
 
+LOST = re.compile(r"net::ERR_(?:CONNECTION_\w+|EMPTY_RESPONSE|SOCKET_NOT_CONNECTED)")
+
+
 def lost_server(result: dict) -> bool:
-    """The module's server went away while the browser used it: that says nothing about the module's code."""
-    return any("ERR_CONNECTION_REFUSED" in str(e) for e in [result.get("error", ""), *result.get("console_errors", [])])
+    """The module's server went away while the browser used it: that says nothing about the module's code. Another address that does not
+    answer (a library the page loads from the web) is the module's."""
+    return any(LOST.search(str(e)) and re.search(r"//(?:127\.0\.0\.1|localhost)\b", str(e)) for e in [result.get("error", ""), *result.get("console_errors", [])])
 
 
 def _whole(stream) -> str:
     stream.seek(0)
     return stream.read().decode("utf-8", errors="replace")
+
+
+def _with_not_seen(result: dict, tab_titles: list[str]) -> dict:
+    left = [title for title in tab_titles if title not in result.get("pressed", {}) and title not in result["missing_tabs"]]
+    return {**result, **({"not_seen": left} if left else {})}
 
 
 def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
@@ -338,8 +350,10 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
     Returns {"shots", "console_errors", "app_rendered", "missing_tabs", "pressed", "layout"} or {"error"}; `layout`
     per tab: app_width, root_width (the Tabs), plots, widest_plot, past_right_edge, cut_controls, left_gap, right_gap (pixels
     and counts), cut_texts, covered (points under a legend), and the same again under `wide` (a large screen) and `narrow` (the preview
-    beside the chat); once: opens_empty (the main plot), empty_at_first, still_empty (after the buttons) and small_dots, by title."""
-    titles = list(tab_titles[:MAX_TABS]) or [""]
+    beside the chat); once: opens_empty (the main plot), empty_at_first, still_empty (after the buttons) and small_dots, by title.
+    `not_seen`: the tabs nobody opened, because there are more than MAX_TABS or the time was over."""
+    titles, done = list(tab_titles[:MAX_TABS]) or [""], Path(out_dir) / "done.json"
+    done.unlink(missing_ok=True)
     # Into files, not pipes: a browser that does not close keeps a pipe open, and reading it to its end would wait for that
     # browser, even after the time limit.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -347,12 +361,14 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
             code = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles), json.dumps(installed_browsers())],
                                   stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=TIMEOUT, env={**os.environ, **UTF8_ENV}).returncode
         except subprocess.TimeoutExpired:
-            return {"error": f"the screenshots took longer than {TIMEOUT}s"}
+            if not done.is_file():
+                return {"error": f"the screenshots took longer than {TIMEOUT}s"}
+            return _with_not_seen(json.loads(done.read_text(encoding="utf-8")), tab_titles)
         said, wrong = (_whole(stream) for stream in (out, err))
     if code != 0:
         return {"error": (wrong or said).strip()[-600:] or f"the screenshot tool stopped with code {code}"}
     try:
-        return json.loads(said.strip().splitlines()[-1])
+        return _with_not_seen(json.loads(said.strip().splitlines()[-1]), tab_titles)
     except (ValueError, IndexError):
         return {"error": "the screenshot tool returned no result"}
 

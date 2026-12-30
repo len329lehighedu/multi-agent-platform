@@ -133,6 +133,13 @@ class SpendLedger:
             if self.module_budget is not None and spent >= self.module_budget:
                 raise ProviderError(f"Module budget reached: ${spent:.2f} spent of ${self.module_budget:.2f} on this project. Raise CLAUDE_MODULE_BUDGET_USD to continue.")
 
+    def left(self, project_id: str | None = None) -> float:
+        """What can still be spent, on this project and in all."""
+        with self._lock:
+            self._read()
+            own = [] if self.module_budget is None else [self.module_budget - self.by_project.get(project_id, 0.0)]
+            return max(0.0, min([self.budget - self._all(), *own]))
+
     def add(self, model: str, amount: float, project_id: str | None = None) -> float:
         with self._lock, (locked(Path(f"{self.path}.lock")) if self.path else nullcontext()):
             self._read()

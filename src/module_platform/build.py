@@ -57,6 +57,7 @@ from .workspaces import (Baseline, Snapshot, file_index, fingerprint, importers,
 from .workflow import MANAGER, PLANNED_FROM, ArtifactRejected, PlanningWorkflow, StoppedByUser, _add_usage, condense, parse_agent_reply
 
 MAX_REPAIRS = 2
+UNREADABLE_ANSWER = "The Builder's answer was not valid JSON"  # healing.retryable knows the words
 UNREADABLE = "Python cannot read this file"  # as artifacts.check_file_set says it
 
 BUILD_FORMAT = """
@@ -1088,8 +1089,7 @@ class ModuleBuilder:
         skipped = next((e.data.get("reason", "") for e in reversed(run.events) if e.type == "qa.skipped"), "") if qa is None else ""
         if skipped:
             text += f"\n\nThe Tester's report was not made ({skipped[:200].rstrip('.')}). The automated checks above passed without it."
-        if seen:
-            text += "\n\n" + seen
+        text += (f"\n\n{seen}" if seen else "") + self._nobody_looked(run_id)
         sizes = checks.magnitude_lines(known.get("ui_spec"), known.get("test_plan") or {}, qa)
         if sizes:
             text += "\n\nPlots whose size no test confirmed (check them by eye):\n" + "\n".join(f"- {line}" for line in sizes)
@@ -1384,6 +1384,21 @@ class ModuleBuilder:
         before = {same(i["problem"]) for i in self._seen_by_code(module, {**last, "layout": {}})}
         return "; ".join(i["problem"] for i in self._browser_faults(run_id, module, known) if same(i["problem"]) not in before)
 
+    def _nobody_looked(self, run_id: str, change: bool = False) -> str:
+        """For the closing message: what nobody compared or saw. Silence reads as "it was checked"."""
+        run = self.store.get(run_id)
+        start, said = delivery.work_start(run), []
+        events = [e for e in run.events if start is None or e.sequence > start.sequence]
+        asked = next((e.data for e in reversed(events) if e.type == "agent.completed" and e.data.get("step") == "acceptance"), {})
+        if asked.get("unanswered") and self.w._provider_id(run) != "replay":  # the recorded demo has no such answer
+            said.append("Nobody has compared the result with your request, because the model gave no answer. Check yourself that everything you asked for is there.")
+        look = next((e for e in reversed(events) if e.type == "visual.captured" or (change and e.type == "visual.skipped")), None)
+        if look is not None and look.type == "visual.skipped":
+            said.append(f"Nobody has looked at the page after this change: it could not be opened in a browser here ({str(look.data.get('reason'))[:160].rstrip('.')}). Open it once yourself.")
+        elif look is not None and look.data.get("not_seen"):
+            said.append(f"These tabs were not opened in the browser check, so open them once yourself: {', '.join(look.data['not_seen'])}.")
+        return "".join(f"\n\n{line}" for line in said)
+
     @staticmethod
     def _untested(files: list[str]) -> str:
         """Said when a change to the module's code came without a test: passing then only means nothing else broke."""
@@ -1557,7 +1572,7 @@ class ModuleBuilder:
             text = (f"Change {number} is in {len(files)} file(s): {', '.join(files)}. "
                     + ("This module has no tests the platform can run, so only opening it was checked." if result.get("untested") else "Automated checks: PASSED."))
         text += ((self._untested(files) if not points and not result.get("untested") else "")
-                 + ("" if points else " Anything else to change?") + self._gone_controls(run_id, module) + self._changed_expectations(run, module))
+                 + ("" if points else " Anything else to change?") + self._nobody_looked(run_id, change=True) + self._gone_controls(run_id, module) + self._changed_expectations(run, module))
         run.append_message(Message.create("agent", text, agent_id=MANAGER))
         self._keep_undo(run, bool(points))
         run.append_event("revision.completed", {"number": number, "files": files, "checks_passed": result["passed"], **({"continued": True} if continued else {}),
@@ -2086,18 +2101,24 @@ class ModuleBuilder:
             try:
                 response = self.w.providers[self.w._provider_id(run)].generate(
                     ModelRequest(run_id, "builder", system, tuple(msgs), metadata={"json": True, "tier": "strong" if wordy == 2 else agent.tier, **({"think": True} if wordy else {}), **({"purpose": repair_purpose(label)} if kind in ("repair", "visual") else {}), "key": f"file_set:{kind}", "project_id": run.project_id}))
+                if parse_agent_reply(response)["artifact"] is None and salvage_files(response.text):  # one wrong bracket: its files are read one by one
+                    _add_usage(usage, response.usage)
+                    raise ProviderError(UNREADABLE_ANSWER, partial=response.text)
             except ProviderError as error:
                 if good:
                     reply = good
                     break
                 # Cut off at the output limit: keep every file that came through complete and ask only for the rest.
-                salvaged = salvage_files(error.partial) if healing.CUT_OFF.search(str(error)) else []
+                slip = str(error) == UNREADABLE_ANSWER
+                salvaged = salvage_files(error.partial) if slip or healing.CUT_OFF.search(str(error)) else []
                 have = {f["path"] for f in (kept or {}).get("files", [])}
                 if not [f for f in salvaged if f["path"] not in have] or attempt >= SALVAGE_LIMIT:
                     if kept and design:
                         self._leave_data(run_id, self.module_dir(run), kept)
                     rest = usable.files(kept, [], wanted, existing) if kept and design else None
                     if rest is None:
+                        if usage:  # paid for, though nothing came of it
+                            self._emit(run_id, "agent.billed", {"agent_id": "builder", "step": label, "usage": usage, "outcome": "rejected"})
                         raise
                     reply = {"message": "My answer was cut off; what came through complete is written.", "summary": "Part of the files.", "artifact": rest}
                     break
@@ -2109,7 +2130,7 @@ class ModuleBuilder:
                     response = ModelResponse(text="", structured_output={"message": "Wrote the designed files.", "artifact": {"files": [], "notes": ""}})
                 else:
                     limit = max(limit, attempt + 1)
-                    msgs = [{"role": "user", "content": context + "\n\nYour previous answer was cut off at the output limit. These files came through complete and are kept: "
+                    msgs = [{"role": "user", "content": context + f"\n\nYour previous answer {'was no readable JSON' if slip else 'was cut off at the output limit'}. These files came through complete and are kept: "
                              + ", ".join(done) + ". Return the same JSON object with `files` holding ONLY "
                              + ("these remaining files: " + ", ".join(remaining) if remaining else "the files you had not written yet")
                              + " (complete content). Write compactly: short docstrings and comments. Do not repeat the kept files."}]
@@ -2117,16 +2138,22 @@ class ModuleBuilder:
             _add_usage(usage, response.usage)
             reply = parse_agent_reply(response)
             checks.strip_folder_prefix(reply["artifact"], Path(run.module_path).name if run.module_path else None)
-            if good and not (isinstance(reply["artifact"], dict) and reply["artifact"].get("files")):
+            if good and not (isinstance(reply["artifact"], dict) and (reply["artifact"].get("files") or reply["artifact"].get("delete"))):
                 reply = good
                 break
             if kept is not None and isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list):
                 reply["artifact"] = self._merge_file_sets(kept, reply["artifact"])
-            if isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list) and len(reply["artifact"]["files"]) > 1:
+            if isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list):
                 dropped = checks.drop_kit_files(reply["artifact"], self.module_dir(run), new=existing is None, 
                                                 look=kind == "revision" or bool(checks.LOOKS & {f["path"] for f in (design or known.get("design_spec") or {}).get("files", [])}))
                 if dropped:
                     self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: the platform's own file, left as it is" for path in dropped]})
+                if dropped and not wordy and not reply["artifact"]["files"] and not reply["artifact"].get("delete"):
+                    wordy, limit = 1, max(limit, attempt + 1)
+                    msgs = msgs + [{"role": "assistant", "content": response.text}, {"role": "user", "content": f"{', '.join(dropped)} is the platform's own file, the same in every "
+                                   "module, so it stays as it is and nothing in the module changed. Make the change in the module's own files instead: the page in templates/index.html or "
+                                   f"templates/fragment/, a plot or control in its file under tabs/, a calculation under engine/.{LOOK}\nReturn the same JSON object with those files, complete."}]
+                    continue
             if kind == "revision" and (reply["message"] or "").strip() and not (reply["artifact"] or {}).get("files") and not (reply["artifact"] or {}).get("delete"):
                 only_asked = "answer only" in str((reply["artifact"] or {}).get("notes", "")).lower()
                 if wordy < 2 and not only_asked:
@@ -2169,6 +2196,8 @@ class ModuleBuilder:
                 asked = self._not_there(run_id, reply["artifact"], kind in ("build", "revision"))
                 if kind in ("build", "revision"):
                     asked += checks.science_in_tabs(reply["artifact"], self.module_dir(run)) + (checks.tabs_without_panel(reply["artifact"]) if run.kind == "module" and kind == "build" else [])
+                    asked += [f"{path}: the approved plan has no such tab. When it shows what a planned tab shows, put what is new into that tab, name this file in "
+                              "`delete` and take it out of the files that use it. Keep it only if the user asked for it" for path in checks.unplanned_tabs(reply["artifact"], design, existing)] if design else []
                     asked += checks.untested_cases(reply["artifact"], known.get("test_plan"), run.kind == "feature") + checks.wrong_numbers(reply["artifact"], known.get("test_plan")) if design else []
                 if asked:
                     self._emit(run_id, "artifact.rejected", {"agent_id": "builder", "name": "file_set", "attempt": attempt, "errors": asked[:8]})
@@ -2218,6 +2247,8 @@ class ModuleBuilder:
             widened = checks.stretch_layout(reply["artifact"])
             if widened:
                 self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: plots fill the page width" for path in widened]})
+        if design and (more := checks.unplanned_tabs(reply["artifact"], design, existing)):
+            reply["message"] += f" The plan does not have {', '.join(more)}: look whether you want it, or ask me to take it out."
         pages = checks.tidy_pages(reply["artifact"])
         if pages:
             self._emit(run_id, "artifact.tidied", {"agent_id": "builder", "name": "file_set", "changes": [f"{path}: powers and prices written as text" for path in pages]})
@@ -2236,7 +2267,7 @@ class ModuleBuilder:
     @staticmethod
     def _merge_file_sets(first: dict, second: dict) -> dict:
         """The first answer's files plus the repair's (a repaired path replaces the first version)."""
-        files = {f["path"]: f for f in first.get("files", []) if isinstance(f, dict) and "path" in f}
+        files = {f["path"]: f for f in first.get("files", []) if isinstance(f, dict) and "path" in f and f["path"] not in (second.get("delete") or [])}
         files.update({f["path"]: f for f in second.get("files", []) if isinstance(f, dict) and "path" in f})
         merged = {**first, **{k: v for k, v in second.items() if k not in ("files", "delete")}, "files": list(files.values())}
         delete = list(dict.fromkeys(list(first.get("delete", []) or []) + list(second.get("delete", []) or [])))
@@ -2790,14 +2821,14 @@ class ModuleBuilder:
             checks_result = result
             fixed += [i["problem"] for i in issues]
         if not fixed:
-            return checks_result, "Visual review: the page and every tab look as designed.", []
+            return checks_result, f"Visual review: the page and every tab{' that was opened' if shots.get('not_seen') else ''} look as designed.", []
         return checks_result, f"Visual review: {len(fixed)} issue(s) found and fixed (" + "; ".join(fixed[:3]) + ").", []
 
     def _captured(self, run_id: str, round_number: int, shots: dict) -> None:
         self._emit(run_id, "visual.captured", {"round": round_number, "shots": [s["name"] for s in shots["shots"]], "app_rendered": shots["app_rendered"],
                                                "missing_tabs": shots["missing_tabs"], "console_errors": shots["console_errors"][:5],
                                                "pressed": shots.get("pressed", {}), "server_errors": shots.get("server_errors", []),
-                                               **({"layout": shots["layout"]} if shots.get("layout") else {})})
+                                               **{key: shots[key] for key in ("layout", "not_seen") if shots.get(key)}})
 
     @staticmethod
     def _not_new(checks_result: dict) -> set[str]:
@@ -2896,6 +2927,8 @@ class ModuleBuilder:
         if unsure:
             notes.append("Noticed by code, which cannot tell whether it is meant that way. Look at each in the pictures, and list it as an issue only when a learner "
                          "would miss something:\n" + "\n".join(f"- {line}" for line in unsure))
+        if shots.get("not_seen"):
+            notes.append("No picture was made of these tabs, so say nothing about them: " + ", ".join(shots["not_seen"]))
         if shots["console_errors"]:
             notes.append("Browser console errors:\n" + "\n".join(f"- {e}" for e in shots["console_errors"][:5]))
         content = [{"type": "text", "text": "\n\n".join(notes)}] + visual.image_blocks(shots["shots"]) + [
@@ -2990,19 +3023,27 @@ class ModuleBuilder:
         if not request.strip() or not done.strip():
             return []
         self._emit(run_id, "agent.started", {"agent_id": MANAGER, "step": "acceptance", "skills": [], "references": [], "prompt_tokens_est": (len(ACCEPT_FORMAT) + len(done)) // 4})
-        try:
-            response = self.w.providers[self.w._provider_id(run)].generate(ModelRequest(
-                run_id, MANAGER, ACCEPT_FORMAT, ({"role": "user", "content": f"The user asked for:\n{request}\n\nWhat changed in the module's code:\n{done}\n\n{self._tests_now(run)}"
-                                                  + (f"You sent this back once. The Builder changed nothing and says: {answer[:600]}\nLook there in the code before you "
-                                                     "call anything missing.\n\n" if answer else "")
-                                                  + "Reply in English with the JSON object described in your instructions."},),
-                metadata={"json": True, "tier": self.w.orchestrator.agents.get(MANAGER).tier, "key": "acceptance", "think": True, "project_id": run.project_id}))
-            usage = response.usage
-            missing = [str(text)[:300] for text in (parse_agent_reply(response).get("artifact") or {}).get("missing") or [] if str(text).strip()][:6]
-        except Exception:  # a second look: whatever goes wrong with it, the change stands
-            pass
-        self._emit(run_id, "agent.completed", {"agent_id": MANAGER, "step": "acceptance", "usage": usage, "attempts": 1,
-                                               "latency_ms": int((time.monotonic() - started) * 1000), "missing": missing})
+        asking = ModelRequest(
+            run_id, MANAGER, ACCEPT_FORMAT, ({"role": "user", "content": f"The user asked for:\n{request}\n\nWhat changed in the module's code:\n{done}\n\n{self._tests_now(run)}"
+                                              + (f"You sent this back once. The Builder changed nothing and says: {answer[:600]}\nLook there in the code before you "
+                                                 "call anything missing.\n\n" if answer else "")
+                                              + "Reply in English with the JSON object described in your instructions."},),
+            metadata={"json": True, "tier": self.w.orchestrator.agents.get(MANAGER).tier, "key": "acceptance", "think": True, "project_id": run.project_id})
+        compared = False
+        for turn in range(2):  # a second look: whatever goes wrong with it, the change stands, and `_nobody_looked` says so
+            try:
+                response = self.w.providers[self.w._provider_id(run)].generate(asking)
+                _add_usage(usage, response.usage)
+                missing = [str(text)[:300] for text in parse_agent_reply(response)["artifact"]["missing"] or [] if str(text).strip()][:6]
+                compared = True
+                break
+            except Exception as error:
+                if isinstance(error, ProviderError) and not healing.retryable(error):
+                    break
+                if turn == 0:
+                    healing.pause(error, turn)
+        self._emit(run_id, "agent.completed", {"agent_id": MANAGER, "step": "acceptance", "usage": usage, "attempts": turn + 1,
+                                               "latency_ms": int((time.monotonic() - started) * 1000), "missing": missing, **({} if compared else {"unanswered": True})})
         return missing
 
     @staticmethod

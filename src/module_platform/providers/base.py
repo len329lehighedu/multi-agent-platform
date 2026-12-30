@@ -75,13 +75,33 @@ def _fix_escapes(text: str) -> str:
     return _ESCAPE.sub(lambda m: m.group(0) if m.group(1) else "\\\\", text)
 
 
+_SPARE_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', re.S)  # a string (kept whole) or a comma before a closing bracket
+
+
 def loads_lenient(text: str):
+    """The object a model's answer holds, or None. After `_loads` it is tried without commas before a closing bracket, then from each
+    brace on, for an answer that begins with a sentence such as "I kept {x} as it is"."""
+    text = text or ""
+    for version in dict.fromkeys((text, _SPARE_COMMA.sub(lambda m: m[1] or "", text))):
+        if (found := _loads(version)) not in (None, {}):
+            return found
+        for brace in re.finditer(r'\{(?=\s*")', version):
+            try:
+                found = json.JSONDecoder(strict=False).raw_decode(version, brace.start())[0]
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if {"message", "artifact"} <= found.keys():  # an agent's whole reply, not an object inside one
+                return found
+    return None
+
+
+def _loads(text: str):
     """json.loads for model output: raw control characters inside strings are allowed, and a backslash that starts no
     valid JSON escape (`\\d` in a regex written into a file's content) is read as a literal backslash.
     Tries the whole text, then its outermost {...}, then the first complete object with whatever follows it ignored
     (a stray closing brace after the object was the commonest unreadable reply), then the text with its last one to three
     closing brackets added (a live ruling was lost for one missing brace). Returns None when nothing parses."""
-    text = (text or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    text = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     candidates = [text]
     if "{" in text:
         candidates.append(text[text.find("{"):text.rfind("}") + 1])

@@ -7,7 +7,10 @@ needs for itself is ever written into the module folder.
 """
 
 import ast
+import csv
+import re
 import shutil
+from collections import Counter
 from pathlib import Path
 
 # Folders that are never module source: environments, caches, build output.
@@ -64,6 +67,38 @@ def provided_files_note(root: Path, only: list[str], limit: int = 20) -> str:
     return ("The module folder already holds these files, provided by the developer (usually data). Build the module "
             "around them: read them by their relative path from the module folder, keep them, never list them in the "
             "design or rewrite them, and test against them.\n" + "\n".join(lines) + "\n\n")
+
+
+def repeated_rows_note(root: Path, most: int = 100_000) -> str:
+    """For the Researcher: names in the module's tables that fill many rows each. A random split puts rows of one catalyst in training and in
+    test: a live random forest scored 0.80 that way, and 0.21 on catalysts it had not seen."""
+    lines = []
+    for path in [item["path"] for item in module_files(root) if item["path"].lower().endswith((".csv", ".tsv"))][:5]:
+        try:
+            with (Path(root) / path).open(encoding="utf-8-sig", errors="replace", newline="") as handle:
+                first = handle.readline()
+                split = max(",;\t", key=first.count)
+                names, columns = next(csv.reader([first], delimiter=split), []), []
+                for number, row in enumerate(csv.reader(handle, delimiter=split)):
+                    if number == most:
+                        break
+                    columns = columns or [Counter() for _ in names]
+                    for column, value in zip(columns, row):
+                        column[value.strip()] += 1
+        except (OSError, csv.Error):
+            continue
+        found = []
+        for name, column in zip(names, columns):
+            del column[""]
+            text = sum(not re.fullmatch(r"[-+\d.,eE]+", value) for value in column) > len(column) / 2
+            if len(column) >= 10 and column.total() >= 3 * len(column) and (text or re.search(r"(?:^|[_ ])id$", name.strip(), re.I)):
+                found.append((len(column), column.total() / len(column), name.strip()))
+        if found:  # the finest one: a catalyst rather than its metal
+            values, rows, name = max(found)
+            lines.append(f"- {path}: each of the {values} values of `{name}` fills {rows:.0f} rows on average")
+    return ("Rows that belong together:\n" + "\n".join(lines) + "\nIf the module tests a model on rows it did not learn from, a random split puts rows of one such "
+            "value in training and in test, and the score looks better than it is for a new one. Split by that column, or show both scores. "
+            "This does not count for the column the model predicts.\n\n") if lines else ""
 
 
 def file_index(root: Path, limit: int = 120) -> str:

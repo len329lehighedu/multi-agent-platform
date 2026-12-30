@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from statistics import median
 
 from .domain import RunRecord
 
@@ -152,6 +153,22 @@ def run_report(run: RunRecord) -> dict:
         "rejections": [{"agent": a, "kind": k, "count": n} for (a, k), n in rejections.most_common()],
         "test_failures": [{"kind": k, "count": n} for k, n in failures.most_common()],
     }
+
+
+def usual_cost(runs: list[RunRecord], change: bool) -> float | None:
+    """What a finished build (or change) has cost here, the middle one of them; None while there are fewer than three."""
+    costs = []
+    for run in runs:
+        spent, is_change = None, False
+        for event in run.events:
+            if event.type in ("plan.approved", "revision.requested"):
+                spent, is_change = 0.0, event.type == "revision.requested"
+            elif spent is not None and event.type in ("agent.completed", "agent.billed"):
+                spent += (event.data.get("usage") or {}).get("cost_usd") or 0.0
+            elif spent and event.type in ("build.completed", "revision.completed"):
+                costs += [spent] if is_change == change else []
+                spent = None
+    return median(costs) if len(costs) >= 3 else None
 
 
 def _totals(table: dict[str, dict], key: str) -> list[dict]:

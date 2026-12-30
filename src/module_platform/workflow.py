@@ -43,7 +43,7 @@ from .orchestrator import Orchestrator
 from .providers.base import ModelProvider, ModelRequest, loads_lenient
 from .skills import SkillLibrary
 from .layout import entry_stem
-from .workspaces import file_index, fingerprint, module_files, provided_files, provided_files_note
+from .workspaces import file_index, fingerprint, module_files, provided_files, provided_files_note, repeated_rows_note
 
 MANAGER = "project_manager"
 PLANNED_FROM = "module-at-plan.json"  # in the run's records: the commit and the files the planning agents worked from
@@ -58,6 +58,11 @@ Reply with one JSON object and nothing else:
 SIZES_NOTE = ("These plots have no entry in `magnitudes`, so a curve of the right shape but the wrong size would pass. For each give "
               "{plot, case_id, at, expression, expected, tolerance}, the case that pins its value at a known point (`expression` is the formula with its numbers, worked out by the platform), or {plot, skip_reason}. "
               "It guards against a value ten times off, so the tolerance is wide (within a factor of two, or 20%), never tight agreement of two different methods: ")
+
+
+KNOWN_NUMBER_NOTE = ("No planned test compares the science with a number that does not come from the module itself. Add one to `cases`: one number a formula gives "
+                     "(`expression`, the formula with its numbers, worked out by the platform), or a quantity that has to hold (a total probability of 1, conserved "
+                     "energy). When the science has neither, leave `cases` empty. ")
 
 
 @dataclass(frozen=True, slots=True)
@@ -488,6 +493,8 @@ class PlanningWorkflow:
                        f"to the module folder: write `engine/model.py`, never `{Path(run.module_path).name}/engine/model.py`.\n\n")
         if existing is None and run.module_path:
             prefix += provided_files_note(Path(run.module_path), provided_files(run))
+        if agent.id == "researcher" and run.module_path:
+            prefix += repeated_rows_note(Path(run.module_path))
         prefix += retry_note(run, index)
         messages = [{"role": "user", "content": prefix + self._feature_note(run, existing) + self._context(run, step, resumed, known, self.decisions(run))}]
         usage: dict = {}
@@ -560,19 +567,20 @@ class PlanningWorkflow:
             if step.artifact == "test_plan" and not asked_sizes and isinstance(reply["artifact"], dict) and (not errors or attempts < 2):
                 try:
                     missing = [plot for plot, why in checks.unchecked_magnitudes(known.get("ui_spec"), reply["artifact"]) if not why]
+                    known_number = existing is not None or checks.has_known_number(reply["artifact"])
                 except (KeyError, TypeError, AttributeError):  # a plan its own errors already send back
-                    missing = []
-                if missing:
+                    missing, known_number = [], True
+                if missing or not known_number:
                     asked_sizes = True
-                    self._emit(run_id, "magnitudes.asked", {"agent_id": agent.id, "plots": missing})
-                    sizes = SIZES_NOTE + ", ".join(missing) + "."
+                    self._emit(run_id, "magnitudes.asked", {"agent_id": agent.id, "plots": missing, **({} if known_number else {"known_number": True})})
+                    sizes = ("" if known_number else KNOWN_NUMBER_NOTE) + (SIZES_NOTE + ", ".join(missing) + "." if missing else "")
             if not errors and not sizes:
                 break
             if not errors:
                 before_asking = reply
                 messages += [{"role": "assistant", "content": response.text},
                              {"role": "user", "content": f"The plan is accepted. {sizes} Return the same JSON object with an `artifact` holding ONLY "
-                                                         "`magnitudes` for these plots and `cases` with any new case they need."}]
+                                                         + ("`magnitudes` for these plots and " if missing else "") + "`cases` with any new case."}]
                 continue
             self._emit(run_id, "artifact.rejected", {"agent_id": agent.id, "name": step.artifact, "attempt": attempts, "errors": errors[:8],
                                                      "path": self._keep_rejected(run_id, step.artifact, attempts, reply["artifact"])})
@@ -599,6 +607,8 @@ class PlanningWorkflow:
         store, agent = self.orchestrator.store, self.orchestrator.agents.get(step.agent_id)
         run = store.get(run_id)
         known = self.artifacts(run)
+        if step.artifact == "ui_spec" and not question:
+            notes = [*notes, *checks.ui_remarks(reply["artifact"], self._existing(run))]
         if step.artifact == "task_spec" and isinstance(reply["artifact"], dict) and not question:
             setup.mark_sources(reply["artifact"], setup.persons_words(run))
         if not question and "task_spec" in known:
