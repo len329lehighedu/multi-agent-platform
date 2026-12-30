@@ -241,7 +241,7 @@ class Controls(Module):
         module = self.app("if name in ('SliderAmplitude', 'SelectKind'): raise ValueError('no model yet')")
         result = run_checks(module)
         self.assertFalse(result["passed"])
-        self.assertIn("- Slider 'Amplitude' set to 0.9: ValueError: no model yet (App/App.py, line 9, in callback:", result["output"])
+        self.assertIn("- Slider 'Amplitude' set to 0.9: ValueError: no model yet (App.py, line 9, in callback:", result["output"])
         self.assertIn("- Select 'Kind' set to 'b'", result["output"])
         self.assertNotIn("RadioButtonGroup", result["output"])
         opened = opens(module)

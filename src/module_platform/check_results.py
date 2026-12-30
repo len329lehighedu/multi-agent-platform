@@ -29,7 +29,8 @@ def run_checks(module: Path, only: list[str] | None = None, python: str | None =
     `python`: the module's interpreter, for a copy that has no environment of its own.
 
     Each of `tests`: name, where (file.Class), status, and doc, seconds and error (one line) when there are any. What the
-    platform itself has to say (out of time, a crash, an app that does not open) is always the first thing in `output`."""
+    platform itself has to say (out of time, a crash, an app that does not open) is always the first thing in `output`. When there are any,
+    `app`: the faults of an app that opens, a line each, and `look`: what only somebody who sees the pictures can judge."""
     python = python or layout.python_for(module)
     shown = "python -m unittest discover -s tests" + ("" if python == sys.executable else f" (with {python})")
     if only:
@@ -51,20 +52,26 @@ def run_checks(module: Path, only: list[str] | None = None, python: str | None =
         except subprocess.TimeoutExpired as error:
             output, passed, (tests, _) = _partial(error), False, _recorded(records, "timeout")
             note = _timeout_report(error, tests)
+    seen = {}
     if note:
         text = "" if note.startswith("tests timed out") else _tail(output)  # that report has what is worth reading of it
     else:
         text, faults = _tail(output), [_uneven(output)] if passed else []
         opened = opens(module, python) if passed and not only else None
+        each = _uneven_lines(output) if passed else []
         if opened is not None:
             # Unit tests cannot see Bokeh's own checks (callback signatures, bad properties) or a broken page.
             shown += opened["shown"]
             faults += [opened["output"], opened["faults"]]
+            each = [*each, *opened["each"]] if opened["passed"] else []  # an app that does not open has one fault
+            seen = {"look": opened["look"]} if opened["look"] else {}
+        if each:
+            seen["app"] = list(dict.fromkeys(each))
         if any(faults):
             note, passed = "\n\n".join(filter(None, [*faults, f"(The {len(tests)} test(s) themselves ran without a failure.)"])), False
             text = hook_reports(output)
     output = "\n\n".join(part for part in (reports.plain(note).strip(), text.strip()) if part)
-    return {"passed": passed, "command": shown, "output": output, "tests": tests[:TESTS_READ], "duration_ms": int((time.monotonic() - started) * 1000)}
+    return {"passed": passed, "command": shown, "output": output, "tests": tests[:TESTS_READ], "duration_ms": int((time.monotonic() - started) * 1000), **seen}
 
 
 def rerun_alone(module: Path, tests: list[dict], python: str | None = None) -> list[str]:
@@ -201,12 +208,17 @@ def _stopped_report(code: int, tests: list[dict], output: str) -> str:
             + (f"\n\nWhere it was (most recent call first):\n{stack}" if stack else ""))
 
 
+def _uneven_lines(output: str) -> list[str]:
+    where = list(dict.fromkeys(re.findall(r"^\[platform uneven columns\] (.*)", output, re.M))) or re.findall(r"Current lengths: ([^\n]*)", output) or [""]
+    return [f"Columns of different lengths: {line}" for line in where[:4]] if UNEVEN_SOURCE in output else []
+
+
 def _uneven(output: str) -> str:
     """Bokeh only warns about it, but the browser then draws nothing or garbage for that plot."""
-    if UNEVEN_SOURCE not in output:
+    where = [line.split(": ", 1)[1] for line in _uneven_lines(output)]
+    if not where:
         return ""
-    where = list(dict.fromkeys(re.findall(r"^\[platform uneven columns\] (.*)", output, re.M))) or re.findall(r"Current lengths: ([^\n]*)", output)
-    return ("FAILED: a ColumnDataSource got columns of different lengths:" + "".join(f"\n- {line}" for line in where[:4]) + "\n"
+    return ("FAILED: a ColumnDataSource got columns of different lengths:" + "".join(f"\n- {line}" for line in where) + "\n"
             "The plot that uses it will not draw correctly in the browser. Assign the whole `source.data = dict(...)` at once "
             "with columns of equal length, never one column at a time.")
 
@@ -245,6 +257,18 @@ def _counts(tests: list[dict]) -> dict:
     return counts
 
 
+_MOVES = re.compile(r"\d+\.\d+|(?<=line )\d+|(?<=\.py:)\d+|(?<=', )\d+|(?<=from )-?\d[\d.e+-]*|(?<=to )-?\d[\d.e+-]*")
+
+
+def app_faults(result: dict) -> set[str]:
+    """The faults of the app itself, to compare two results: a line number moves with every edit, a value with the random numbers of a run."""
+    return {same_fault(fault) for fault in result.get("app") or []}
+
+
+def same_fault(fault: str) -> str:
+    return _MOVES.sub("#", re.sub(r"\d+ of \d+", "#", fault))
+
+
 def failing_set(result: dict) -> frozenset:
     """What fails: each failing test with its kind of error, or the first line of the output when nothing is named
     (a load error). Running out of time is one and the same failure, whichever test it was in."""
@@ -260,7 +284,7 @@ def failing_set(result: dict) -> frozenset:
         if head:
             error = re.findall(r"^(\w+(?:Error|Exception))\b", block, re.M)
             found.add((head.group(2), error[-1] if error else head.group(1)))
-    return frozenset(found) or frozenset([output.strip()[:160]])
+    return frozenset(found) or frozenset(app_faults(result) or [output.strip()[:160]])
 
 
 def _short(text: str, start: int = 200, end: int = 80) -> str:
@@ -363,13 +387,14 @@ def _tail_only(output: str, limit: int) -> str:
 
 
 def opens(module: Path, python: str | None = None) -> dict | None:
-    """Load the app the way `bokeh serve` does, then render every page of the Flask app: {"passed", "output", "shown", "faults"},
+    """Load the app the way `bokeh serve` does, then render every page of the Flask app: {"passed", "output", "shown", "faults", "each", "look"},
     None for a module without an entry. `passed` answers whether there is something to hand over, whatever the tests say.
-    `faults`: what is wrong in an app that does open (a slider whose callback raises), "" for none."""
+    `faults`: what is wrong in an app that does open (a slider whose callback raises, a plot that stays empty), "" for none;
+    `each`: the same, a line each. `look`: what may be meant as it is, for the Designer."""
     entry, python = layout.find_entry(module), python or layout.python_for(module)
     if not entry:
         return None
-    result = {"passed": True, "output": "", "faults": "",
+    result = {"passed": True, "output": "", "faults": "", "each": [], "look": [],
               "shown": f" + load {entry} as a Bokeh app" + (" + render the Flask pages" if (module / "flask_app.py").is_file() else "")}
     # FLASK_RUN_FROM_CLI: a page that calls app.run() without `if __name__ == "__main__"` works, but would never come back from the import.
     env = _check_env(module, FOUNDRY_OPEN_SECONDS=str(layout.OPEN_SECONDS), FOUNDRY_WORK_SECONDS=str(layout.WORK_SECONDS), FLASK_RUN_FROM_CLI="true")
@@ -392,5 +417,7 @@ def opens(module: Path, python: str | None = None) -> dict | None:
                 + (f"\n\nWhere it was (most recent call first):\n{stack}" if stack else "") + ("\n\n" + _tail_only(_short_lines(output.split("Timeout (", 1)[0]), 1000)).rstrip()}
     if code not in (0, layout.OPENS_WITH_FAULTS):
         return {**result, "passed": False, "output": _tail_only(_short_lines(output), OUTPUT_TAIL)}
-    controls = loaded.stdout[loaded.stdout.rfind(layout.CONTROLS_FAIL):].strip() if code == layout.OPENS_WITH_FAULTS else ""
-    return {**result, "faults": "\n\n".join(part for part in (controls, _uneven(output)) if part)}
+    said = lambda mark: [line.removeprefix(mark) for line in loaded.stdout.splitlines() if line.startswith(mark)]
+    starts = [at for at in map(loaded.stdout.rfind, (layout.CONTROLS_FAIL, layout.DRAWN_FAIL)) if at >= 0]
+    told = loaded.stdout[min(starts):].split(layout.FAULT_LINE)[0].strip() if starts and code == layout.OPENS_WITH_FAULTS else ""
+    return {**result, "each": [*said(layout.FAULT_LINE), *_uneven_lines(output)], "look": said(layout.LOOK_LINE), "faults": "\n\n".join(part for part in (told, _uneven(output)) if part)}

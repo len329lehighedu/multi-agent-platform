@@ -328,6 +328,7 @@ class HealingRules(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from module_platform import layout
+        from module_platform.check_results import _check_env
         head = ("from bokeh.io import curdoc\nfrom bokeh.models import ColumnDataSource\nfrom bokeh.plotting import figure\n"
                 "from bokeh.transform import linear_cmap\n"
                 "src = ColumnDataSource(dict(x=[1, 2], y=[1, 2], density=[0.1, 0.9], c=['#000000', '#ff0000']))\n")
@@ -338,7 +339,7 @@ class HealingRules(unittest.TestCase):
         for name, body in cases.items():
             with tempfile.TemporaryDirectory() as folder:
                 (Path(folder) / "App.py").write_text(head + body + "curdoc().add_root(p)\n")
-                done = subprocess.run([sys.executable, "-c", layout.APP_LOAD_CHECK, folder, "App.py"], cwd=folder,
+                done = subprocess.run([sys.executable, "-c", layout.APP_LOAD_CHECK, folder, "App.py"], cwd=folder, env=_check_env(Path(folder)),
                                       capture_output=True, text=True, timeout=120)
                 out[name] = (done.returncode, done.stdout)
         self.assertEqual(out["good"][0], 0, out["good"][1])
