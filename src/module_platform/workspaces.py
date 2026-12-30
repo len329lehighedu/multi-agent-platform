@@ -33,9 +33,8 @@ def module_files(root: Path) -> list[dict]:
 
 
 def provided_files(run) -> list[str]:
-    """Files that were in a new module's folder when its run was created (recorded in `run.created`)."""
-    created = next((e for e in run.events if e.type == "run.created"), None)
-    return list(created.data.get("provided", [])) if created else []
+    """Files that were in a new module's folder when its run was created, and those put there while it was planned (`run.created`, `plan.approved`)."""
+    return list(dict.fromkeys(path for e in run.events if e.type in ("run.created", "plan.approved") for path in e.data.get("provided") or []))
 
 
 def provided_files_note(root: Path, only: list[str], limit: int = 20) -> str:

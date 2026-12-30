@@ -10,8 +10,8 @@
       "edge_case": {"type": "boolean"},
       "expression": {"type": "string"},
       "expected": {"type": ["string", "number"]}}}},
-    "oracle_checks": {"type": "array", "items": {"type": "object", "required": ["id", "description", "tolerance"], "properties": {"id": {"type": "string"}, "description": {"type": "string"}, "tolerance": {"type": "string"}}}},
-    "not_runnable": {"type": "array", "items": {"type": "string"}},
+    "oracle_checks": {"type": "array", "default": [], "items": {"type": "object", "required": ["id", "description", "tolerance"], "properties": {"id": {"type": "string"}, "description": {"type": "string"}, "tolerance": {"type": "string"}}}},
+    "not_runnable": {"type": "array", "default": [], "items": {"type": "string"}},
     "magnitudes": {"type": "array", "items": {"type": "object", "required": ["plot"], "properties": {
       "plot": {"type": "string"},
       "case_id": {"type": "string"},

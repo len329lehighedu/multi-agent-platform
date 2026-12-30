@@ -68,7 +68,7 @@ def _mend(schema: dict, value, name: str, gaps: list[str]):
     if any(checks._matches(kind, value) for kind in kinds) and not _empty(value):
         if "enum" not in schema or value in schema["enum"]:
             return value
-        same = next((option for option in schema["enum"] if checks.name_key(option) == checks.name_key(value)), None)
+        same = checks.label(schema["enum"], value)
         if same is None:
             gaps.append(name)
         return same or schema.get("default", schema["enum"][0])
@@ -173,9 +173,6 @@ def _ui(ui: dict, known: dict, existing, goal: str, entry: str) -> list[str] | N
     return []
 
 
-FOLDER_ROLES = {"tests": "test", "tabs": "tab", "templates": "page", "engine": "engine", "static": "static", "data": "data"}
-
-
 def _design(design: dict, known: dict, existing, goal: str, entry: str) -> list[str] | None:
     files, notes = {}, []
     for item in design["files"]:
@@ -209,7 +206,7 @@ def _design(design: dict, known: dict, existing, goal: str, entry: str) -> list[
         start = next((path for path in roots if files[path]["role"] == "entry"), None) or (entry if entry in roots or not roots else roots[0])
         for item in files.values():
             if item["role"] == "entry":
-                item["role"] = FOLDER_ROLES.get(item["path"].split("/")[0], "config")
+                item["role"] = checks.FOLDER_ROLES.get(item["path"].split("/")[0], "config")
         add(start, "entry", "the Bokeh app: builds the tabs")
         files[start]["role"] = "entry"
     if not any(path.startswith("tests/") for path in files):
@@ -220,6 +217,42 @@ def _design(design: dict, known: dict, existing, goal: str, entry: str) -> list[
 
 def _tests(plan: dict, known: dict, existing, goal: str, entry: str) -> list[str] | None:
     return [] if plan["cases"] else None
+
+
+NOT_WRITTEN = " is in the approved plan, but it was not written"
+
+
+def files(file_set, errors: list[str], design: dict | None, existing: set[str] | None) -> dict | None:
+    """The files of a rejected answer that can be written, with what is wrong or missing in `unfinished`: the finishing step asks for that once
+    more, and the module's own checks say whether it matters. None when a new module (`existing` is None) would have no app file or no engine.
+    One page section nobody wrote stopped a build whose 19 other files were good, after six paid answers (audit, 2026-12-29)."""
+    writable = lambda path: checks.safe_relative_path(path) and Path(path).suffix in checks.WRITABLE_SUFFIXES
+    kept: dict[str, dict] = {}
+    for item in file_set.get("files") or [] if isinstance(file_set, dict) and isinstance(file_set.get("files"), list) else []:
+        path, content = (item.get("path"), item.get("content")) if isinstance(item, dict) else (None, None)
+        if isinstance(path, str) and isinstance(content, str) and (content.strip() or Path(path).name == "__init__.py") \
+                and len(content) <= checks.MAX_FILE_CHARS and writable(path):
+            kept[path] = {"path": path, "content": content}
+    planned = (design or {}).get("files", [])
+    # The app may have another name than the plan gave it: any script that draws a Bokeh page starts the module (see layout.find_entry).
+    app = any(f["path"] in kept for f in planned if f.get("role") == "entry") or any(
+        "/" not in path and path.endswith(".py") and path not in checks.PLATFORM_FILES and "curdoc(" in item["content"] for path, item in kept.items())
+    if not kept or (existing is None and not (app and any(path.startswith("engine/") for path in kept))):
+        return None
+    absent = [f["path"] for f in planned if writable(f["path"]) and f["path"] not in kept and f["path"] not in (existing or ())]
+    said = [error for error in errors if not error.startswith(("file_set", "design file not written", *(f"{path}: " for path in absent)))
+            and "Python cannot read" not in error and "listed twice" not in error]  # the checks name the unreadable line
+    notes, delete, more = str(file_set.get("notes") or "").strip(), file_set.get("delete"), file_set.get("unfinished")
+    return {**file_set, "files": list(kept.values()), "notes": notes if len(notes) >= 3 else "(no notes)",
+            "delete": [path for path in delete if isinstance(path, str) and checks.safe_relative_path(path)] if isinstance(delete, list) else [],
+            "unfinished": list(dict.fromkeys([*(t for t in (more if isinstance(more, list) else []) if isinstance(t, str)), *(path + NOT_WRITTEN for path in absent),
+                                              *(t.split(". Return that file")[0][:400] for t in said)]))}
+
+
+def still_open(lines: list[str], module: Path) -> list[str]:
+    """Those lines of `files` that the module's folder shows to be open still, after the step that was asked for them."""
+    return [text for text in lines if (text.endswith(NOT_WRITTEN) and not (module / text.removesuffix(NOT_WRITTEN)).is_file())
+            or (checks.NO_SUCH_TAB in text and (module / text.split(checks.NO_SUCH_TAB)[0]).is_file())]
 
 
 def _plan(plan: dict, known: dict, existing, goal: str, entry: str) -> list[str]:
