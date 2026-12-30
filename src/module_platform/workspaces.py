@@ -395,6 +395,9 @@ class Snapshot:
         other._write(kept)
         self.clear()
 
+    def recorded(self) -> set[str]:
+        return set(self._read()["files"]) if self.active else set()
+
     def changed(self, module: Path) -> list[str]:
         """Recorded files that are not as they were before the change."""
         files = self._read()["files"] if self.active else {}

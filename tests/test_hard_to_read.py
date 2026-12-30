@@ -150,6 +150,22 @@ class Whole(StoppedHelpers):
         self.assertEqual([p["says"][:13] for p in self.last(run, "build.completed")["open"]], ["No axis title"])
         self.assertTrue((self.module / "engine" / "play.py").is_file())
 
+    def test_a_press_of_fix_these_is_judged_with_all_the_work(self):
+        """Live, 2026-12-29: at every press the Project Manager saw only what the press had changed, and asked again for what the build had written."""
+        def press(client, run_id, team):
+            before = len(team.asked("acceptance"))
+            client.post(f"/api/v1/runs/{run_id}/retry", json={})
+            self.wait_settled(client, run_id)
+            return team.asked("acceptance")[before]
+        first = {"files": [{"path": "engine/speed.py", "content": "SPEED_OF_THE_CHANGE = 1\n"}], "notes": "speed"}
+        team = Team(titles="", scripts={"file_set:revision": lambda _r: first})
+        client, run = self.go(team)
+        self.assertIn("def predict_tab_layout", press(client, run["id"], team))
+        client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": "Add the speed"})
+        self.wait_settled(client, run["id"])
+        shown = press(client, run["id"], team)
+        self.assertTrue("SPEED_OF_THE_CHANGE" in shown and "def predict_tab_layout" not in shown)
+
     def test_undo_also_takes_back_what_followed_a_try_that_was_put_back(self):
         state = {}
         blank = [{"path": f"tabs/{n.lower()}_tab.py", "content": tab(n, o).replace("x=[0, 1, 2], y=[0.0, 1.0, 4.0]", "x=[], y=[]")} for o, n in enumerate(("Train", "Test", "Predict"), 1)]

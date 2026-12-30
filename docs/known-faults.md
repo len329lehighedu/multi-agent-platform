@@ -1,6 +1,6 @@
 # Faults seen before, and what stops them now
 
-Every fault found in the builds, the test campaigns and the work of two people on one module, with the test that shows it is caught. 202 faults: 131 are
+Every fault found in the builds, the test campaigns and the work of two people on one module, with the test that shows it is caught. 203 faults: 132 are
 stopped by code, 49 partly, and 22 are only mentioned to the agents or not looked for at all.
 
 **When a new fault is found:** write a check in code that would have caught it, in any module and not only in the one where it was seen, and a test that fails
@@ -145,6 +145,7 @@ what code cannot judge, and such a fault belongs in the last two lists.
 - The first request could not be stopped, or the page did not say that it was stopping. (`test_stop.test_a_plan_is_stopped_and_goes_on_later`, `test_stop.test_a_stopped_change_leaves_the_module_as_it_was`)
 - Taking the screenshots took longer than seven minutes, so nobody looked at the page. (`test_flow_checks.test_finished_pictures_are_used_when_the_time_is_over`, `test_flow_checks.test_tabs_beyond_the_limit_are_named_and_others_are_not`)
 - The build stopped because the spending limit was reached or the model's vendor refused the request. (`test_flow_checks.test_too_little_money_is_told_before_a_build_starts`)
+- At every press of Fix these the Project Manager saw only what that press had changed, asked again for what the build had written, and the user paid for it. (`test_hard_to_read.test_a_press_of_fix_these_is_judged_with_all_the_work`)
 - What the Designer had seen twice was dropped at the last look, because code had measured another fault, and the module was handed over without a word about it. (`test_hard_to_read.test_what_the_designer_saw_is_not_dropped_for_what_code_measured`)
 - An agent's whole plan was thrown away and paid for again because the sentence about it was missing. (`test_build.test_reply_wrapped_in_text_or_with_a_string_artifact_is_read`)
 - The Project Manager was shown a shortened text and wrote its sudden end into the plan as a fault of the design. (`test_hard_to_read.test_a_reader_is_told_where_a_text_was_cut`)

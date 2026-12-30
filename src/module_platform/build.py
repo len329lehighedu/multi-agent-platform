@@ -3113,7 +3113,10 @@ class ModuleBuilder:
         it said "I added a day slider and a Play button" and had written nothing (live, 2026-12-28). `answer`: what it said when it was sent
         back and changed nothing, which tells where to look."""
         run, started, usage, missing = self.store.get(run_id), time.monotonic(), {}, []
-        done = self._whole_change(run, module)
+        begun = delivery.work_start(run)
+        # A first build that goes on: only the last try was shown, so what the build had written was asked for again at every press (live, 2026-12-29).
+        goes_on = run.kind == "module" and begun is not None and begun.type == "plan.approved" and any(e.type == "build.continued" and e.sequence > begun.sequence for e in run.events)
+        done = "" if goes_on else self._whole_change(run, module)
         if not done and run.kind == "module":  # a first build: all of it is new
             files = {item["path"] for item in module_files(module) if item["path"].startswith(("tabs/", "engine/", "templates/fragment/"))}
             done = shortened(self._files_block(module, files), 120_000) if files else ""
@@ -3581,9 +3584,9 @@ class ModuleBuilder:
 
     def _whole_change(self, run: RunRecord, module: Path, limit: int = 80_000) -> str:
         """Everything this change did to the module except its tests: new files whole, changed and removed ones as a diff."""
-        kept, parts = self._change_snapshot(run), []
-        for path in kept.changed(module):
-            old, new = kept.folder / "files" / path, module / path
+        parts, places = [], [snapshot for snapshot in (self._undo_snapshot(run), self._change_snapshot(run)) if snapshot.active]  # the older originals first: a press of Fix these goes on with earlier work
+        for path in sorted({path for snapshot in places for path in snapshot.changed(module)}):
+            old, new = next(s for s in places if path in s.recorded()).folder / "files" / path, module / path
             if path.startswith("tests/") or path in checks.PLATFORM_FILES or Path(path).suffix not in checks.ALLOWED_SUFFIXES:
                 continue
             before, after = (file.read_text(encoding="utf-8", errors="replace").splitlines() if file.is_file() else [] for file in (old, new))
