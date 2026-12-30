@@ -132,7 +132,7 @@ def trial_merge(path: Path, ours: str, theirs: str) -> tuple[bool | None, str | 
     """Whether two commits merge without conflicts, the tree that gives, and the files that clash. Nothing in the folder
     changes. None: this git cannot tell (older than 2.38), or the histories are unrelated."""
     try:
-        done = gitinfo.git(path, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs)
+        done = gitinfo.git(path, *gitinfo.MERGING, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs)
     except (OSError, subprocess.SubprocessError):
         return None, None, []
     if done.returncode not in (0, 1):

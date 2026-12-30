@@ -555,7 +555,7 @@ class TeamService:
         module, chosen, asked, checks, by_agents, written = folder / repo.prefix, [], [], None, False, []
         told_of = lambda: list(dict.fromkeys([*chosen, *combine_versions.notes(written, {f["path"]: (folder / f["path"]).read_text(encoding="utf-8") for f in written})]))
         for ref in repo.missing:
-            merged = self._run(folder, "merge", "--no-commit", "--no-ff", "--no-autostash", ref)
+            merged = self._run(folder, *gitinfo.MERGING, "merge", "--no-commit", "--no-ff", "--no-autostash", ref)
             clashes = [p for p in (gitinfo.read(folder, "diff", "--name-only", "--diff-filter=U", "-z") or "").split("\0") if p]
             files = []
             for path in clashes:

@@ -34,7 +34,7 @@ class Conflicts(Merging):
         alice = self.member("Alice", Combining(*answers))
         self.published(alice)
         if start:
-            alice.write(start)
+            self.change(alice, start)
             alice.share(list(start), "Start", mode="direct")
         return alice
 
@@ -163,6 +163,18 @@ class NothingDisappears(Conflicts):
         self.assertIn("both of you wrote distance", done["message"])
         self.assertIn("In engine/k.py two people each wrote distance", done["request"])
         self.assertEqual(combine_versions.written_twice("class A:\n    @property\n    def x(self): ...\n    @x.setter\n    def x(self, v): ...\n", ""), [])
+
+    def test_other_line_endings_are_no_conflict(self):
+        """Always on: on Windows an editor writes them, and there the two tests that found it failed for days before anybody read why."""
+        start = "".join(f"def f{i}():\n    return {i}\n\n\n" for i in range(6))
+        windows = lambda text: text.replace("\n", "\r\n").encode()
+        for first, mine, theirs in ((windows, windows, str.encode), (str.encode, windows, str.encode), (str.encode, str.encode, windows)):
+            with self.subTest(first=first, mine=mine):
+                self.setUp()
+                alice = self.clash({"engine/k.py": first(start)}, {"engine/k.py": mine("def top():\n    return 1\n\n\n" + start)}, {"engine/k.py": theirs(start + "def bottom():\n    return 2\n")})
+                self.assertEqual((alice.state()["mergeable"], alice.state()["conflicts"]), (True, []))
+                alice.team("/combine")
+                self.assertEqual((alice.folder / "engine/k.py").read_text(), "def top():\n    return 1\n\n\n" + start + "def bottom():\n    return 2\n")
 
     def test_two_names_that_differ_in_capitals(self):
         alice = self.clash({PATH: START}, {"data/iris.csv": "1,2\n"}, {"data/Iris.csv": "3,4\n"})

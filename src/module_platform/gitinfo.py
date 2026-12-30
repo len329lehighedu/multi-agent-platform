@@ -32,6 +32,11 @@ def environment(**extra: str) -> dict[str, str]:
             "GCM_INTERACTIVE": "never", "GIT_LITERAL_PATHSPECS": "1", "GIT_PAGER": "cat", "GIT_EDITOR": "true", **extra}
 
 
+# Before a merge the line endings of both sides are made alike: on Windows a file saved by an editor differs in every line from the same file
+# of a teammate with a Mac, and git called that a conflict in the whole file (GitHub's Windows computers, 2026-12-29).
+MERGING = ("-c", "merge.renormalize=true", "-c", f"core.attributesFile={Path(__file__).with_name('line_endings').as_posix()}")
+
+
 def git(folder: Path, *args: str, timeout: float = TIMEOUT, stdin: str | None = None, **env: str) -> subprocess.CompletedProcess:
     """Run git in `folder`. Text is UTF-8 on every system (Windows would otherwise decode paths with its code page)."""
     try:

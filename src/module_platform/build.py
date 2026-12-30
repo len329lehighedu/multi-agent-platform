@@ -275,6 +275,7 @@ class ModuleBuilder:
         self._controls: dict[str, dict] = {}  # run -> the controls the module had before this work (see drawn.controls)
         self._fair: dict[str, dict] = {}  # run -> the changes of tests that the Tester found fair, as they were then
         self._refused: dict[str, list[str]] = {}  # run -> what the Project Manager found missing at its last look
+        self._missed: dict[str, list[str]] = {}  # run -> what it still found missing when the finishing rounds were over
         self._left: dict[str, list[str]] = {}  # run -> what the Builder's last answer says is still missing
 
     # -- public entry points ----------------------------------------------
@@ -1060,7 +1061,14 @@ class ModuleBuilder:
             checks_result, left, _ = self._tie_ends(run_id, module, known, checks_result, label, self.store.get(run_id).goal)
         else:
             left = self._not_connected(run_id, module)
+        looked = self.store.get(run_id).events[-1].sequence
         checks_result, seen, faults = self._visual_check(run_id, module, known, checks_result)
+        missed = self._missed.pop(run_id, [])
+        if missed and any(e.type == "visual.fixed" and e.sequence > looked and e.data.get("passed") for e in self.store.get(run_id).events):
+            # The fixes for the look may have added it: numbers that stood in every cell were handed over as missing (live, 2026-12-29).
+            now = self._unmet(run_id, module, self.store.get(run_id).goal)
+            last = next((e.data for e in reversed(self.store.get(run_id).events) if e.type == "agent.completed" and e.data.get("step") == "acceptance"), {})
+            left = left if last.get("unanswered") else [text for text in left if text not in missed] + now
         files = [f["path"] for f in self.list_files(self.store.get(run_id))]
         qa = self._verify_healing(run_id, known, checks_result, files)
         if works(checks_result) and (found := self._serious(run_id, qa)) and self._repairs_cost(run_id) < REPAIR_USD:
@@ -1252,6 +1260,8 @@ class ModuleBuilder:
                 break
             self._left[run_id] = [text for text in left if text not in self._refused[run_id]]  # still open in the next round too
         result, more = self._with_another_tab(run_id, module, known, result, label)
+        if asked := [text for text in left if text in self._refused.get(run_id, [])]:
+            self._missed[run_id] = asked
         for kept in (self._refused, self._ends, self._left):
             kept.pop(run_id, None)
         return result, left, files + more

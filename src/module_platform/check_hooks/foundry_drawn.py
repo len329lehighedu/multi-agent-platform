@@ -14,8 +14,8 @@ from types import SimpleNamespace
 import numpy as np
 from bokeh.colors import named
 from bokeh.core.property.vectorization import Field, Unspecified, Value
-from bokeh.models import (AllIndices, AnnularWedge, Axis, Band, Button, CategoricalAxis, CategoricalColorMapper, Circle, DataRange1d, DataTable, Div, Dropdown, FileInput, FixedTicker, GlyphRenderer, GraphRenderer,
-                          Grid, HBar, Image, ImageRGBA, ImageURL, LayoutDOM, Legend, Line, LogScale, MercatorAxis, MultiChoice, MultiLine, MultiSelect, Paragraph, Plot, PreText,
+from bokeh.models import (AllIndices, AnnularWedge, Axis, Band, Button, CategoricalAxis, CategoricalColorMapper, CategoricalScale, Circle, DataRange1d, DataTable, Div, Dropdown, FileInput, FixedTicker, GlyphRenderer, GraphRenderer,
+                          Grid, HBar, Image, ImageRGBA, ImageURL, LayoutDOM, Legend, Line, LinearColorMapper, LogScale, MercatorAxis, MultiChoice, MultiLine, MultiSelect, Paragraph, Plot, PreText,
                           Range1d, Rect, Scatter, Step, StringFormatter, TextInput, Toggle, VBar, Wedge, Whisker)
 from sitecustomize import ASKS
 
@@ -27,6 +27,7 @@ WAITS = re.compile(r"\b(guess|missing)\b", re.I)  # beside ASKS: "Your guess is 
 EDGES = re.compile(r"\b(plus|minus|upper|lower|high|low|top|bottom|max\w*|min\w*)\b|[+\u2212\u00b1-]", re.I)  # what tells the two edges of one band apart
 CSS_COLOUR = re.compile(r"#[0-9a-f]{3,8}$|(rgb|hsl)a?\(", re.I)
 TYPESET = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]|\$\$.*?\$\$|<(script|style|code|pre)\b.*?</\1>|<[^>]+>", re.S)  # what Bokeh sets in a Div, and what is no text
+HELD_BACK = re.compile(r"\b(test|held|unseen|new|future)\b", re.I)  # dots a fitted line need not reach
 TEX = re.compile(r"\\(?:(?:[dt]?frac|sqrt|sum|prod|int|partial|nabla|infty|cdot|times|approx|leq?|geq?|neq|pm|sim|propto|hat|vec|tilde|overline|"
                  r"alpha|beta|gamma|delta|(?:var)?epsilon|eta|(?:var)?theta|kappa|lambda|mu|xi|pi|rho|sigma|tau|(?:var)?phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Sigma|Phi|Psi|Omega)"
                  r"(?![A-Za-z])|(?:text|math|bar|dot|ddot|begin)[a-z]*\{)[^\s<>]*")  # by name: a path (data\raw) and a search pattern (\bcat) have backslashes too
@@ -107,6 +108,17 @@ def _miscoloured(renderer) -> str:
     return ""
 
 
+def _saturated(renderer) -> str:
+    """Numbers beyond both ends of a colour scale all get its last colour: a live confusion matrix with a scale from 0 to 1 showed 16 and 1778 people alike (2026-12-29)."""
+    for name in ("fill_color", "line_color"):
+        spec = _spec(renderer.glyph, name)
+        scale = spec.transform if isinstance(spec, Field) else None
+        values = _values(renderer, spec) if type(scale) is LinearColorMapper and isinstance(scale.low, Real) and isinstance(scale.high, Real) else None
+        if values is not None and len(kinds := np.unique(values[np.isfinite(values)])) > 2 and max((kinds > scale.high).sum(), (kinds < scale.low).sum()) > len(kinds) / 2:
+            return f"most values of its colour column '{spec.field}' ({kinds.min():.4g} to {kinds.max():.4g}) lie outside the colour scale ({scale.low:.4g} to {scale.high:.4g}) and get one colour: take low and high from the data"
+    return ""
+
+
 def _nested(renderer) -> str:
     """Bokeh draws nothing, and says nothing, for a line whose places are lists. A live module had a boundary and two margins that nobody could see (2026-12-29)."""
     several = isinstance(renderer.glyph, MultiLine)
@@ -139,7 +151,7 @@ def _lost(plot, renderer, drawn) -> str:
         return "it is, or starts, at 0 or below, which has no place on a log axis: give it values above 0, or the plot a linear axis"
     if isinstance(renderer.glyph, Line) and can.sum() > 2 and not (can[1:] & can[:-1]).any() and not any(r is not renderer and r.data_source is renderer.data_source for r in drawn):
         return "every point stands between values that cannot be shown, and a line joins neighbours only: give it the points that can be shown"
-    return _miscoloured(renderer)
+    return _miscoloured(renderer) or _saturated(renderer)
 
 
 def _shows(plot) -> bool:
@@ -216,6 +228,18 @@ def _compared(plot, drawn, names):
         far = [np.sqrt(np.mean((v[i] - np.interp(u[i], x, y)) ** 2)) / np.std(v[i]) for (u, v), i in zip(beside, shared) if i.sum() > 5 and np.ptp(v[i]) > 0]  # marks along an axis are no data
         if far and min(far) > 1.2 and FOLLOWS.search(name.replace("_", " ")) and not LIMIT.search(name):
             yield "misses", f"'{name}'"
+    if dots and lines and not isinstance(plot.x_scale, CategoricalScale):
+        place = np.log10 if isinstance(plot.x_scale, LogScale) else np.asarray
+        ends = lambda curves: [f(place(x[x > 0] if place is np.log10 else x)) for f in (np.min, np.max) for x in [np.concatenate([c[2][0] for c in curves])]]
+        (low, high), (left, right) = ends(dots), ends([*dots, *lines])
+        fixed = _bounds(plot.x_range)
+        if (high - low) < .15 * (right - left) and (fixed is None or not np.isfinite(fixed).all()):
+            yield "crowded", f"'{dots[0][1]}' beside '{lines[0][1]}'"
+        fits = [c for c in lines if FOLLOWS.search(c[1].replace("_", " ")) and not LIMIT.search(c[1]) and (np.diff(c[2][0]) >= 0).all()]
+        for _r, name, (x, _y) in dots if fits else []:
+            beyond = ((x < min(c[2][0][0] for c in fits)) | (x > max(c[2][0][-1] for c in fits))).mean()
+            if .2 < beyond < 1 and not HELD_BACK.search(name):
+                yield "ends", f"'{fits[0][1]}' and {beyond:.0%} of '{name}'"
     for r, name, _dots in dots:
         if isinstance(getattr(r.view, "filter", None), AllIndices) and not any(isinstance(spec := _spec(r.glyph, look), Field) and spec.field in r.data_source.data for look in ("fill_color", "line_color", "marker", "size", "fill_alpha")):
             for column, cells in r.data_source.data.items():
@@ -292,6 +316,7 @@ class Look:
         self.held, self.moved = {}, set()  # id of a plot: its ranges as the app opened; the plots whose range a control moves
         self.untitled, self.outside, self.alike, self.cut = {}, {}, {}, {}
         self.lost, self.drew, self.cells, self.typed = {}, set(), {}, {}  # series that show nothing, those that did once; tables and texts that read badly
+        self.joined = {}  # texts in which one formula runs into the next
         self.compared = {}  # tab: [(kind, place)] as its last button left it
 
     def _in(self, tab, name, more="") -> str:
@@ -304,6 +329,10 @@ class Look:
         plots, tables, texts = self.fill(tab, layout)
         self.compared[tab] = []
         said = [(text.text, f"a text of the tab '{tab}'") for text in texts]
+        for text, place in said:
+            parts = str(text).split("$$")  # every second part is a formula of its own
+            if any(not part.strip() for part in parts[2:-1:2]) or re.search(r"\\\]\s*\\\[|\\\)\s*\\\(", str(text)):
+                self.joined.setdefault(place, f"{' '.join(str(text).split())[:80]} in {place}")
         said += [(axis.axis_label, f"an axis title of {self._in(tab, self.names[plot.id])}") for plot in plots for _side, axis, _of in _sides(plot)]
         for text, place in said:
             if isinstance(text, str) and (typed := TEX.search(TYPESET.sub(" ", text))):
@@ -493,6 +522,7 @@ class Look:
             (self._undrawn(False), "Not drawn as meant: {}", "These parts of a plot have values and are not drawn as meant: {}."),
             (self.cells.values(), "A table that is hard to read: {}", "These tables are hard to read: {}."),
             (self.typed.values(), "A formula shown as typed: {}", "The learner reads these formulas as typed: {}. In a text or an axis title put the whole formula between \\( and \\); a single $ marks nothing there."),
+            (self.joined.values(), "Two formulas run together: {}", "In these texts one formula stands right after another, and the learner reads them as one: {}. Give each a paragraph of its own (`<p>$$...$$</p>`) or words between them."),
             (self.outside.values(), "Data points outside the plot: {}", "A fixed axis range hides data: {}. Let the range follow the data (no `x_range`, `y_range`, `start` or `end`), or make it wide enough."),
             (self.alike.values(), "Two series that look the same: {}", "Two series of one plot look the same: {}. Give each a colour of its own, or another dash or marker."),
             (self.untitled.values(), "No axis title: {}", "These axes have no title: {}. Name the quantity and its unit: `figure(x_axis_label=\"time (s)\", y_axis_label=\"height (m)\")`."))
@@ -509,6 +539,8 @@ class Look:
                  (compared("apart"), "A line covers none of the x values of the dots beside it: {}. Is it a forecast, or should it be computed for the same times or settings as the data?"),
                  (compared("misses"), "A line is far from the dots beside it: {}. Is it meant to follow them, and is a bad fit the lesson?"),
                  (compared("one colour"), "A line and dots with different names have nearly one colour: {}. Can the learner tell them apart, or do they belong together?"),
+                 (compared("crowded"), "The dots fill only a small part of the axis, because a line goes on far beyond them: {}. Can the learner see the dots, or should the line end near them?"),
+                 (compared("ends"), "A fitted line ends before the dots do: {}. Should it reach them all, so that the learner can compare?"),
                  (compared("groups"), "Dots of different groups look the same: {}. Does the learner have to tell the groups apart (a colour or marker for each)?"),
                  (compared("squeezed"), "Something much larger flattens the rest of the plot: {}. Can the learner still read what matters?"))
         return [text.format(_listed(places)) for found, text in kinds if (places := _once(found))]

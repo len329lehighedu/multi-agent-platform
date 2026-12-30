@@ -208,6 +208,18 @@ class Whole(StoppedHelpers):
             says = " ".join(p["says"] for p in self.last(run, "build.completed")["open"])
             self.assertTrue("The boundary is not drawn." in says and "294px" in says, says)
 
+    def test_what_a_fix_for_the_look_added_is_no_longer_missing(self):
+        """Live, 2026-12-29: the numbers stood in every cell of a grid, and the closing message said that they were not there."""
+        issue = {"verdict": "fix", "issues": [{"where": "Train", "problem": "No numbers.", "fix": "tabs/train_tab.py: write them"}]}
+        for after, left in (([], []), (["no numbers in the cells"], ["no numbers in the cells"])):
+            seen = []
+            team = Team(missing=[["the values are not shown"], ["the values are not shown"], after], scripts={
+                "visual_review": lambda _r: seen.append(1) or (issue if len(seen) == 1 else {"verdict": "looks_right", "issues": []}),
+                "file_set:finish": lambda _r: {"files": [], "notes": "It is there."},
+                "file_set:visual": lambda _r: {"files": [{"path": "engine/play.py", "content": "NUMBERS = 1\n"}], "notes": "added"}})
+            _, run = self.go(team)
+            self.assertEqual([p["says"] for p in self.last(run, "build.completed").get("open", [])], left)
+
     def test_the_tester_is_told_what_is_listed(self):
         team = Team(titles="")
         self.go(team)

@@ -245,7 +245,7 @@ class Looking(unittest.TestCase):
         self.assertFalse(visual.lost_server(fine))
         previews = SimpleNamespace(hold=lambda _id: nullcontext(), start=lambda *_: {"state": "running", "url": "http://127.0.0.1:5/"})
         for looks, error in (([lost, lost], True), ([lost, fine], False)):
-            with tempfile.TemporaryDirectory() as folder, patch.object(visual, "available", return_value=True), patch.object(visual, "capture", side_effect=list(looks)):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, patch.object(visual, "available", return_value=True), patch.object(visual, "capture", side_effect=list(looks)):
                 app = create_app(PROJECT_ROOT, Path(folder), providers={"fake": Scripted()}, previews=previews).extensions["module_foundry"]
                 project = app["orchestrator"].create_project("Dots", "me")
                 found = app["builder"].screenshots(SimpleNamespace(project_id=project.id), Path(folder), [])
@@ -266,7 +266,7 @@ class Looking(unittest.TestCase):
 
 class BeforeGoingOn(Helpers):
     def test_an_update_on_disk_is_told_until_the_restart(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             for part in ("config", "src/module_platform"):
                 shutil.copytree(PROJECT_ROOT / part, Path(folder) / part, ignore=shutil.ignore_patterns("__pycache__"))
             client = create_app(Path(folder), Path(folder) / "var", providers={"fake": Scripted()}).test_client()

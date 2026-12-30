@@ -130,8 +130,9 @@ DATA = r'''(title) => {
   const docs = (window.Bokeh && window.Bokeh.documents) || [], size = (r) => { const s = r.glyph.size; return typeof s === 'number' ? s : s && s.value; };
   const parts = (m) => [m, ...m.references()], rows = (r) => { try { return r.data_source.get_length() ?? 1; } catch { return 1; } };
   const area = (m) => { const v = views.find((v) => v.model === m), r = v && v.el && v.el.getBoundingClientRect(); return r ? r.width * r.height : 0; };
-  // A drawing made only of labels and arrows is not empty.
-  const bare = (m) => m.renderers.length ? m.renderers.every((r) => r.glyph && r.data_source && rows(r) === 0) : (m.center || []).every((part) => /Axis$|^Grid$|^Legend$/.test(part.type));
+  // A drawing made only of labels and arrows is not empty. One dot for the truth beside everything that waits for a button is (enzyme kinetics, 2026-12-29).
+  const lone = (m) => m.renderers.some((r) => rows(r) === 0) && m.renderers.filter((r) => rows(r) > 0).every((r) => r.glyph.type === 'Scatter' && rows(r) === 1);
+  const bare = (m) => m.renderers.length ? m.renderers.every((r) => r.glyph && r.data_source) && (m.renderers.every((r) => rows(r) === 0) || lone(m)) : (m.center || []).every((part) => /Axis$|^Grid$|^Legend$/.test(part.type));
   const roots = docs.flatMap((d) => d.roots());
   for (const from of title ? roots.flatMap(parts).filter((m) => m.type === 'TabPanel' && m.title === title).map((m) => [m]) : [roots]) {
     const figures = [...new Set(from.flatMap(parts))].filter((m) => m.renderers && m.x_range), plots = figures.filter((m) => m.visible !== false);

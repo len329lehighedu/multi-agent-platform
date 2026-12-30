@@ -241,6 +241,24 @@ app(Fit=column(button("Fit", lambda: s.update(data=dict(x=[1, 2, 3, 4, 5], y=%s)
         for cell, factors in (("'+1'", "['-1', '+1']"), ("'-1'", "['-1', '+1']"), ("'other'", "['-1']")):  # both there; one absent; the rest left grey on purpose
             self.assertEqual(self.opened(body % (cell, factors, factors))["faults"], "")
 
+    def test_a_colour_scale_that_does_not_reach_the_numbers(self):
+        """Live, 2026-12-29: cells of a confusion matrix with 16 and 1778 people had one colour."""
+        body = "from bokeh.transform import linear_cmap\np = figure(title='Matrix', x_range=['a', 'b'], y_range=['c', 'd'], **NAMED); p.rect('x', 'y', 1, 1, source=ColumnDataSource(dict(x=['a', 'a', 'b', 'b'], y=['c', 'd', 'c', 'd'], n=[0, 16, 188, 1778])), fill_color=linear_cmap('n', 'Blues256', 0, %s)); app(Fit=p)"
+        self.one(self.opened(body % 1), "not drawn as meant", "'Matrix'", "get one colour")
+        self.assertEqual(self.opened(body % 1778)["faults"], "")
+
+    def test_two_formulas_that_run_together(self):
+        body = "app(Fit=column(Div(text=r'%s'), Div(text='text')))"
+        self.one(self.opened(body % "<p>$$s = 2$$ $$p = 3$$</p>"), "one formula stands right after another")
+        for fine in ("<p>$$s = 2$$</p><p>$$p = 3$$</p>", "$$s = 2$$ and then $$p = 3$$", "$$s = 2$$", r"\\(a\\) and \\(b\\)"):
+            self.assertEqual(self.opened(body % fine)["faults"], "", fine)
+
+    def test_dots_a_line_leaves_no_room_and_a_fit_that_stops_early(self):
+        body = "p = figure(title='Rates', **NAMED); d = np.linspace(0, 1, 12); p.scatter(d, d, legend_label='measured'); u = np.linspace(%s, 40); p.line(u, u, color='red', legend_label='fit'); app(Fit=p)"
+        self.assertIn("a line goes on far beyond them", " ".join(self.opened(body % "0, 10")["look"]))
+        self.assertIn("A fitted line ends before the dots do", " ".join(self.opened(body % "0, 0.6")["look"]))
+        self.assertEqual(self.opened(body % "-0.1, 1.2")["look"], [])
+
     def test_groups_that_look_alike_are_a_question(self):
         body = "p = figure(title='Classes', **NAMED); s = ColumnDataSource(dict(x=x, y=x, label=['a', 'b'] * 25)); p.scatter('x', 'y', source=s, legend_label='points'%s); app(Fit=p)"
         self.assertIn("'points' has 2 kinds in its column 'label'", " ".join(self.opened(body % "")["look"]))
@@ -357,7 +375,7 @@ app(Fit=column(button("Fit", fit), status))
 storage, note = {}, Div(text="")
 depth = Slider(title="Depth", start=1, end=9, step=1, value=3)
 depth.on_change("value", lambda attr, old, new: note.update(text=str(storage["model"]["%s"])) if storage else None)
-clear = button("Reset", storage.clear)
+clear = button("Reset", lambda: storage.clear())
 app(Train=column(button("Train", lambda: storage.update(model=dict(depth=1))), clear), Look=column(depth, note))
 """
         self.one(self.opened(body % "depht"), "Slider 'Depth' set to 4, after the buttons were pressed: KeyError: 'depht'")

@@ -1,7 +1,7 @@
 # Faults seen before, and what stops them now
 
-Every fault found in the builds, the test campaigns and the work of two people on one module, with the test that shows it is caught. 203 faults: 132 are
-stopped by code, 49 partly, and 22 are only mentioned to the agents or not looked for at all.
+Every fault found in the builds, the test campaigns and the work of two people on one module, with the test that shows it is caught. 215 faults: 136 are
+stopped by code, 50 partly, and 29 are only mentioned to the agents or not looked for at all.
 
 **When a new fault is found:** write a check in code that would have caught it, in any module and not only in the one where it was seen, and a test that fails
 without the check. Try the check on finished modules too: one that blames good work costs a paid repair. Then add a line here. A sentence in a skill is only for
@@ -41,6 +41,8 @@ what code cannot judge, and such a fault belongs in the last two lists.
 - Two rounds were spent on the text of the browser's own file button, which no module can change. (`test_module_folders.test_the_browsers_own_file_input_text_is_not_an_issue`)
 - A false alarm about 344 px of empty space cost a repair and left a good module as 'needs repair'. (`test_module_folders.test_sliders_count_as_content_when_centering_is_measured`)
 - The build was delivered with display faults the review had already named. (`test_judged_by_code.test_one_thing_that_cannot_be_mended_does_not_keep_the_others`)
+- Two formulas stood right after each other and read as one. (`test_what_is_drawn.test_two_formulas_that_run_together`)
+- The colours of a table of counts were set for numbers from 0 to 1, so 16 and 1778 people had one colour. (`test_what_is_drawn.test_a_colour_scale_that_does_not_reach_the_numbers`)
 - One of two classes was grey, because the data said 1 and the colours +1. (`test_what_is_drawn.test_a_category_written_in_two_ways_is_grey`)
 - The boundary and the margins of a support vector machine were never drawn: the code gave a line lists instead of numbers, Bokeh said nothing, and 41 tests passed. (`test_what_is_drawn.test_a_line_whose_places_are_lists_is_not_drawn`)
 - Three plots stood in one row beside the controls, 294 px wide each, and the Builder could not mend it from the tab. (`test_data_presentation.test_at_most_two_plots_stand_beside_each_other`)
@@ -145,6 +147,8 @@ what code cannot judge, and such a fault belongs in the last two lists.
 - The first request could not be stopped, or the page did not say that it was stopping. (`test_stop.test_a_plan_is_stopped_and_goes_on_later`, `test_stop.test_a_stopped_change_leaves_the_module_as_it_was`)
 - Taking the screenshots took longer than seven minutes, so nobody looked at the page. (`test_flow_checks.test_finished_pictures_are_used_when_the_time_is_over`, `test_flow_checks.test_tabs_beyond_the_limit_are_named_and_others_are_not`)
 - The build stopped because the spending limit was reached or the model's vendor refused the request. (`test_flow_checks.test_too_little_money_is_told_before_a_build_starts`)
+- On Windows other line endings made git call a whole file a conflict, although the two people had changed different places. (`test_team_conflicts.test_other_line_endings_are_no_conflict`)
+- The closing message named something as missing that a later fix for the look had already added. (`test_hard_to_read.test_what_a_fix_for_the_look_added_is_no_longer_missing`)
 - At every press of Fix these the Project Manager saw only what that press had changed, asked again for what the build had written, and the user paid for it. (`test_hard_to_read.test_a_press_of_fix_these_is_judged_with_all_the_work`)
 - What the Designer had seen twice was dropped at the last look, because code had measured another fault, and the module was handed over without a word about it. (`test_hard_to_read.test_what_the_designer_saw_is_not_dropped_for_what_code_measured`)
 - An agent's whole plan was thrown away and paid for again because the sentence about it was missing. (`test_build.test_reply_wrapped_in_text_or_with_a_string_artifact_is_read`)
@@ -176,6 +180,7 @@ what code cannot judge, and such a fault belongs in the last two lists.
 - The time plot did not cover the whole trajectory. *Still gets through:* A simulation that itself stops too early, and cut curves after a chat change. (`test_data_presentation.test_plots_over_time_have_the_whole_width`, `test_what_is_drawn.test_a_fixed_range_that_hides_points`)
 - The predicted-against-measured plots had no y = x line and no axis labels. *Still gets through:* The line is missing in tabs without the standard layout, or when the axis titles use other words. (`test_what_is_drawn.test_axes_without_titles`, `test_data_presentation.test_predicted_against_measured_gets_its_diagonal`)
 - The dots of two classes had one colour, so nobody could see what the model separates. *Still gets through:* The Designer is asked about it, and may find it right. (`test_what_is_drawn.test_groups_that_look_alike_are_a_question`)
+- The dots were crushed into a corner because a computed line went on ten times beyond them, or a fitted line ended before the last measurements. *Still gets through:* The Designer is asked about it with the default settings only. (`test_what_is_drawn.test_dots_a_line_leaves_no_room_and_a_fit_that_stops_early`)
 
 ### Code, tests and speed
 
@@ -231,6 +236,13 @@ Code cannot judge them well enough yet, or a check would blame too much good wor
 - After an error the old curve stayed on the plot as if it were the answer.
 - An example label from the agents' guidance appeared in the user's module.
 - The Designer repeated old remarks about new pictures instead of looking at them.
+- One fit in 200 ran away to a value of a million, and the average of all of them was shown as the result.
+- After a setting was changed the old result stayed on the page and nothing said that it was old.
+- The first random sample a tab opened with showed the opposite of the lesson: the worse method came out better.
+- A plot beside the question already showed the answer the learner was asked to guess.
+- A threshold had a slider in each of four tabs, and they did not follow each other.
+- Messages used names from the code, such as debt_ratio.
+- On a logarithmic axis no number was written between 1 and 10, so nobody could read a value there.
 
 ### Code, tests and speed
 
