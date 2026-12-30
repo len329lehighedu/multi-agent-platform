@@ -303,7 +303,7 @@ class SlowToOpen(Module):
         app = ("from bokeh.io import curdoc\nfrom bokeh.models import Slider\nfrom engine import sweep\nsweep({})\ns = Slider(title='Trees', start=1, end=9, value=2)\n"
                "s.on_change('value', lambda attr, old, new: {})\ncurdoc().add_root(s)\n")
         test = CASE + "    def test_a(self):\n        pass\n"
-        with mock.patch.object(layout, "WORK_SECONDS", 2.0):
+        with mock.patch.object(layout, "WORK_SECONDS", 2.0), mock.patch.object(layout.os, "getloadavg", lambda: (0.0, 0.0, 0.0), create=True):
             slow = run_checks(self.module(engine=engine, App=app.format("4", "None"), tests__test_a=test))["output"]
             stuck = run_checks(self.module(engine=engine, App=app.format("0", "sweep(1.5)"), tests__test_a=test))
             fine = run_checks(self.module(engine=engine, App=app.format("0.1", "sweep(0.05)"), tests__test_a=test))
@@ -314,6 +314,14 @@ class SlowToOpen(Module):
         self.assertIn("Slider 'Trees' set to 3: the page stands still for more than", stuck["output"])
         self.assertTrue(fine["passed"], fine["output"])
         self.assertTrue(waits["passed"], waits["output"])  # a busy computer: the clock ran, the module did not compute
+
+    def test_a_busy_computer_gets_more_time(self):
+        with mock.patch.object(layout.os, "cpu_count", return_value=10):
+            for load, seconds in ((2.0, 8.0), (20.0, 16.0), (90.0, 24.0)):
+                with mock.patch.object(layout.os, "getloadavg", lambda: (load, load, load), create=True):
+                    self.assertEqual(layout.work_seconds(), seconds)
+            with mock.patch.object(layout.os, "getloadavg", side_effect=OSError, create=True):
+                self.assertEqual(layout.work_seconds(), 8.0)
 
     def test_one_that_the_preview_would_give_up_on_fails_the_checks(self):
         module = self.module(App=self.SLOW, tests__test_a=CASE + "    def test_a(self):\n        pass\n")

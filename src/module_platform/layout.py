@@ -260,6 +260,18 @@ def scaffold(module: Path) -> list[str]:
 
 OPEN_SECONDS = 60.0  # Bokeh runs the app again for every visitor, and the preview waits this long for it
 WORK_SECONDS = 8.0  # of computing before the page is there; the time of the processor or of the clock, whichever is less, so a busy computer blames nobody
+
+
+def work_seconds() -> float:
+    """WORK_SECONDS, and more while the computer has more to do than it has processors: the processor's own time grows then too, and a
+    module that opens in 6 s took 20 beside a long simulation of its owner (2026-12-29). Windows does not tell; there it stays as it is."""
+    try:
+        load = os.getloadavg()[0] / (os.cpu_count() or 1)
+    except (AttributeError, OSError):
+        load = 1.0
+    return WORK_SECONDS * min(3.0, max(1.0, load))
+
+
 OPENS_WITH_FAULTS = 3  # exit code of the check below: the app opens, but the printed controls do not work
 CONTROLS_STEP = ("the controls", "the tabs one after another", "the controls after the buttons", "each choice with its buttons", "an upload")
 CONTROLS_FAIL = "The app opens, but these controls do not work for a learner who changes them:"

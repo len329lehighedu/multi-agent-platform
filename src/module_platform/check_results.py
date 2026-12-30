@@ -533,7 +533,7 @@ def opens(module: Path, python: str | None = None) -> dict | None:
     result = {"passed": True, "output": "", "faults": "", "each": [], "look": [],
               "shown": f" + load {entry} as a Bokeh app" + (" + render the Flask pages" if (module / "flask_app.py").is_file() else "")}
     # FLASK_RUN_FROM_CLI: a page that calls app.run() without `if __name__ == "__main__"` works, but would never come back from the import.
-    env = _check_env(module, FOUNDRY_OPEN_SECONDS=str(layout.OPEN_SECONDS), FOUNDRY_WORK_SECONDS=str(layout.WORK_SECONDS), FLASK_RUN_FROM_CLI="true")
+    env = _check_env(module, FOUNDRY_OPEN_SECONDS=str(layout.OPEN_SECONDS), FOUNDRY_WORK_SECONDS=str(layout.work_seconds()), FLASK_RUN_FROM_CLI="true")
     try:
         loaded = subprocess.run([python, "-c", layout.APP_LOAD_CHECK, str(module), entry], cwd=module, env=env,
                                 capture_output=True, timeout=CHECK_TIMEOUT, **UTF8_TEXT)
