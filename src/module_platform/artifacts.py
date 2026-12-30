@@ -318,16 +318,6 @@ def check_test_plan(task_spec: dict, brief: dict, plan: dict) -> list[str]:
     return errors
 
 
-HOLDS = re.compile(r"conserv|normali[sz]|invariant|(?:sums?|adds? up|integrates?|total \w+(?: is)?) to (?:1|one)\b", re.I)
-
-
-def has_known_number(plan: dict) -> bool:
-    """A planned test compares the science with something the module does not calculate itself: a formula worked out by code, or a quantity
-    that has to hold."""
-    return any(entry.get("expression") for entry in [*plan["cases"], *(plan.get("magnitudes") or [])]) or bool(
-        HOLDS.search(" ".join(str(entry.get("description", "")) for entry in [*plan["cases"], *plan["oracle_checks"]])))
-
-
 # Plots that show a picture rather than a quantity with a size.
 IMAGE_KINDS = re.compile(r"image|heat.?map|matrix|raster|picture", re.I)
 

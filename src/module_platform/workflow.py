@@ -60,11 +60,6 @@ SIZES_NOTE = ("These plots have no entry in `magnitudes`, so a curve of the righ
               "It guards against a value ten times off, so the tolerance is wide (within a factor of two, or 20%), never tight agreement of two different methods: ")
 
 
-KNOWN_NUMBER_NOTE = ("No planned test compares the science with a number that does not come from the module itself. Add one to `cases`: one number a formula gives "
-                     "(`expression`, the formula with its numbers, worked out by the platform), or a quantity that has to hold (a total probability of 1, conserved "
-                     "energy). When the science has neither, leave `cases` empty. ")
-
-
 @dataclass(frozen=True, slots=True)
 class Step:
     agent_id: str
@@ -567,20 +562,19 @@ class PlanningWorkflow:
             if step.artifact == "test_plan" and not asked_sizes and isinstance(reply["artifact"], dict) and (not errors or attempts < 2):
                 try:
                     missing = [plot for plot, why in checks.unchecked_magnitudes(known.get("ui_spec"), reply["artifact"]) if not why]
-                    known_number = existing is not None or checks.has_known_number(reply["artifact"])
                 except (KeyError, TypeError, AttributeError):  # a plan its own errors already send back
-                    missing, known_number = [], True
-                if missing or not known_number:
+                    missing = []
+                if missing:
                     asked_sizes = True
-                    self._emit(run_id, "magnitudes.asked", {"agent_id": agent.id, "plots": missing, **({} if known_number else {"known_number": True})})
-                    sizes = ("" if known_number else KNOWN_NUMBER_NOTE) + (SIZES_NOTE + ", ".join(missing) + "." if missing else "")
+                    self._emit(run_id, "magnitudes.asked", {"agent_id": agent.id, "plots": missing})
+                    sizes = SIZES_NOTE + ", ".join(missing) + "."
             if not errors and not sizes:
                 break
             if not errors:
                 before_asking = reply
                 messages += [{"role": "assistant", "content": response.text},
                              {"role": "user", "content": f"The plan is accepted. {sizes} Return the same JSON object with an `artifact` holding ONLY "
-                                                         + ("`magnitudes` for these plots and " if missing else "") + "`cases` with any new case."}]
+                                                         "`magnitudes` for these plots and `cases` with any new case they need."}]
                 continue
             self._emit(run_id, "artifact.rejected", {"agent_id": agent.id, "name": step.artifact, "attempt": attempts, "errors": errors[:8],
                                                      "path": self._keep_rejected(run_id, step.artifact, attempts, reply["artifact"])})

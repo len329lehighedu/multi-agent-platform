@@ -196,7 +196,7 @@ returns them by name.
 
 `test_plan.magnitudes` (optional) pins the size of what is plotted: one entry per plot of the `ui_spec` that is not an image,
 `{"plot", "case_id", "at", "expected", "tolerance"}` or `{"plot", "skip_reason"}`. When plots are missing the Tester is asked
-once (`magnitudes.asked` with `plots`; `known_number` when no test of a new module compares with a formula or a quantity that has to hold); then the plan is accepted as it is. The plan and the build summary list each remaining plot
+once (`magnitudes.asked` with `plots`); then the plan is accepted as it is. The plan and the build summary list each remaining plot
 under "Plots whose size no test will confirm", the summary also those whose test did not pass. It never blocks a plan or a build.
 
 ## Approval, build and changes

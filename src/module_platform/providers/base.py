@@ -75,24 +75,29 @@ def _fix_escapes(text: str) -> str:
     return _ESCAPE.sub(lambda m: m.group(0) if m.group(1) else "\\\\", text)
 
 
-_SPARE_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', re.S)  # a string (kept whole) or a comma before a closing bracket
+# A string (kept whole, also one that never ends: tried again from every quote in it, a file of 100,000 characters took half a minute) or a
+# comma before a closing bracket.
+_SPARE_COMMA = re.compile(r'("(?:\\.|[^"\\])*+"?)|,(?=\s*[}\]])', re.S)
 
 
 def loads_lenient(text: str):
-    """The object a model's answer holds, or None. After `_loads` it is tried without commas before a closing bracket, then from each
-    brace on, for an answer that begins with a sentence such as "I kept {x} as it is"."""
-    text = text or ""
+    """The object a model's answer holds, or None. After `_loads` it is tried without commas before a closing bracket, and from each
+    brace on, for an answer that begins with a sentence such as "I kept {x} as it is" or "The default is {"rate": 0.1}"."""
+    text, other = text or "", None
     for version in dict.fromkeys((text, _SPARE_COMMA.sub(lambda m: m[1] or "", text))):
-        if (found := _loads(version)) not in (None, {}):
+        found = _loads(version)
+        if isinstance(found, dict) and "message" in found:
             return found
-        for brace in re.finditer(r'\{(?=\s*")', version):
-            try:
-                found = json.JSONDecoder(strict=False).raw_decode(version, brace.start())[0]
-            except (json.JSONDecodeError, ValueError):
-                continue
-            if {"message", "artifact"} <= found.keys():  # an agent's whole reply, not an object inside one
-                return found
-    return None
+        other = other or found
+        for whole in dict.fromkeys((version, _fix_escapes(version))):
+            for brace in re.finditer(r'\{(?=\s*")', whole):
+                try:
+                    found = json.JSONDecoder(strict=False).raw_decode(whole, brace.start())[0]
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if "message" in found and found.keys() & {"artifact", "question"}:  # an agent's whole reply, not an object inside one
+                    return found
+    return other
 
 
 def _loads(text: str):

@@ -1342,7 +1342,7 @@
           "Real-browser WebSocket and layout checks need a running server and are not part of planning", "T1, T3, T4 and T6 need the full engine, which the demo stub does not have"
         ],
         "magnitudes": [
-          {"plot": "p_model", "case_id": "T1", "at": "mu = 1, after the first cycle", "expression": "sqrt(4)", "expected": "x swings between -2 and 2", "tolerance": "5%"},
+          {"plot": "p_model", "case_id": "T1", "at": "mu = 1, after the first cycle", "expected": "x swings between -2 and 2", "tolerance": "5%"},
           {"plot": "p_resid", "case_id": "T1", "at": "noise-free data", "expected": 0, "tolerance": 0.001},
           {"plot": "p_test", "case_id": "T6", "at": "the last time of the held-out file", "expected": "the state in the file", "tolerance": "5%"},
           {"plot": "p_predict", "skip_reason": "the same integrator as p_model, from a starting point the learner picks"}

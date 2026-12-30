@@ -325,7 +325,8 @@ def server_errors(log_text: str, limit: int = 4) -> list[str]:
     return found
 
 
-LOST = re.compile(r"net::ERR_(?:CONNECTION_\w+|EMPTY_RESPONSE|SOCKET_NOT_CONNECTED)")
+# The last one is Bokeh's own script, which its server has for as long as it runs: a server that went away while the page opened.
+LOST = re.compile(r"net::ERR_(?:CONNECTION_\w+|EMPTY_RESPONSE|SOCKET_NOT_CONNECTED|NETWORK_\w+)|failed to load \S+/static/js/bokeh")
 
 
 def lost_server(result: dict) -> bool:
@@ -351,7 +352,7 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
     per tab: app_width, root_width (the Tabs), plots, widest_plot, past_right_edge, cut_controls, left_gap, right_gap (pixels
     and counts), cut_texts, covered (points under a legend), and the same again under `wide` (a large screen) and `narrow` (the preview
     beside the chat); once: opens_empty (the main plot), empty_at_first, still_empty (after the buttons) and small_dots, by title.
-    `not_seen`: the tabs nobody opened, because there are more than MAX_TABS or the time was over."""
+    `not_seen`: the tabs nobody opened, because there are more than MAX_TABS, or the time was over or the browser fell over before."""
     titles, done = list(tab_titles[:MAX_TABS]) or [""], Path(out_dir) / "done.json"
     done.unlink(missing_ok=True)
     # Into files, not pipes: a browser that does not close keeps a pipe open, and reading it to its end would wait for that
@@ -360,13 +361,12 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
         try:
             code = subprocess.run([sys.executable, "-c", CAPTURE, url, str(out_dir), json.dumps(titles), json.dumps(installed_browsers())],
                                   stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=TIMEOUT, env={**os.environ, **UTF8_ENV}).returncode
+            said, wrong = (_whole(stream) for stream in (out, err))
+            result = {"error": (wrong or said).strip()[-600:] or f"the screenshot tool stopped with code {code}"} if code != 0 else None
         except subprocess.TimeoutExpired:
-            if not done.is_file():
-                return {"error": f"the screenshots took longer than {TIMEOUT}s"}
-            return _with_not_seen(json.loads(done.read_text(encoding="utf-8")), tab_titles)
-        said, wrong = (_whole(stream) for stream in (out, err))
-    if code != 0:
-        return {"error": (wrong or said).strip()[-600:] or f"the screenshot tool stopped with code {code}"}
+            result = {"error": f"the screenshots took longer than {TIMEOUT}s"}
+    if result:  # over time, or it fell over in a later tab: the pictures from before that are good
+        return _with_not_seen(json.loads(done.read_text(encoding="utf-8")), tab_titles) if done.is_file() and not lost_server(result) else result
     try:
         return _with_not_seen(json.loads(said.strip().splitlines()[-1]), tab_titles)
     except (ValueError, IndexError):

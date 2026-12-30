@@ -1391,7 +1391,7 @@ class ModuleBuilder:
         events = [e for e in run.events if start is None or e.sequence > start.sequence]
         asked = next((e.data for e in reversed(events) if e.type == "agent.completed" and e.data.get("step") == "acceptance"), {})
         if asked.get("unanswered") and self.w._provider_id(run) != "replay":  # the recorded demo has no such answer
-            said.append("Nobody has compared the result with your request, because the model gave no answer. Check yourself that everything you asked for is there.")
+            said.append("Nobody has compared the result with your request, because the model gave no usable answer. Check yourself that everything you asked for is there.")
         look = next((e for e in reversed(events) if e.type == "visual.captured" or (change and e.type == "visual.skipped")), None)
         if look is not None and look.type == "visual.skipped":
             said.append(f"Nobody has looked at the page after this change: it could not be opened in a browser here ({str(look.data.get('reason'))[:160].rstrip('.')}). Open it once yourself.")
@@ -2111,6 +2111,7 @@ class ModuleBuilder:
                 # Cut off at the output limit: keep every file that came through complete and ask only for the rest.
                 slip = str(error) == UNREADABLE_ANSWER
                 salvaged = salvage_files(error.partial) if slip or healing.CUT_OFF.search(str(error)) else []
+                deleted = re.search(r'"delete"\s*:\s*\[([^\]]*)\]', error.partial) if slip else None
                 have = {f["path"] for f in (kept or {}).get("files", [])}
                 if not [f for f in salvaged if f["path"] not in have] or attempt >= SALVAGE_LIMIT:
                     if kept and design:
@@ -2122,15 +2123,17 @@ class ModuleBuilder:
                         raise
                     reply = {"message": "My answer was cut off; what came through complete is written.", "summary": "Part of the files.", "artifact": rest}
                     break
-                kept = self._merge_file_sets(kept or {"files": [], "notes": "(no notes)"}, {"files": salvaged})
+                kept = self._merge_file_sets(kept or {"files": [], "notes": "(no notes)"}, {"files": salvaged, "delete": re.findall(r'"([^"]+)"', deleted[1]) if deleted else []})
                 done = sorted(f["path"] for f in kept["files"])
                 remaining = sorted({f["path"] for f in wanted["files"]} - set(done) - (existing or set())) if design else None
+                if slip:  # it was written to its end, so it names every file it was to hold
+                    remaining = sorted({*(remaining or []), *re.findall(r'"path"\s*:\s*"([^"\\]+)"', error.partial)} - set(done))
                 self._emit(run_id, "build.salvaged", {"label": label, "attempt": attempt, "kept": done, "remaining": remaining})
                 if remaining == []:
-                    response = ModelResponse(text="", structured_output={"message": "Wrote the designed files.", "artifact": {"files": [], "notes": ""}})
+                    response = ModelResponse(text="", structured_output={"message": "The files are written.", "artifact": {"files": [], "notes": ""}})
                 else:
                     limit = max(limit, attempt + 1)
-                    msgs = [{"role": "user", "content": context + f"\n\nYour previous answer {'was no readable JSON' if slip else 'was cut off at the output limit'}. These files came through complete and are kept: "
+                    msgs = [{"role": "user", "content": context + f"\n\nYour previous answer {'could not be read as the JSON object asked for' if slip else 'was cut off at the output limit'}. These files came through complete and are kept: "
                              + ", ".join(done) + ". Return the same JSON object with `files` holding ONLY "
                              + ("these remaining files: " + ", ".join(remaining) if remaining else "the files you had not written yet")
                              + " (complete content). Write compactly: short docstrings and comments. Do not repeat the kept files."}]
@@ -3034,7 +3037,8 @@ class ModuleBuilder:
             try:
                 response = self.w.providers[self.w._provider_id(run)].generate(asking)
                 _add_usage(usage, response.usage)
-                missing = [str(text)[:300] for text in parse_agent_reply(response)["artifact"]["missing"] or [] if str(text).strip()][:6]
+                said = parse_agent_reply(response)["artifact"]["missing"] or []
+                missing = [str(text)[:300] for text in ([said] if isinstance(said, str) else said) if str(text).strip()][:6]
                 compared = True
                 break
             except Exception as error:
@@ -3718,21 +3722,18 @@ def new_hypothesis(diagnosis: dict, tried: list[dict]) -> bool:
 
 
 def salvage_files(text: str) -> list[dict]:
-    """The complete {"path", "content"} objects of a file_set answer that was cut off part way."""
+    """The complete {"path", "content"} objects of a file_set answer that was cut off part way, or has a slip in one of them or between two."""
     text = _fix_escapes(text or "")
     found = re.search(r'"files"\s*:\s*\[', text)
     if not found:
         return []
     decoder, index, files = json.JSONDecoder(strict=False), found.end(), []
-    while True:
-        while index < len(text) and text[index] in " \t\r\n,":
-            index += 1
-        if index >= len(text) or text[index] != "{":
-            break
+    while start := re.compile(r'\{\s*"(?:path|content)"\s*:').search(text, index):
         try:
-            item, index = decoder.raw_decode(text, index)
+            item, index = decoder.raw_decode(text, start.start())
         except json.JSONDecodeError:
-            break  # the object the answer was cut in
+            index = start.end()  # the object with the slip, or the one the answer was cut in
+            continue
         if isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("content"), str):
             files.append({"path": item["path"], "content": item["content"]})
     return files

@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
@@ -17,7 +18,7 @@ from module_platform.providers.base import ModelResponse, ProviderError, loads_l
 from module_platform.workspaces import repeated_rows_note
 from test_build import FIXTURE, Scripted, reply
 from test_planning_fixes import Edited, PlanCase
-from test_skills_and_artifacts import CONFIG, PLAN, UI
+from test_skills_and_artifacts import UI
 from test_workflow import PROJECT_ROOT, Helpers
 
 BUILD = json.loads(FIXTURE.read_text(encoding="utf-8"))["builder"][1]
@@ -53,20 +54,6 @@ class Plans(PlanCase):
         self.assertEqual(artifacts.ui_remarks(UI), [])
         self.assertEqual(artifacts.ui_remarks({**UI, "sections": UI["sections"][:1]}, {"engine/a.py"}), [])  # a feature adds one section
 
-    def test_a_plan_without_a_number_of_its_own_is_asked_once(self):
-        def bare(data, call):
-            for entry in data["artifact"]["cases"] + data["artifact"]["magnitudes"]:
-                entry.pop("expression", None)
-
-        for edits, calls in (({"test_plan": bare}, 2), ({"test_plan": lambda data, call: None}, 1)):
-            provider = Edited(**edits)
-            _, _, run = self.plan(provider)
-            self.assertEqual(run["status"], "ready_for_review", run["events"][-1])
-            self.assertEqual(provider.calls["test_plan"], calls)
-        self.assertEqual(self.events(run, "magnitudes.asked"), [])
-        conserved = {**PLAN, "magnitudes": [], "oracle_checks": [{"id": "O1", "description": "The total probability sums to 1", "tolerance": "1e-6"}]}
-        self.assertTrue(artifacts.has_known_number(conserved))
-
     def test_the_researcher_is_told_which_rows_belong_together(self):
         """Live: a random forest scored 0.80 on a random split and 0.21 on catalysts it had not seen."""
         with tempfile.TemporaryDirectory() as folder:
@@ -75,6 +62,11 @@ class Plans(PlanCase):
             self.assertIn("each of the 20 values of `catalyst` fills 10 rows", note)
             self.assertEqual(note.count("- data/"), 1)
             self.assertIn("`patient_id`", table(folder, "patient_id;dose\n" + "\n".join(f"{n % 12};{n / 7}" for n in range(120))))
+            for name in ("PatientID", "subject", "batch_nr"):  # numbers that name something
+                self.assertIn(f"`{name}`", table(folder, f"{name},dose\n" + "\n".join(f"{n % 12},{n / 7}" for n in range(120))))
+            hours = "\n".join(f"2026-01-{day:02d} {hour:02d}:00,S{station},{day * hour}" for day in range(1, 29) for hour in range(24) for station in range(12))
+            self.assertIn("the 12 values of `station`", table(folder, "time,station,flow\n" + hours))
+            self.assertEqual(table(folder, "acid,humid\n" + "\n".join(f"{n % 20},{n % 15}" for n in range(300))), "")
             # one row for each name, few classes, numbers that repeat, an empty table
             self.assertEqual(table(folder, "name,species,rooms\n" + "\n".join(f"n{n},{'ab'[n % 2]},{n % 12}" for n in range(200))), "")
             self.assertEqual(table(folder, ""), "")
@@ -89,8 +81,8 @@ class Plans(PlanCase):
         if self.wait_settled(client, run_id)["status"] == "awaiting_user":
             client.post(f"/api/v1/runs/{run_id}/chat", json={"content": "Use the table"})
             self.wait_settled(client, run_id)
-        self.assertIn("Rows that belong together", provider.prompt("research_brief"))
-        self.assertNotIn("Rows that belong together", provider.prompt("ui_spec"))
+        self.assertIn("Rows that may belong together", provider.prompt("research_brief"))
+        self.assertNotIn("Rows that may belong together", provider.prompt("ui_spec"))
 
 
 class Answers(Helpers):
@@ -108,16 +100,21 @@ class Answers(Helpers):
 
     def test_small_slips_in_json_are_read(self):
         self.assertEqual(loads_lenient('{"message": "m", "artifact": {"notes": "[1, ]", "files": [1, 2,],},}'), {"message": "m", "artifact": {"notes": "[1, ]", "files": [1, 2]}})
-        for before in ("I kept {x} as it is. ", "The set {} is empty.\n"):
+        for before in ("I kept {x} as it is. ", "The set {} is empty.\n", 'The default is {"rate": 0.1}, unchanged. '):
             self.assertEqual(loads_lenient(before + '{"message": "m", "artifact": null}'), {"message": "m", "artifact": None}, before)
         self.assertIsNone(loads_lenient('{"message": "m", "artifact": {"files": [{"path": "a.py", "content": "x'))  # cut off: an object inside it is no reply
+        self.assertEqual(loads_lenient(r'Set {x}: {"message": "\d", "artifact": null}'), {"message": "\\d", "artifact": None})
+        started = time.monotonic()  # half a minute, when every quote inside the last string began the search again
+        self.assertIsNone(loads_lenient('{"message": "m", "artifact": {"files": [{"path": "a.py", "content": "' + 'x = {\\"a\\": 1}\\n' * 8000))
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_the_files_of_an_unreadable_answer_are_kept(self):
-        """A bracket too many after the second file: the whole module was written and paid for again."""
-        text, last = json.dumps(BUILD), BUILD["artifact"]["files"][-1]["path"]
-        at = text.index('{"path": "' + last)
-        answers = [ModelResponse(text=text[:at] + "}" + text[at:], usage={"output_tokens": 5}),
-                   reply({last: BUILD["artifact"]["files"][-1]["content"]})]
+        """One slip, and the whole module was written and paid for again."""
+        text, last = json.dumps(BUILD), BUILD["artifact"]["files"][0]["path"]
+        slip = '{"path": "' + last + '", "content": "'
+        self.assertIn(slip, text)
+        answers = [ModelResponse(text=text.replace(slip, slip + '"'), usage={"output_tokens": 5}),
+                   reply({last: BUILD["artifact"]["files"][0]["content"]})]
         provider = Scripted(on_build=lambda content: answers.pop(0))
         _, _, run, module = self.build(provider)
         self.assertEqual(provider.builder_calls.count("build"), 2)
@@ -125,6 +122,18 @@ class Answers(Helpers):
         self.assertIn(f"these remaining files: {last} (complete", asked)
         self.assertTrue((module / last).is_file())
         self.assertEqual([e for e in run["events"] if e["type"] == "agent.completed" and e["data"]["step"] == "build"][0]["data"]["usage"]["output_tokens"], 5)
+
+    def test_a_bracket_too_many_between_two_files_costs_no_second_answer(self):
+        def slipped(content):
+            data = {"message": "Done.", "artifact": {"files": [{"path": f"engine/{name}.py", "content": "A = 1\n"} for name in "ab"],
+                                                     "delete": ["engine/old.py"], "notes": "two"}}
+            return ModelResponse(text=json.dumps(data).replace('}, {"path"', '}}, {"path"'), usage={})
+
+        client, run_id, _, module = self.build(provider := Scripted(on_revision=slipped))
+        (module / "engine" / "old.py").write_text("OLD = 1\n", encoding="utf-8")
+        self.change(client, run_id, "Split the old file")
+        self.assertEqual(provider.builder_calls.count("revision"), 1)
+        self.assertEqual([(module / "engine" / f"{name}.py").is_file() for name in ("a", "b", "old")], [True, True, False])
 
     def test_a_change_of_a_platform_file_alone_is_asked_for_in_the_modules_own_files(self):
         answers = [reply({"templates/base.html": "<html>mine</html>"}), reply({"templates/fragment/storyline.html": "<p>Dark</p>"})]
@@ -174,6 +183,9 @@ class Answers(Helpers):
         self.wait_settled(client, run_id)
         client.post(f"/api/v1/runs/{run_id}/approve")
         self.assertNotIn("Nobody has compared", self.wait_settled(client, run_id)["messages"][-1]["content"])
+        provider.answers = ['{"message": "One gap", "artifact": {"missing": "The legend is not there"}}', good]
+        self.change(client, run_id)
+        self.assertIn("The legend is not there", [r for r in provider.requests if r.metadata.get("key", "").startswith("file_set")][-1].messages[0]["content"])
         for answers, said in (([unread, good], False), ([busy, unread], True), ([ProviderError("API budget reached: x")], True)):
             provider.answers = list(answers)
             run = self.change(client, run_id)
@@ -217,6 +229,9 @@ class Looking(unittest.TestCase):
         self.assertEqual([shot["name"] for shot in found.get("shots", [])], ["page", "tab Fit"], found)
         self.assertEqual((found["not_seen"], found["missing_tabs"]), (["Test", "Predict"], []))
         self.assertIn("took longer", self.capture(["Fit"], 0, TIMEOUT=4)["error"])  # nothing was finished
+        with patch.dict(globals(), {"SLOW": SLOW.replace("time.sleep(60)", "1 / 0")}):  # the browser falls over instead
+            self.assertEqual(self.capture(["Fit", "Test"], 1)["not_seen"], ["Test"])
+            self.assertIn("ZeroDivisionError", self.capture(["Fit"], 0)["error"])
 
     def test_tabs_beyond_the_limit_are_named_and_others_are_not(self):
         self.assertEqual(self.capture(["A", "B", "C"], 9, MAX_TABS=2)["not_seen"], ["C"])
@@ -226,6 +241,7 @@ class Looking(unittest.TestCase):
         lost = {"shots": [], "console_errors": ["WebSocket connection to 'ws://127.0.0.1:5/a/ws' failed: net::ERR_CONNECTION_RESET"], "app_rendered": True, "missing_tabs": []}
         fine = {**lost, "console_errors": ["Access to https://cdn.example.org/x.js failed: net::ERR_CONNECTION_REFUSED"]}
         self.assertTrue(visual.lost_server(lost))
+        self.assertTrue(visual.lost_server({**lost, "console_errors": ["failed to load http://127.0.0.1:5/static/js/bokeh.min.js?v=1"]}))  # gone while the page opened
         self.assertFalse(visual.lost_server(fine))
         previews = SimpleNamespace(hold=lambda _id: nullcontext(), start=lambda *_: {"state": "running", "url": "http://127.0.0.1:5/"})
         for looks, error in (([lost, lost], True), ([lost, fine], False)):
