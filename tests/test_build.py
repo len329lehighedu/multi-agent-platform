@@ -314,6 +314,12 @@ class FileSetChecks(unittest.TestCase):
         self.assertEqual(parse_agent_reply(wrapped)["artifact"], {"a": 1})
         stringly = ModelResponse(text="", structured_output={**body, "artifact": json.dumps({"a": 2})}, usage={})
         self.assertEqual(parse_agent_reply(stringly)["artifact"], {"a": 2})
+        read = lambda text: parse_agent_reply(ModelResponse(text=text))
+        self.assertEqual(read('{"question": null, "handoff_summary": "The plan", "artifact": {"a": 3}}')["artifact"], {"a": 3})  # no message
+        self.assertEqual(read('```json\n{"cases": []}\n```')["artifact"], {"cases": []})  # no envelope
+        quoted = 'Use {"rate": 0.1} here.'
+        self.assertEqual((read(quoted)["message"], read(quoted)["artifact"]), (quoted, None))
+        self.assertEqual(read('{"message": "Hm.", "question": "Which one?"}')["artifact"], None)
 
     def test_hyperparameter_names_are_identifiers(self):
         task = {"acceptance_criteria": []}

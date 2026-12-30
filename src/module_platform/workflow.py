@@ -127,7 +127,12 @@ def parse_agent_reply(response) -> dict:
         # A reply sometimes wraps the object in a sentence or a code fence, or writes `\d` from a regex unescaped.
         parsed = loads_lenient(response.text)
         data = parsed if isinstance(parsed, dict) else None
-    if not data or not str(data.get("message", "")).strip():
+    if data and not str(data.get("message") or "").strip():
+        # The work without the sentence about it, or without its envelope, was thrown away and paid for again. An object in the middle of prose is only a quote.
+        bare = re.fullmatch(r"\s*(?:```\w*\s*)?\{.*\}\s*(?:```)?\s*", response.text, re.S) and not {"artifact", "question", "handoff_summary", "message"} & set(data)
+        data = {"artifact": data} if bare else dict(data)
+        data["message"] = str(data.get("handoff_summary") or data.get("question") or "").strip() or ("Here is my part." if data.get("artifact") else "")
+    if not data or not str(data["message"]).strip():
         return {"message": response.text.strip(), "question": None, "summary": response.text.strip()[:300], "artifact": None}
     artifact = data.get("artifact")
     if isinstance(artifact, str) and artifact.strip().startswith("{"):  # the object sent as a JSON string
@@ -577,7 +582,7 @@ class PlanningWorkflow:
                                                          "`magnitudes` for these plots and `cases` with any new case they need."}]
                 continue
             self._emit(run_id, "artifact.rejected", {"agent_id": agent.id, "name": step.artifact, "attempt": attempts, "errors": errors[:8],
-                                                     "path": self._keep_rejected(run_id, step.artifact, attempts, reply["artifact"])})
+                                                     "path": self._keep_rejected(run_id, step.artifact, attempts, reply["artifact"] if reply["artifact"] is not None else {"unread_reply": response.text})})
             if attempts >= 2 and foreign:
                 reply = foreign
                 break
