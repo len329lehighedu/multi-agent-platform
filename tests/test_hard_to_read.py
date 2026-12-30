@@ -9,6 +9,7 @@ from module_platform import build, delivery
 from module_platform.artifacts import tests_of_cases
 from module_platform.check_results import works
 from module_platform.domain import RunRecord
+from module_platform.reports import shortened
 from test_build_ends import Agents, answers
 from test_stopped_runs import StoppedHelpers
 
@@ -137,6 +138,48 @@ class Whole(StoppedHelpers):
         self.assertEqual(len(self.last(run, "build.completed")["open"]), 1)
         self.assertEqual(self.last(run, "module.restored")["why"], "this try left more open than before")
 
+    def test_faults_a_failing_test_had_hidden_do_not_undo_its_repair(self):
+        state = {}
+        team = Team(titles="", check='Equal(__import__("importlib").util.find_spec("engine.play") is None, False)', scripts={
+            "file_set:repair": lambda _r: {"files": [{"path": "engine/play.py", "content": "STEP = 1\n"}] if state else [], "notes": "mended"}})
+        client, run = self.go(team)
+        self.assertEqual([p["test"] for p in self.last(run, "build.completed")["open"]], ["test_t5_tabs"])
+        state["go"] = True
+        client.post(f"/api/v1/runs/{run['id']}/retry", json={})
+        run = self.wait_settled(client, run["id"])
+        self.assertEqual([p["says"][:13] for p in self.last(run, "build.completed")["open"]], ["No axis title"])
+        self.assertTrue((self.module / "engine" / "play.py").is_file())
+
+    def test_undo_also_takes_back_what_followed_a_try_that_was_put_back(self):
+        state = {}
+        blank = [{"path": f"tabs/{n.lower()}_tab.py", "content": tab(n, o).replace("x=[0, 1, 2], y=[0.0, 1.0, 4.0]", "x=[], y=[]")} for o, n in enumerate(("Train", "Test", "Predict"), 1)]
+        team = Team(scripts={"file_set:revision": lambda _r: {"files": [{"path": "tabs/train_tab.py", "content": tab("Train", 1, "")}], "notes": "changed"},
+                             "file_set:repair": lambda _r: {"files": blank if state else [], "notes": "tried"},
+                             "file_set:finish": lambda _r: {"files": [{"path": "engine/play.py", "content": "STEP = 1\n"}] if state else [], "notes": "Play"}})
+        client, run = self.go(team)
+        before = {p.relative_to(self.module).as_posix(): p.read_bytes() for p in self.module.rglob("*.py")}
+        team.missing = [["a Play button"], ["a Play button"], ["a Play button"], []]
+        client.post(f"/api/v1/runs/{run['id']}/chat", json={"content": "Add a Play button"})
+        self.wait_settled(client, run["id"])
+        state["go"] = True
+        client.post(f"/api/v1/runs/{run['id']}/retry", json={})
+        run = self.wait_settled(client, run["id"])
+        self.assertIn("this try left more open than before", [e["data"].get("why") for e in run["events"] if e["type"] == "module.restored"])
+        self.assertTrue((self.module / "engine" / "play.py").is_file())
+        self.assertEqual(client.post(f"/api/v1/runs/{run['id']}/undo", json={}).status_code, 200)
+        self.assertEqual({p.relative_to(self.module).as_posix(): p.read_bytes() for p in self.module.rglob("*.py")}, before)
+
+    def test_a_skipped_planned_test_is_named_beside_it(self):
+        team = Team(titles="", check='IsNotNone(build_app())\n\n    @unittest.skip("later")\n    def test_t1_other(self):\n        self.assertTrue(True)')
+        _, run = self.go(team)
+        self.assertEqual({p["test"] for p in self.last(run, "build.completed")["open"]}, {"", "test_t1_other"})
+
+    def test_the_tester_is_told_what_is_listed(self):
+        team = Team(titles="")
+        self.go(team)
+        asked = team.asked("qa_report")[0]
+        self.assertTrue("listed for the user already" in asked and "-> every test passes" in asked)
+
     def test_a_test_about_the_whole_module_is_paid_for_once_and_explained_once(self):
         team = Team(check='Equal(len(build_app().tabs), 3)', missing=[["a Play button"]] * 9)
         client, run = self.go(team)
@@ -175,6 +218,23 @@ class Small(unittest.TestCase):
         self.assertEqual(says(checks_passed=False, app=["No axis title: 'A'"]), ["No axis title: 'A'"])
         self.assertEqual(says(checks_passed=False), ["The checks fail since engine/a.py was edited by hand."])
         self.assertEqual(says(checks_passed=True), [])
+
+    def test_a_plot_mended_by_hand_is_no_longer_open(self):
+        run, point = RunRecord.create("goal"), {"test": "", "says": "No axis title: 'A'", "before": False}
+        run.append_event("build.checks", {"app": ["No axis title: 'A'"]})
+        run.append_event("build.completed", {"checks_passed": False, "open": [point, {"test": "", "says": "a Play button", "before": False}]})
+        self.assertEqual(len(delivery.standing([run])), 2)
+        run.append_event("file.edited", {"path": "tabs/a.py", "checks_passed": True})
+        self.assertEqual([p["says"] for p in delivery.standing([run])], ["a Play button"])
+
+    def test_a_test_with_a_whole_id_belongs_to_that_case_only(self):
+        cases = [{"id": "T-S1"}, {"id": "T-SM1"}, {"id": "B1"}, {"id": "T1"}]
+        names = ("test_t_sm1_app_builds", "test_b1_two_sessions", "test_t1_curve")
+        self.assertEqual(tests_of_cases(cases, dict.fromkeys(names, "")), {"T-S1": [], "T-SM1": [names[0]], "B1": [names[1]], "T1": [names[2]]})
+
+    def test_a_reader_is_told_where_a_text_was_cut(self):
+        self.assertEqual(shortened("abc", 3), "abc")
+        self.assertTrue(shortened("abcd", 3).startswith("abc\n[shortened here"))
 
     def test_one_rule_for_which_test_belongs_to_a_case(self):
         known = {"task_spec": {"acceptance_criteria": [{"id": "AC1", "statement": "The slope is right"}]},

@@ -412,6 +412,12 @@ def find(module: Path, file_set: dict | None = None) -> list[dict]:
     def traced(name: str) -> bool:
         return not NAME.match(name) or name in elsewhere or any(re.fullmatch(p, name) for p in made)
 
+    # A dictionary that makes what it does not have: `COLORS["trials"]` gets a colour. It was called missing in a live build (2026-12-29).
+    makers = {"defaultdict", "Counter"} | {c.name for tree in trees.values() for c in ast.walk(tree) if isinstance(c, ast.ClassDef)
+                                           and any(isinstance(f, ast.FunctionDef) and f.name == "__missing__" for f in c.body)}
+    makes = {t.id for tree in trees.values() for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and _holder(n.value.func) in makers
+             for t in n.targets if isinstance(t, ast.Name)} | (set() if (module / "module_theme.py").is_file() else {"COLORS"})  # the kit is put in with the first files
+    makes |= {alias.asname for tree in trees.values() for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for alias in n.names if alias.asname and alias.name in makes}
     found = list({(e["path"], e["name"]): e for e in reversed(_missing_entries(trees, elsewhere, made, data, read.union(*(u.words for u in uses))))}.values())[::-1]  # the first place of each
     done = {(e["path"], e["name"]) for e in found}
     looked_up = _looked_up({path: tree for path, tree in trees.items() if path not in PLATFORM_FILES})
@@ -420,7 +426,7 @@ def find(module: Path, file_set: dict | None = None) -> list[dict]:
         if u.path in PLATFORM_FILES:  # they count as places that store a name; the platform answers for what they read
             continue
         for key, line, how in u.reads:
-            if key not in passed and not traced(key) and not re.search(rf"\b{re.escape(key)}\b", data) and (u.path, key) not in done \
+            if key not in passed and not traced(key) and how.split("[")[0].split(".")[-1] not in makes and not re.search(rf"\b{re.escape(key)}\b", data) and (u.path, key) not in done \
                     and (u.path.startswith("tabs/") or not any((name, key) in handed for name in u.within[line])):  # an argument the tests write out
                 done.add((u.path, key))
                 found.append({"kind": "unstored", "name": key, "path": u.path, "line": line, "text": how})

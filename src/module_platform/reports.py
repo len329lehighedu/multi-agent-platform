@@ -53,6 +53,12 @@ HINTS = {
 }
 
 
+def shortened(text: str, limit: int) -> str:
+    """What fits into a prompt. The reader is told that it was cut here: a live Project Manager took the end of such a copy for a fault
+    of the design and wrote it into the plan as an open point (2026-12-29)."""
+    return text if len(text) <= limit else text[:limit] + "\n[shortened here to save room; the original goes on and is whole]"
+
+
 def _model_from_price(usage: dict) -> str:
     """Older events lack the model name; the price table identifies it from tokens and cost."""
     from .providers.anthropic_provider import PRICES, cost_usd

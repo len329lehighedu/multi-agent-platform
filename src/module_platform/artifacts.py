@@ -728,12 +728,15 @@ def tests_of_cases(cases: list[dict], tests: dict[str, str]) -> dict[str, list[s
     begin, found = {case["id"]: _name_words(case["id"]) for case in cases}, {}
     number = lambda words: next((at for at, word in enumerate(words) if word.isdigit()), len(words))
     named = {name: _name_words(name) for name in tests}
+    whole = {name: max((words for words in begin.values() if words and has[:len(words)] == words), key=len, default=None) for name, has in named.items()}
     for case, words in begin.items():
         short = words[:number(words) + 1]
         alone = sum(other[:len(short)] == short for other in begin.values()) == 1  # `T07_seed` is known by its number, `AC8-seed` beside `AC8-size` is not
 
         def same(name: str, has: list[str]) -> bool:
-            if words and has[:len(words)] == words or (alone and short and has[:len(short)] == short):
+            if whole[name] is not None:  # it carries the whole ID of a case: it is that one's and no other's
+                return words == whole[name]
+            if (alone and short and has[:len(short)] == short):
                 return True
             at = number(has)  # the layer added to a number, or written out: `E7` and `eng_07`
             return alone and at == 1 < len(has) and len(short) in (1, 2) and has[1] == short[-1] and (len(short) == 1 or has[0].startswith(short[0]) or short[0].startswith(has[0]))

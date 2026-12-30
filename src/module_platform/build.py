@@ -49,6 +49,7 @@ from .check_results import (_counts, _tail, _timeout_report, another_tab, app_fa
 from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_env, module_environment_note
 from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
+from .reports import shortened
 from .shared_files import ModuleChanged
 from .visual import layout_problems, layout_questions, raw_formulas
 from .workbench import TOOLS, Workbench, copied
@@ -616,6 +617,8 @@ class ModuleBuilder:
         written = {"files": [{"path": p} for p in (attempt and [p.relative_to(attempt).as_posix() for p in attempt.rglob("*") if p.is_file()] or [])], "notes": ""}
         # The first round runs the checks as the attempt left them; then the repair rounds follow, with the diagnosis.
         label_now = f"{label} (continued)"
+        there = {same_fault(f) for f in (opens(module) or {}).get("each") or []} if handed else set()  # hidden while a test fails
+        begun = self.store.get(run_id).events[-1].sequence
         result, written = self._check_and_repair(run_id, module, known, written, label_now, hint=hint, allow_question=True)
         result, written = self._keep_fixing(run_id, module, known, result, written, label_now, allow_question=True)
         if result.get("question"):
@@ -626,8 +629,11 @@ class ModuleBuilder:
             # Counted against what these checks can show: not what the browser or the Project Manager found.
             earlier = [p for p in failure.data.get("open") or [] if p.get("says") not in told]
             seen = sum(bool(p.get("test")) or same_fault(p.get("says") or "") in listed for p in earlier) or len(earlier)
+            first = next((e.data.get("counts") or {} for e in self.store.get(run_id).events if e.type == "build.checks" and e.sequence > begun), {})
+            seen = max(seen, sum(first.get(k, 0) for k in ("FAIL", "ERROR", "timeout")) + len(there))
             if len(set().union(*failing_names(result)) | app_faults(result)) > seen or not self._opens(module):
                 self._restore(self.store.get(run_id), "this try left more open than before")
+                snapshot.begin({"why": f"continue {label}"})
                 self._say(run_id, "This try did not make it better, so the module is as it was before it.")
                 result = {**self._checked(module, known, run_id=run_id), **{k: result[k] for k in ("diagnosed", "halted") if k in result}}
         if after == "build.failed":
@@ -1257,11 +1263,11 @@ class ModuleBuilder:
         run, start = self.store.get(run_id), self._work_start(self.store.get(run_id))
         wrote = {path: e.sequence for e in run.events if e.type == "build.files_written" and (start is None or e.sequence > start.sequence) for path in e.data.get("files") or [] if path.startswith("tests/")}
         # One that could not be corrected is not paid for again, unless its file was written since.
-        tried = {name: e.sequence for e in run.events if e.type == "tests.whole_module" and e.data.get("left") for name in e.data["tests"]}
+        tried = {name: e.sequence for e in run.events if e.type == "tests.whole_module" and e.data.get("tried") for name in e.data["tests"]}
         written, settled = set(wrote), self._not_new(result)
         fresh = [t for t in result.get("tests") or [] if tried.get(t["name"], 0) <= wrote.get(f"tests/{str(t.get('where', '')).split('.')[0]}.py", 0)]
         try:
-            found = another_tab(module, fresh, written) if works(result) and written and self._repairs_cost(run_id) < REPAIR_USD else {}
+            found = another_tab(module, fresh, written) if works(result) and written else {}
         except Exception:  # an extra look: a module that cannot be copied is not worse for it
             found = {}
         if not found:
@@ -1271,24 +1277,25 @@ class ModuleBuilder:
                "copy with an empty tab at the end. A test checks its own part and never the whole module's make-up: that its own tabs are there and in their order "
                "(`assertIn(\"Train\", titles)`), not how many tabs there are, which one is the last or what the whole list is. Correct these tests only.")
         self._emit(run_id, "tests.whole_module", {"tests": names})
+        paid = self._repairs_cost(run_id) < REPAIR_USD  # at the limit nothing is repaired: the test is only named
         self._handoff(run_id, "builder", f"Correct {len(names)} test(s) that fail as soon as a teammate adds a tab.")
         self._step_snapshot(run).begin({"why": "tests about the whole module"})
         try:
             after, fix = self._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, f"{label}: a teammate's tab", hint=why, settled=settled,
                                                 result={**result, **found, "passed": False, "with_tab": True})
         except Exception as error:  # the work itself passes: whatever goes wrong here, it stands
-            after, fix = {"passed": False, "output": str(error)}, {"files": []}
+            after, fix = {"passed": False, "output": str(error), "halted": error}, {"files": []}
         try:  # the module's own tests pass without the tab whatever was done: only a second look with it shows that they are corrected
-            again = another_tab(module, after.get("tests") or [], written | {f["path"] for f in fix["files"]}) if self._no_worse(after, settled) else {}
+            again = another_tab(module, [t for t in after.get("tests") or [] if t["name"] in names or t["name"] not in tried], written | {f["path"] for f in fix["files"]}) if self._no_worse(after, settled) else {}
         except Exception:
             again = {}
         if again:
-            after = {"passed": False, "output": again["output"]}
+            after = {"passed": False, "output": again["output"]}  # tried, and not corrected
         if self.store.get(run_id).stage == RunStage.REPAIR:
             self._stage(run_id, RunStage.QA, "tests about the whole module checked")
         if not self._no_worse(after, settled):
             self._restore(self.store.get(run_id), "the tests about the whole module could not be corrected", step=True)
-            self._emit(run_id, "tests.whole_module", {"tests": names, "left": True})
+            self._emit(run_id, "tests.whole_module", {"tests": names, "left": True, "tried": paid and not after.get("halted")})
             return result, []
         self._step_snapshot(self.store.get(run_id)).clear()
         return after, fix["files"]
@@ -1583,7 +1590,8 @@ class ModuleBuilder:
             asked = next((e.data.get("request", "") for e in reversed(run.events) if e.type == "revision.requested"), "")
             result, left, more = self._tie_ends(run_id, module, known, result, label, asked)
             file_set = {**file_set, "files": file_set["files"] + more}
-            points = [] if result["passed"] else points
+            now = app_faults(result)
+            points = [p for p in points if not result["passed"] and same_fault(p["says"]) in now]
         else:
             left = self._not_connected(run_id, module)
         if run.kind == "module" and "task_spec" in known and not any(e.type == "build.completed" for e in run.events):
@@ -1950,7 +1958,7 @@ class ModuleBuilder:
         others = []
         for item in fix.get("files", []):
             if item["path"].startswith("tests/") and not (module / item["path"]).is_file():  # a limit may come from a new helper file
-                others.append(f"new file {item['path']}\n{item['content'][:3000]}")
+                others.append(f"new file {item['path']}\n{shortened(item['content'], 3000)}")
             elif not item["path"].startswith("tests/") and (module / item["path"]).is_file():
                 before = (module / item["path"]).read_text(encoding="utf-8", errors="replace")
                 others.append("\n".join(difflib.unified_diff(before.splitlines(), item["content"].splitlines(), item["path"], item["path"], lineterm="", n=1))[:3000])
@@ -2729,8 +2737,13 @@ class ModuleBuilder:
                 who = f"approved by the Tester: {fair[change['test']]}" if change["test"] in fair else "not reviewed: it was not failing when a repair changed it"
                 lines.append(f"- {change['test']}: {_first_difference(change)} ({who})")
         corrected = {e.data["criterion_id"]: e.data["statement"] for e in run.events if e.type == "criterion.changed" and e.sequence > since and e.data.get("by") == "tester"}
-        whole = next((e.data for e in reversed(run.events) if e.type == "tests.whole_module" and e.sequence > since), {})
-        return (("\n\nThese tests speak about the whole module, so they will fail when somebody adds a tab: " + ", ".join(whole["tests"]) if whole.get("left") else "")
+        whole: dict[str, bool] = {}  # looked at a second time and not named as left: corrected
+        for event in run.events:
+            if event.type == "tests.whole_module" and event.sequence > since:
+                whole.update(dict.fromkeys(event.data["tests"], bool(event.data.get("left"))))
+        there = test_edits.module_tests(module) if any(whole.values()) else set()
+        whole = [name for name, left in whole.items() if left and name in there]
+        return (("\n\nThese tests speak about the whole module, so they will fail when somebody adds a tab: " + ", ".join(whole) if whole else "")
                 + ("\n\nEstimates of ours in the plan that turned out wrong and were corrected:\n" + "\n".join(f"- {id_} now reads: {text}" for id_, text in corrected.items()) if corrected else "")
                 + ("\n\nTests a repair changed in what they expect:\n" + "\n".join(lines) if lines else ""))
 
@@ -2774,11 +2787,12 @@ class ModuleBuilder:
                   and not str(t.get("where", "")).startswith("unittest.")} | set((before or {}).get("must_run") or [])
         skipped = {t["name"] for t in tests if t["status"] in ("skipped", "expected failure")}
         gone = failed - {t["name"] for t in tests} if len(tests) < TESTS_READ else set()
-        if not result["passed"]:  # remembered for the round in which everything else passes
+        if not works(result):  # remembered for the round in which everything else passes
             owed = sorted(((failed & skipped) | gone) - excused)
             return {**result, "must_run": owed} if owed else result
         docs = {t["name"]: t.get("doc", "") for t in tests if t["name"] in skipped}
-        planned = {name for cases in planned_cases(known) for named in checks.tests_of_cases(cases, docs).values() for name in named}
+        plan, spec = (known.get("test_plan") or {}).get("cases", []), (known.get("task_spec") or {}).get("acceptance_criteria", [])
+        planned = {name for every, cases in zip((plan, spec), planned_cases(known)) for of in [checks.tests_of_cases(every, docs)] for case in cases for name in of[case["id"]]}
         missing = sorted((planned | (failed & skipped) | gone) - excused)
         if not missing:
             return result
@@ -3099,7 +3113,7 @@ class ModuleBuilder:
         done = self._whole_change(run, module)
         if not done and run.kind == "module":  # a first build: all of it is new
             files = {item["path"] for item in module_files(module) if item["path"].startswith(("tabs/", "engine/", "templates/fragment/"))}
-            done = self._files_block(module, files)[:120_000] if files else ""
+            done = shortened(self._files_block(module, files), 120_000) if files else ""
         agreed = brief.confirmed(run) if request.strip() == run.goal.strip() else None
         # What was settled while planning is in the module since the build, not in the diff of a later change: it was asked for once more (live, 2026-12-29).
         start = delivery.work_start(run)
@@ -3216,7 +3230,7 @@ class ModuleBuilder:
         criteria = "\n".join(f"- {c['id']}: {c.get('statement', '')}" for c in known.get("task_spec", {}).get("acceptance_criteria", []))
         context = "\n\n".join([f"Acceptance criteria:\n{criteria or '(none: a module written outside the platform)'}", f"Problems the fix answers:\n{listing}",
                                *(f"{c['path']}, plotted column {c['plotted']}\nBEFORE: {c['before'][:1500]}\nAFTER: {c['after'][:1500]}" for c in changes[:12]),
-                               *([f"The fix in the code:\n{code[:12_000]}"] if code else []),
+                               *([f"The fix in the code:\n{shortened(code, 12_000)}"] if code else []),
                                "Reply in English with the JSON object described in your instructions."])
         self._emit(run_id, "agent.started", {"agent_id": "tester", "step": "plot change review", "skills": [], "references": [], "prompt_tokens_est": len(DRAWN_FORMAT) // 4})
         usage, ruling = {}, {}
@@ -3463,7 +3477,8 @@ class ModuleBuilder:
             "task_spec acceptance criteria:\n" + json.dumps(known["task_spec"].get("acceptance_criteria", known["task_spec"]), separators=(",", ":")),
             "test_plan (accepted):\n" + json.dumps(known["test_plan"], separators=(",", ":")),
             "Module files: " + ", ".join(files),
-            f"Automated test run: command `{result['command']}` -> {'passed' if result['passed'] else 'failed'}\n{result['output']}",
+            f"Automated test run: command `{result['command']}` -> {'passed' if result['passed'] else 'every test passes' if works(result) else 'failed'}\n{result['output']}",
+            *(["Found by code and listed for the user already. Report it neither as a defect nor as a failed case:\n" + "\n".join(f"- {fault}" for fault in result["app"])] if result.get("app") else []),
             *([self._case_map(known["test_plan"], result["tests"])] if result.get("tests") else []),
             *([self._browser_evidence(run)] if self._browser_evidence(run) else []),
             *(["Every test and its result (name [module.Class] docstring: result):\n" + "\n".join(
@@ -3478,7 +3493,10 @@ class ModuleBuilder:
         usage: dict = {}
         started = time.monotonic()
         begun = self._work_start(run)
-        again = any(e.type == "artifact.accepted" and e.data.get("name") == "qa_report" and (begun is None or e.sequence > begun.sequence) for e in run.events)
+        again = next((e.data["artifact"] for e in reversed(run.events) if e.type == "artifact.accepted" and e.data.get("name") == "qa_report"
+                      and (begun is None or e.sequence > begun.sequence)), None)
+        fine = {t["name"] for t in result.get("tests") or [] if t["status"] == "ok"}
+        shown = {r["case_id"]: r["evidence"] for r in (again or {}).get("results", []) if r["status"] == "passed" and fine & set(re.findall(r"\btest_?\w*", r["evidence"]))}
         for attempt in (1, 2):
             response = self.w.providers[self.w._provider_id(run)].generate(
                 ModelRequest(run_id, "tester", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, "key": "qa_report", "project_id": run.project_id}))
@@ -3493,7 +3511,7 @@ class ModuleBuilder:
             if (attempt == 2 or again) and not errors:  # asked once: a case for which no test is named is open, and gets its test in the next step
                 without = checks.unproven(known["test_plan"], artifact, result.get("tests") or [])
                 for entry in [r for r in artifact["results"] if r["case_id"] in without and r["status"] == "passed"]:
-                    entry.update(status="not_run", evidence="No test of the module checks this case.")
+                    entry.update(evidence=shown[entry["case_id"]]) if entry["case_id"] in shown else entry.update(status="not_run", evidence="No test of the module checks this case.")
             errors = errors or checks.check_qa(known["test_plan"], artifact, result.get("tests"))
             if not errors:
                 break
@@ -3566,8 +3584,8 @@ class ModuleBuilder:
             if path.startswith("tests/") or path in checks.PLATFORM_FILES or Path(path).suffix not in checks.ALLOWED_SUFFIXES:
                 continue
             before, after = (file.read_text(encoding="utf-8", errors="replace").splitlines() if file.is_file() else [] for file in (old, new))
-            parts.append("\n".join(difflib.unified_diff(before, after, path, path, lineterm="", n=2))[:20_000])
-        return "\n".join(parts)[:limit]
+            parts.append(shortened("\n".join(difflib.unified_diff(before, after, path, path, lineterm="", n=2)), 20_000))
+        return shortened("\n".join(parts), limit)
 
     def _code_since(self, run: RunRecord, module: Path, limit: int = 6_000) -> str:
         """What this feature or change did to the module's own code so far, as a diff (empty for a new module)."""

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from module_platform import loose_ends
+from module_platform import design_kit, loose_ends
 from module_platform.providers.base import ModelResponse
 import test_build  # as a module: its own tests must not run again here
 from test_build import ENGINE, Scripted, reply
@@ -50,6 +50,14 @@ class LooseEnds(unittest.TestCase):
         module = self.module(tabs__train=TRAIN.replace('run["t_all"]', 'run["observed_full"] = data["observed"]\n    run["t_all"]'),
                              tabs__ensemble=ENSEMBLE, engine__model=ENGINE_CODE.replace('["threshold"]', '["threshold"] + config.get("ensemble_seed", 0)'))
         self.assertEqual(self.names(module), set())
+
+    def test_a_dictionary_that_makes_what_it_does_not_have(self):
+        """Live, 2026-12-29: COLORS["trials"] was sent back as a name nobody stores, and the theme gives every name a colour."""
+        tab = 'from module_theme import COLORS\nfrom engine.count import seen\nLINE = COLORS["trials"]\nN = seen["draws"]\nM = other["missing"]\n'
+        module = self.module(tabs__a_tab=tab, engine__count="from collections import defaultdict\nseen = defaultdict(int)\n")
+        self.assertEqual(self.names(module), {("unstored", "missing")})  # before the kit is there
+        (module / "module_theme.py").write_text(design_kit.MODULE_THEME, encoding="utf-8")
+        self.assertEqual(self.names(module), {("unstored", "missing")})
 
     def test_a_test_that_stores_the_key_by_hand_does_not_count(self):
         module = self.module(tabs__train=TRAIN, tabs__ensemble=ENSEMBLE, engine__model=ENGINE_CODE, tests__test_x='run = {"observed_full": 1}\n')

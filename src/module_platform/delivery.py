@@ -108,7 +108,8 @@ def standing(runs: list[RunRecord]) -> list[dict]:
         elif event.type in ("build.completed", "revision.completed"):
             points = event.data.get("open") or []
             if edit is not None and edit.type.startswith("file.") and (not fails or unread):  # every test passes since: only what no test shows is left
-                points = [point for point in points if not point.get("test")]
+                measured = {same_fault(fault[:400]) for e in events if e.type == "build.checks" for fault in e.data.get("app") or []}  # the checks after the edit looked at these again
+                points = [point for point in points if not point.get("test") and same_fault(point.get("says") or "") not in measured]
                 points += [point for point in broken if same_fault(point["says"]) not in {same_fault(p["says"]) for p in points}]
             return points or broken
     return broken

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import artifacts as checks
 from .providers.base import ModelRequest
+from .reports import shortened
 
 MANAGER = "project_manager"
 OWNS = {MANAGER: "task_spec", "researcher": "research_brief", "designer": "ui_spec", "builder": "design_spec", "tester": "test_plan"}
@@ -79,7 +80,7 @@ def follow(workflow, run_id: str, since: int) -> None:
 
 def _parts(workflow, run_id: str, owners: set[str]) -> str:
     known = workflow.artifacts(workflow.orchestrator.store.get(run_id))
-    return "\n".join(f"{OWNS[to]} as it is now:\n{json.dumps(known[OWNS[to]], separators=(',', ':'))}" for to in sorted(owners) if OWNS[to] in known)[:40_000]
+    return shortened("\n".join(f"{OWNS[to]} as it is now:\n{json.dumps(known[OWNS[to]], separators=(',', ':'))}" for to in sorted(owners) if OWNS[to] in known), 40_000)
 
 
 def ask(workflow, run_id: str, asker: str, to: str, question: str, evidence: str = "", may_correct: bool = True, step=None) -> str:
@@ -132,7 +133,7 @@ def ask(workflow, run_id: str, asker: str, to: str, question: str, evidence: str
     if not changed:
         return answer
     now = workflow.artifacts(store.get(run_id))[name]
-    return f"{answer}\n\nCorrected in {name}, and it counts from now on:\n" + json.dumps({key: now.get(key) for key in changed}, separators=(",", ":"))[:12_000]
+    return f"{answer}\n\nCorrected in {name}, and it counts from now on:\n" + shortened(json.dumps({key: now.get(key) for key in changed}, separators=(",", ":")), 40_000)
 
 
 def _correct(workflow, run_id: str, to: str, name: str, corrected: dict, asker: str) -> tuple[list[str], list[str]]:
