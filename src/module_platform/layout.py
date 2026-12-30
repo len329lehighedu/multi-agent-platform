@@ -261,22 +261,23 @@ def scaffold(module: Path) -> list[str]:
 OPEN_SECONDS = 60.0  # Bokeh runs the app again for every visitor, and the preview waits this long for it
 WORK_SECONDS = 8.0  # of computing before the page is there; the time of the processor or of the clock, whichever is less, so a busy computer blames nobody
 OPENS_WITH_FAULTS = 3  # exit code of the check below: the app opens, but the printed controls do not work
-CONTROLS_STEP = ("the controls", "the tabs one after another", "the controls after the buttons")
+CONTROLS_STEP = ("the controls", "the tabs one after another", "the controls after the buttons", "each choice with its buttons", "an upload")
 CONTROLS_FAIL = "The app opens, but these controls do not work for a learner who changes them:"
 DRAWN_FAIL = "The app opens, but a learner cannot read these plots and tables:"
 FAULT_LINE = "[platform fault] "  # each fault once more on a line of its own: to compare with what was there before, and for the person
+LEFT_LINE = "[platform left] "  # what the checks did not get to: no time, or faults enough before it
 LOOK_LINE = "[platform look] "  # what code cannot tell from a fault: for the Designer, who sees the pictures
 
 # Runs in a subprocess with the module folder as argv[1] and the entry file as argv[2]. The "[platform step]" lines say what
 # it was doing when it did not come back. check_hooks is on PYTHONPATH: it tells which errors a status text hid, and what the plots show.
 APP_LOAD_CHECK = """
 import os
-import re
 import sys
 import threading
 import time
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 
 module, entry = Path(sys.argv[1]), sys.argv[2]
 
@@ -451,7 +452,7 @@ if (module / "flask_app.py").is_file():
 # then does nothing, and nobody is told. Each is set to one other valid value and back, as the browser would, for a few
 # seconds at most. No button is pressed and nothing is uploaded.
 step("the controls")
-from bokeh.models import (Checkbox, CheckboxButtonGroup, CheckboxGroup, RadioButtonGroup, RadioGroup, RangeSlider, Select, Slider, Spinner, Switch, Widget)
+from bokeh.models import RangeSlider, Slider, Spinner, Widget
 
 SECONDS, faults, trying = 5, [], []
 
@@ -472,6 +473,8 @@ def leave():  # a slow callback, or a thread that one started, is not waited for
         print("FAULT_LINE" + line)
     for question in drawn.questions():
         print("LOOK_LINE" + question)
+    if untried:
+        print("LEFT_LINE" + ", ".join([*untried.values()][:8]) + (f" and {len(untried) - 8} more" if len(untried) > 8 else ""))
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(3 if faults or unseen else 0)
@@ -512,46 +515,15 @@ def hidden_mistakes(what):  # a callback that catches its own KeyError and write
                       "can bring about, test for it with an `if` before, and write what to do.")
     hook.caught.clear()
 
-def other(w):
-    if isinstance(w, (Slider, Spinner)):
-        low = w.start if isinstance(w, Slider) else w.low
-        high = w.end if isinstance(w, Slider) else w.high
-        up, down = round(w.value + w.step, 10), round(w.value - w.step, 10)
-        return up if high is None or up <= high else down if low is None or down >= low else None
-    if isinstance(w, RangeSlider):
-        low, high = w.value
-        less, more = round(high - w.step, 10), round(high + w.step, 10)
-        return (low, less) if less >= low else (low, more) if more <= w.end else None
-    if isinstance(w, Select):
-        groups = w.options.values() if isinstance(w.options, dict) else [w.options]
-        values = [o if isinstance(o, str) else o[0] for group in groups for o in group]
-        return next((v for v in values if v != w.value), None)
-    if isinstance(w, (RadioGroup, RadioButtonGroup)):
-        return next((i for i in range(len(w.labels)) if i != w.active), None)
-    if isinstance(w, (CheckboxGroup, CheckboxButtonGroup)):
-        return sorted({*w.active} ^ {0}) if w.labels else None
-    return not w.active
-
-def set_to(w, name, value):
-    w.set_from_json(name, value)  # the way a change arrives from the browser
-    if isinstance(w, (Slider, RangeSlider)):
-        w.set_from_json("value_throttled", value)  # the learner lets go of the handle
-
-kinds = (Checkbox, CheckboxButtonGroup, CheckboxGroup, RadioButtonGroup, RadioGroup, RangeSlider, Select, Slider, Spinner, Switch)
 hidden = {w.id for box in doc.select({"visible": False}) for w in box.select({"type": Widget})}
 
 def try_controls(seconds, after=""):
-    started, every = time.monotonic(), []
+    started, every = time.monotonic(), controls(doc)
     drawn.ranges(doc)
-    for w in [w for kind in kinds for w in in_order(doc, kind)]:
-        name = "active" if hasattr(w, "active") else "value"
-        try:
-            every.append((w, name, getattr(w, name)))
-        except Exception:  # it has no value yet
-            pass
     for w, name, old in every:
         if time.monotonic() - started > seconds or len(faults) >= 4:
             break
+        untried.pop(w.id, None)
         if w.disabled or w.id in hidden or not (w._callbacks.get(name) or w._callbacks.get("value_throttled")):
             continue
         try:
@@ -560,8 +532,7 @@ def try_controls(seconds, after=""):
             continue
         if value is None:
             continue
-        label = getattr(w, "title", "") or getattr(w, "label", "") or getattr(w, "name", "") or ", ".join(map(str, getattr(w, "labels", [])[:3])) or "without a title"
-        what = f"{type(w).__name__} '{label}' set to {value!r}{after}"
+        what = f"{type(w).__name__} '{label(w)}' set to {value!r}{after}"
         try:
             seen.clear()
             trying[:] = [what, spent()]
@@ -575,22 +546,26 @@ def try_controls(seconds, after=""):
         except Exception as error:
             trying.clear()
             tell(what, error, again=not after)
-        for one, its, was in every:  # the app as it was: this one, and a control that followed it, such as the list of columns left for y
-            try:
-                if getattr(one, its) != was:
-                    set_to(one, its, was)
-            except Exception:
-                pass
+        put_back(every)
         hidden_mistakes(what)
 
 # What the plots and tables of each tab show is noted on the way (foundry_drawn): as the tab opens and after each of its buttons.
 import sitecustomize as hook
 from foundry_drawn import Look, in_order
+from foundry_tried import Tried, controls, label, other, put_back, set_to, undoes
 from bokeh.events import ButtonClick
 from bokeh.models import Button, Tabs
 drawn = Look({name: f"tabs/{stem}_tab.py" for stem, name in sys.modules["module_tabs"].find_tabs()} if hasattr(sys.modules.get("module_tabs"), "find_tabs") else {})
 tabs = next(iter(sorted(doc.select({"type": Tabs}), key=lambda t: -len(t.tabs))), None)
 panels = list(tabs.tabs) if tabs else []  # not their contents: a tab may get new ones when it opens
+def beside(what):  # what is on the page outside the tabs, which is all of it when there are none
+    inside = {m.id for panel in panels for m in panel.child.references()}
+    return [m for m in doc.select(what) if m.id not in inside]
+
+places = [*panels, SimpleNamespace(title="", child=SimpleNamespace(select=beside))]
+tried = Tried(doc, tabs, places, hidden, tell, hidden_mistakes)
+untried = {w.id: f"{type(w).__name__} '{label(w)}'" for w in [*(w for w, _name, _old in controls(doc)), *in_order(doc, Button)] if not w.disabled and w.id not in hidden
+           and (any(w._callbacks.get(name) for name in ("value", "active", "value_throttled")) or w._event_callbacks.get("button_click"))}
 hidden_mistakes("Opening the app")
 try_controls(SECONDS)
 
@@ -616,8 +591,6 @@ def go_to(at, after=""):
         tell(f"Tab '{title}', opened{after}", error)
     hidden_mistakes(f"Tab '{title}', opened{after}")
 
-undoes = lambda button: bool(re.search("reset|clear|delete|remove", str(button.label), re.I))
-
 def to_press(panel):
     # Reset and Clear first: what the other buttons made is there for the look, and for the controls below.
     yield from sorted(in_order(panel.child, Button), key=lambda button: not undoes(button))
@@ -625,16 +598,18 @@ def to_press(panel):
     if len(rest) > 1 and not stopped and drawn.empty_in(panel.title):  # "Keep this run" may stand before "Run", or be enabled by it
         yield from rest
 
-for at, panel in enumerate(panels):
+for at, panel in enumerate(places):
     title = panel.title
     hook.texts.clear()
     answers, stopped = [], False
     for button in to_press(panel):
+        untried.pop(button.id, None)
         if button.disabled or button.id in hidden or not button._event_callbacks.get("button_click"):
             continue
-        what = f"Button '{button.label}' in the tab '{title}'"
+        what = f"Button '{button.label}'" + (f" in the tab '{title}'" if at < len(panels) else "")
         try:
-            tabs.set_from_json("active", at)
+            if at < len(panels):
+                tabs.set_from_json("active", at)
             button._trigger_event(ButtonClick(button))
         except Exception as error:
             tell(what, error)
@@ -643,10 +618,11 @@ for at, panel in enumerate(panels):
         pressed = True
         hidden_mistakes(what)
         answers += hook.texts
-        drawn.look(title, panel.child, pressed=True)
+        if at < len(panels):
+            drawn.look(title, panel.child, pressed=True)
         came = ""
         for to in [to for to in range(len(panels)) if to != at]:
-            go_to(to, f" after '{button.label}' in the tab '{title}'{came}")
+            go_to(to, f" after {what[7:]}{came}")
             came = f" and the tab '{panels[to].title}'"
         hook.texts.clear()
     if not stopped:
@@ -663,9 +639,24 @@ step("the controls after the buttons")
 watch = at_most(SECONDS)
 if pressed:
     try_controls(SECONDS / 2, ", after the buttons were pressed")
+
+# A choice may fail only when its button is pressed, and an upload only in the tab that uses it.
+if len(faults) < 4:
+    trying.clear()
+    watch.cancel()
+    step("each choice with its buttons")
+    watch = at_most(SECONDS + 1)
+    try:
+        tried.each(SECONDS - 1)
+        watch.cancel()
+        step("an upload")
+        watch = at_most(SECONDS)
+        tried.upload(module)
+    except Exception:  # an unusual app: what was found before still counts
+        pass
 watch.cancel()
 leave()
-""".replace("CONTROLS_FAIL", CONTROLS_FAIL).replace("DRAWN_FAIL", DRAWN_FAIL).replace("FAULT_LINE", FAULT_LINE).replace("LOOK_LINE", LOOK_LINE)
+""".replace("CONTROLS_FAIL", CONTROLS_FAIL).replace("DRAWN_FAIL", DRAWN_FAIL).replace("FAULT_LINE", FAULT_LINE).replace("LOOK_LINE", LOOK_LINE).replace("LEFT_LINE", LEFT_LINE)
 
 
 # -- which Python runs a module ------------------------------------------------

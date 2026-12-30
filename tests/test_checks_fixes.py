@@ -206,7 +206,7 @@ def say(name):
         {body}
     return callback
 def press():
-    raise RuntimeError("no button is pressed")
+    pass
 amp = Slider(title="Amplitude", start=0, end=1, step=0.1, value=1)
 many = Slider(title="Count", start=1, end=9, step=1, value=1)
 many.on_change("value_throttled", say("many"))
