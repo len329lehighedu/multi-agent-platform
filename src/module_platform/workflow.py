@@ -251,7 +251,7 @@ class PlanningWorkflow:
             elif not any(e.type == "workflow.started" for e in run.events):
                 start = 0
             else:
-                raise ValueError("the plan is ready: approve it to start the build, or start a new run" if any(e.type == "plan.ready" for e in run.events) else "this run has finished; start a new run")
+                raise ValueError("the plan is ready: approve it to start the build, or press Plan it again" if any(e.type == "plan.ready" for e in run.events) else "this run has finished; start a new run")
             provider_id = self._provider_id(run)
             if provider_id not in self.providers:
                 raise ValueError(f"provider is not available: {provider_id}")
@@ -532,6 +532,8 @@ class PlanningWorkflow:
             question = reply["question"] if step.may_ask and not resumed else None
             if question or not step.artifact:
                 break
+            if step.artifact == "project_plan":
+                checks.tidy_short(reply["artifact"])
             if step.artifact == "design_spec":
                 checks.strip_folder_prefix(reply["artifact"], Path(run.module_path).name if run.module_path else None)
                 if isinstance(reply["artifact"], dict) and isinstance(reply["artifact"].get("files"), list):

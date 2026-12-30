@@ -114,6 +114,38 @@
             "how_measured": "Manual review T8 in a browser"
           }
         ],
+        "short": {
+          "will_do": [
+            "Fit an equation to a known system or your own data",
+            "See how well it predicts data it never saw",
+            "Let it run forward from a start you choose"
+          ],
+          "checks": [
+            {
+              "criterion_id": "AC1",
+              "text": "It finds the right equation when the data is clean"
+            },
+            {
+              "criterion_id": "AC2",
+              "text": "A bad file gives a clear message, not a crash"
+            },
+            {
+              "criterion_id": "AC3",
+              "text": "Every tab opens and every control works"
+            },
+            {
+              "criterion_id": "AC4",
+              "text": "The test tab shows how far the prediction is off"
+            },
+            {
+              "criterion_id": "AC5",
+              "text": "The explanations match what is on the page"
+            }
+          ],
+          "watch": [
+            "Noisy data makes the equation harder to find"
+          ]
+        },
         "mvp_user_capabilities": [
           "Choose a built-in system or upload CSV trajectories of the same system",
           "Set the library, degree, threshold, train fraction and split method, then train",

@@ -15,7 +15,7 @@ const LABELS = { idle: 'Waiting', running: 'Working', waiting: 'Needs you', done
 const STAGE_LABELS = { intake: 'Scope', planning: 'Plan', architecture: 'Design', building: 'Build', qa: 'Test', review: 'Review' };
 const TONE_ICON = { blue: 'arrow', green: 'check', amber: 'alert', red: 'x', '': 'dot' };
 
-const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {}, eventTime: null, asked: '', runKind: null, failure: null, pendingFailure: null, pendingMessages: new Map(), replayUntil: 0, brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null, live: [] };
+const state = { models: {}, tab: 'agents', chatOpen: true, projectId: null, project: null, runId: null, cursor: 0, phase: 'idle', source: null, shown: new Set(), queue: Promise.resolve(), nodes: {}, edges: {}, eventTime: null, asked: '', runKind: null, failure: null, pendingFailure: null, pendingMessages: new Map(), replayUntil: 0, brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null, plan: null, live: [] };
 
 function icon(name, className = '') {
   const node = svg('svg', { class: `icon ${className}`.trim(), 'aria-hidden': 'true' });
@@ -349,7 +349,7 @@ function markLive() {
 }
 
 /* ---------- message text: a small, safe Markdown subset ---------- */
-// Agent messages are plain text with light structure: "PROJECT PLAN: <title>", a short heading line
+// Agent messages are plain text with light structure: a short heading line
 // followed by "- " items, "Label: value" lines, and evidence lines such as "T2: passed — ...".
 // This builds DOM nodes (never innerHTML) for headings, lists, paragraphs, **bold**, `code` and
 // fenced code, and turns test outcomes into status marks.
@@ -403,13 +403,12 @@ function renderMarkdown(text) {
       continue;
     }
     if (!trimmed) { close(); continue; }
-    const plan = trimmed.match(/^PROJECT PLAN:\s*(.+)$/);
     const hash = trimmed.match(/^(#{1,4})\s+(.+)$/);
     const next = lines.slice(i + 1).find((l) => l.trim());
     const shortHeading = !list && trimmed.length <= 64 && !/[.;,!?]$/.test(trimmed) && !isItem(line) && isItem(next) && !/^\S+:\s/.test(trimmed);
-    if (plan || hash || shortHeading) {
-      const level = plan || (hash && hash[1].length <= 2) ? 'h3' : 'h4';
-      root.append(inline(el(level, `md-${level}`), plan ? plan[1] : hash ? hash[2] : trimmed.replace(/:$/, '')));
+    if (hash || shortHeading) {
+      const level = hash && hash[1].length <= 2 ? 'h3' : 'h4';
+      root.append(inline(el(level, `md-${level}`), hash ? hash[2] : trimmed.replace(/:$/, '')));
       close();
       continue;
     }
@@ -440,12 +439,20 @@ function addMessage(message) {
   state.shown.add(message.id);
   $('#messages .empty')?.remove();
   const item = document.createElement('article');
-  item.className = `msg ${message.role === 'user' ? 'user' : 'agent'}${message.content.includes('PROJECT PLAN:') ? ' plan' : ''}`;
+  item.className = `msg ${message.role === 'user' ? 'user' : 'agent'}`;
   const who = document.createElement('small');
   who.textContent = message.role === 'user' ? 'You' : NAMES[message.agent_id] || 'Agent';
   if (message.role !== 'user') item.dataset.agent = message.agent_id || '';
   // Your own words stay verbatim; agent text gets its structure back.
-  const body = message.role === 'user' ? el('div', '', message.content) : renderMarkdown(message.content);
+  // The plan is written for the agents: the chat says that it is there, and the Brief tab has it for people (renderPlan).
+  const plan = message.role !== 'user' && /^PROJECT PLAN:/m.test(message.content);
+  const body = message.role === 'user' ? el('div', '', message.content) : renderMarkdown(plan ? 'The plan is ready. The short version is in the Brief tab.' : message.content);
+  if (plan) {
+    const open = el('button', 'ghost small', 'Open the short plan');
+    open.type = 'button';
+    open.addEventListener('click', () => showTab('brief'));
+    body.append(open);
+  }
   const drawn = message.role !== 'user' && face(message.agent_id);
   if (drawn) who.prepend(drawn);
   item.append(who, body);
@@ -685,7 +692,7 @@ function setPhase(phase, hint = '') {
     brief: 'The agents drafted a brief. Tick the features and answer what you can.',
     plan: 'Plan ready. Approve it to start the build.',
     built: isOpenPoints(state.failure) ? 'The module is ready to open. A few points are worth a look.'
-      : state.failure ? 'The last step stopped. Choose what to do next, or describe a change.' : 'Module built. Describe a change, or start a new run.',
+      : state.failure ? 'The last step stopped. Choose what to do next, or describe a change.' : 'Module built. Describe a change or a new feature.',
     criterion: 'A threshold needs your decision.',
     failed: canKeepGoing() ? 'The agents stopped. Keep going, or give them a hint.' : 'The agents stopped. Choose what to do next, or write to them.',
   };
@@ -701,7 +708,7 @@ function setPhase(phase, hint = '') {
     waiting: 'Type your answer…',
     brief: 'Or say it in your own words: the agents update the brief.',
     running: 'Agents are working. You can answer when they ask.',
-    plan: 'The chat reopens after you approve the plan, or start a new run.',
+    plan: 'The chat reopens after you approve the plan.',
     criterion: 'Decide on the threshold above.',
     failed: canKeepGoing() ? 'Write a hint and send it: the agents keep going with it.' : 'Say what should be different: the agents plan it again.',
     built: 'Describe a change (layout, labels, colours…) or a new feature',
@@ -1191,29 +1198,33 @@ async function loadChecks() {
   sections.push(summary);
 
   if (criteria.length) {
-    const box = checkSection('Acceptance criteria', 'What "it works" means for this run, and the test cases that measure it.');
+    const box = checkSection('What is tested', 'One line each. Open one for the exact wording and its test cases.');
     const list = el('ol', 'criteria');
+    const short = shortPlan(accepted.project_plan).checks;
     criteria.forEach((c) => {
       const linked = cases.filter((tc) => (tc.criterion_ids || []).includes(c.id));
-      const row = el('li', 'criterion');
-      const head = el('div', 'criterion-head');
-      head.append(el('strong', '', c.id), outcomeMark(criterionStatus(linked, results, !!qa)));
-      const text = el('p', '', c.statement);
+      const item = el('li', 'criterion');
+      const row = el('details');
+      const head = el('summary', 'criterion-head');
+      head.append(icon('chevron', 'chev'), el('span', 'line', short[c.id] || atAGlance(c.statement)), outcomeMark(criterionStatus(linked, results, !!qa)));
+      const text = el('p', '', `${c.id}: ${c.statement}`);
       const meta = el('p', 'check-meta', `${METHOD[c.verification] || c.verification || ''}${c.amended ? ` · threshold changed by you: ${c.amended}` : ''}`);
       row.append(head, text, meta);
+      item.append(row);
       if (linked.length) {
         const chips = el('div', 'case-chips');
         linked.forEach((tc) => chips.append(el('span', `case-chip ${CASE_TONE[results[tc.id]?.status] || 'idle'}`, tc.id)));
         row.append(chips);
       }
-      list.append(row);
+      list.append(item);
     });
     box.append(list);
     sections.push(box);
   }
 
   if (cases.length) {
-    const box = checkSection('Test cases', qa ? 'Result and evidence from the Tester, read from the real test output.' : 'Planned by the Tester; nothing has run yet.');
+    const box = el('details', 'check-section check-fold');
+    box.append(el('summary', '', `${plural(cases.length, 'test case')}, in the Tester's words`), el('p', 'check-note', qa ? 'Result and evidence, read from the real test output.' : 'Planned; nothing has run yet.'));
     const list = el('ul', 'cases');
     cases.forEach((tc) => {
       const result = results[tc.id];
@@ -1508,6 +1519,9 @@ function handle(event) {
       break;
     case 'plan.ready':
       addTimeline('Project plan ready for approval', 'green', 'Nothing has been built or run.');
+      state.plan = data.plan;
+      renderBrief();
+      if (event.sequence > state.replayUntil) showTab('brief');
       break;
     case 'workflow.retried':
       setPhase('running');
@@ -1918,6 +1932,52 @@ function renderSettled(settled, open) {
   return section;
 }
 
+// A sentence of the agents, cut to what a person reads at a glance: for a plan written without its short part. It ends where
+// the sentence can end: at its first comma or side clause, else before the words that only lead on.
+function atAGlance(text) {
+  let plain = String(text || '').replace(/\s*\([^()]*\)/g, '').split(/(?<=[a-z0-9)])[.;](?:\s|$)/)[0].trim();
+  const parts = plain.split(/,\s+/);
+  if (parts.length > 1 && /^(when|with|after|before|once|if|while)\b/i.test(plain)) { // the condition goes, what happens stays
+    parts.shift();
+    while (parts.length > 1 && (/=/.test(parts[0]) || parts[0].split(/\s+/).length < 5)) parts.shift();
+    plain = parts.join(', ').replace(/^and\s+/, '').replace(/^./, (c) => c.toUpperCase());
+  }
+  if (plain.split(/\s+/).length <= 14) return plain.replace(/\.$/, '');
+  const [first] = plain.split(/,\s|\s(?:in which|which|whose|where|while|so that|and the|and shows|and reports)\s/).reduce(([kept, done], part) => (
+    done ? [kept, done] : kept ? [`${kept}, ${part}`, true] : [part, part.split(/\s+/).length >= 5]), ['', false]);
+  const words = first.split(/\s+/);
+  if (words.length <= 18) return first;
+  const cut = words.slice(0, 15);
+  while (cut.length > 5 && /^(a|an|the|and|or|of|to|with|for|in|on|at|as|by|from|same|its|their|two)$/i.test(cut.at(-1))) cut.pop();
+  return `${cut.join(' ')}\u2026`;
+}
+
+// What a person reads of a plan: `short`, or its own sentences cut down. One line for each criterion, by its id.
+function shortPlan(plan) {
+  const short = plan?.short || {};
+  const said = Object.fromEntries((short.checks || []).map((c) => [c.criterion_id, c.text]));
+  return {
+    willDo: short.will_do?.length ? short.will_do : (plan?.what_it_does || []).map(atAGlance),
+    checks: Object.fromEntries((plan?.success_definition || []).map((s) => [s.criterion_id, said[s.criterion_id] || atAGlance(s.statement)])),
+    watch: short.watch?.length ? short.watch : (plan?.risks || []).slice(0, 3).map(atAGlance),
+  };
+}
+
+function renderPlan(body) {
+  const short = shortPlan(state.plan);
+  const box = el('section', 'plan-short');
+  const title = el('h3', '', 'The plan');
+  title.id = 'plan-short-title';
+  box.setAttribute('aria-labelledby', title.id);
+  const head = el('div', 'plan-head');
+  head.append(title, state.built ? briefTag('Built', 'green') : state.approved ? briefTag('Approved', 'green') : briefTag('Needs your approval', 'amber'));
+  box.append(head);
+  [['What you will get', short.willDo], ['What the agents will test', Object.values(short.checks)], ['Good to know', short.watch]].forEach(([name, items]) => {
+    if (items.length) box.append(el('h4', '', name), briefList(items, ''));
+  });
+  body.append(box);
+}
+
 // A confirmed brief reads as a short record: what is in, what was answered, what was left out.
 function renderBriefRecord(brief, body) {
   const picked = state.briefConfirmed || briefChoices(brief);
@@ -1952,10 +2012,12 @@ function renderBriefRecord(brief, body) {
 
 function renderBrief() {
   const brief = state.brief;
-  const body = $('#brief-body');
-  $('#tab-brief').hidden = !brief;
+  let body = $('#brief-body');
+  $('#tab-brief').hidden = !brief && !state.plan;
   if (!brief) {
     body.replaceChildren();
+    $('#brief-actions').hidden = true;
+    if (state.plan) renderPlan(body);
     return;
   }
   const busy = !!state.briefBusy;
@@ -1978,8 +2040,19 @@ function renderBrief() {
   // The line follows the run: a brief read after the build must not say that nothing is built.
   if (confirmed) head.append(el('p', 'brief-hurry', state.built ? 'The module was built from this brief.'
     : state.approved ? 'You approved the plan made from this brief; the Builder is working on it.'
+    : state.plan ? 'Read the plan below. Nothing is built until you approve it.'
     : 'The agents plan the module from this brief. Nothing is built until you approve the plan.'));
   body.append(head);
+  // With a plan, the plan comes first and what it was made from folds away.
+  const sheet = body;
+  if (state.plan && confirmed) {
+    renderPlan(sheet);
+    const before = el('details', 'brief-before');
+    before.append(el('summary', '', 'What you asked for: features, answers and assumptions'));
+    sheet.append(before);
+    body = el('div', 'brief-before-body');
+    before.append(body);
+  }
 
   const understood = briefSection('What the agents understood');
   understood.append(el('p', 'brief-text', brief.understanding || ''));
@@ -2881,7 +2954,7 @@ function resetConsole() {
   state.approved = false;
   state.built = false;
   Object.assign(state, { runId: null, cursor: 0, asked: '', runKind: null, shown: new Set(), queue: Promise.resolve(), pendingMessages: new Map(), replayUntil: 0,
-    brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null });
+    brief: null, briefs: {}, briefBusy: null, briefConfirmed: null, briefRound: null, plan: null });
   renderBrief();
   setRunNotice('');
   setStale(null);
@@ -2896,7 +2969,7 @@ function resetConsole() {
   scheduleChecks();
 }
 
-// "New run" / "New feature" button, and "Plan it again" on a card: a blank console whose next message is planned first.
+// "New feature" in the message box, and "Plan it again": a blank console whose next message is planned first.
 function newFeature(goal = '') {
   resetConsole();
   document.querySelector('input[name=mode][value=feature]').checked = true;
@@ -3209,8 +3282,6 @@ async function showHome() {
   document.body.classList.add('at-home');
   $('#home').hidden = false;
   $('#console').hidden = true;
-  $('#new-run').hidden = true;
-  $('#delete-project').hidden = true;
   $('#new-project').hidden = false;
   if (team.review) endReviewQuietly();
   team.state = null;
@@ -3233,10 +3304,7 @@ function enterConsole(project) {
   setCrumb(project ? project.name : 'Developer console');
   document.title = `${project ? project.name : 'Developer console'} · STEM VISUALIZATION`;
   $('#project-name-label').textContent = project ? project.name : 'Conversation';
-  $('#new-run').hidden = false;
-  $('#delete-project').hidden = !project;
   $('#new-project').hidden = true;
-  $('#new-run-text').textContent = project?.versions || project?.has_module ? 'New feature' : 'New run';
   if (team.review) endReviewQuietly();
   resetConsole();
   if (project?.folder_missing) setRunNotice(`The module folder is not where it was (${project.module_dir}). Nothing was deleted by the platform. Move it back, or open it where it is now with New module \u2192 Open a folder.`);
@@ -3354,7 +3422,7 @@ function populateRuns() {
   const runs = state.project?.runs ?? [];
   const run = runs.find((r) => r.id === state.runId);
   const title = $('#run-title');
-  title.textContent = run ? run.name : state.runId ? 'This run' : $('#new-run-text').textContent;
+  title.textContent = run ? run.name : state.runId ? 'This run' : state.project?.versions || state.project?.has_module ? 'New feature' : 'New module';
   $('#run-button').title = run ? run.goal.slice(0, 400) : '';
   $('#run-button').disabled = !runs.length;
   $('#run-menu').replaceChildren(...runs.map((r) => {
@@ -3387,7 +3455,6 @@ function scheduleRefresh(reloadModule = false) {
   refreshTimer = setTimeout(async () => {
     try {
       state.project = await api(`/api/v1/projects/${state.projectId}`);
-      $('#new-run-text').textContent = state.project.versions || state.project.has_module ? 'New feature' : 'New run';
       populateRuns();
       if (reloadModule && (state.project.versions || state.project.files)) {
         $('#module-busy').hidden = true;
@@ -3575,11 +3642,9 @@ async function init() {
   checkComputer();
   $('#composer').addEventListener('submit', send);
   $('#show-activity').addEventListener('change', (e) => $('#messages').classList.toggle('hide-activity', !e.target.checked));
-  $('#new-run').addEventListener('click', () => newFeature());
   TABS.forEach((tab) => $(`#tab-${tab}`).addEventListener('click', () => showTab(tab)));
   $('#chat-toggle').addEventListener('click', () => setChat(!state.chatOpen));
   $('#home-btn').addEventListener('click', showHome);
-  $('#delete-project').addEventListener('click', () => state.projectId && askDelete(state.projectId));
   $('#delete-confirm').addEventListener('click', confirmDelete);
   $('#delete-cancel').addEventListener('click', () => $('#delete-dialog').close());
   $('#delete-dialog').addEventListener('close', () => { deleting = null; });
@@ -3708,6 +3773,8 @@ async function init() {
     if (e.key === 'Escape') closeNote(true);
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendNote(); }
   });
+  $('#plan-open').addEventListener('click', () => showTab('brief'));
+  $('#plan-again').addEventListener('click', () => newFeature(state.asked));
   $('#approve').addEventListener('click', async () => {
     $('#approve').disabled = true;
     try {

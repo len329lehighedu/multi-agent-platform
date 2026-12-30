@@ -78,7 +78,6 @@ option { background: var(--panel); }
 .crumb-link:hover { color: var(--blue-ink); background: var(--blue-soft); }
 .crumb-sep { color: var(--line-2); }
 .crumb-here { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
-.controls { display: flex; align-items: center; gap: 10px; flex: none; }
 
 /* Confirmation dialog (delete) and the short notice after it */
 .confirm-dialog { width: min(440px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink); box-shadow: 0 24px 60px rgba(15,23,34,.22); }
@@ -233,7 +232,10 @@ button.side-row:hover { background: var(--side-hover); }
 /* ---------- project console ---------- */
 /* The conversation sits on the console's matte ground, like a transcript; the workspace is the one
    raised white panel, the instrument beside it. */
-.console { display: flex; flex-direction: column; height: calc(100vh - var(--top) - var(--notice, 0px)); background: var(--panel); }
+.console { display: grid; grid-template-columns: minmax(360px, 3fr) minmax(0, 5fr); grid-template-rows: auto minmax(0, 1fr); height: calc(100vh - var(--top) - var(--notice, 0px)); background: var(--panel); }
+.project-bar { grid-area: 1 / 1; } .chat { grid-area: 2 / 1; } .workspace { grid-area: 1 / 2 / 3 / 3; } /* the workspace reaches the header; the bar stands over the conversation */
+.console:not(.chat-closed) :is(.bar-tools, .run-pick) { order: -2; }
+.console:not(.chat-closed) .team-loop { order: -1; flex: 1 0 100%; margin-left: -8px; padding: 0; border: 0; } /* a line of its own: beside the feature's name there is no room */
 /* One bar over the module: the chat and home buttons, the team's steps, the feature on screen, then what to share. */
 .project-bar { position: relative; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 9px 20px; background: var(--side); font-size: 13.5px; }
 .bar-tools { display: flex; align-items: center; gap: 4px; flex: none; margin-left: -6px; padding-right: 10px; border-right: 1px solid var(--line-2); }
@@ -250,7 +252,6 @@ button.side-row:hover { background: var(--side-hover); }
 .run-menu { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: min(400px, calc(100vw - 32px)); max-height: min(460px, 60vh); margin: 0; padding: 8px; overflow-y: auto; border-radius: 14px; background: var(--panel); box-shadow: 0 10px 34px rgba(15, 23, 34, .2); list-style: none; }
 .run-menu .side-row:hover { background: #f1f4f8; }
 .run-menu .side-row[aria-current="true"] { background: #e6ebf3; }
-.bar-new { color: var(--blue-ink); font-weight: 600; }
 /* The phase in words, beside the chat title, while there is something to say. */
 .status[data-phase=idle], .status[data-phase=built] { display: none; }
 .status { display: inline-flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; color: var(--muted); font-size: 13px; font-weight: 550; }
@@ -284,7 +285,7 @@ button.side-row:hover { background: var(--side-hover); }
 
 /* One grey frame around a white page: header, toolbar and conversation share the grey of the library's
    column, the workspace is white to the edges. */
-.workbench { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(360px, 3fr) minmax(0, 5fr); }
+.workbench { display: contents; }
 .chat { container-type: inline-size; padding: 12px 16px 16px 20px; background: var(--side); }
 .chat, .workspace { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .workspace { background: var(--panel); border-left: 1px solid var(--line); }
@@ -306,7 +307,6 @@ button.side-row:hover { background: var(--side-hover); }
 .msg.agent > div { padding-left: 34px; }
 .msg.user { width: fit-content; max-width: 88%; margin-left: auto; padding: 9px 14px; border: 1px solid #c3d8f3; border-radius: 12px 12px 4px 12px; background: var(--blue-soft); }
 .msg.user small { display: none; }
-.msg.plan > div { margin-left: 34px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow-1); font-size: 14px; }
 .msg.error { padding: 10px 14px; border: 1px solid var(--red-line); border-radius: 10px; background: var(--red-soft); color: var(--red-ink); font-size: 13.5px; }
 /* agent text: headings, lists, labels and test outcomes */
 .md { white-space: normal; }
@@ -514,6 +514,14 @@ button.side-row:hover { background: var(--side-hover); }
 .live-line { margin-bottom: 8px; }
 @media (max-width: 760px) { .live-row strong { display: none; } }
 
+/* the short plan, and what folds away under it */
+.plan-short { padding: 16px 18px; border: 1px solid var(--line-2); border-radius: 10px; }
+.plan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.plan-short h3 { margin: 0; font-size: 17px; }
+.plan-short h4 { margin: 14px 0 0; font-size: 13.5px; }
+.brief-before > summary, .check-fold > summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+.brief-before-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin-top: 18px; }
+
 /* files */
 .files-panel { display: grid; grid-template-columns: minmax(190px, 1fr) 3fr; overflow: hidden; }
 .file-side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--panel-2); }
@@ -561,6 +569,9 @@ button.side-row:hover { background: var(--side-hover); }
 .criteria, .cases, .defects, .test-runs, .visual-issues { margin: 0; padding: 0; list-style: none; }
 .criterion, .case, .defect, .test-run { padding: 10px 0; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.5; }
 .criterion p, .case p { margin: 2px 0 0; }
+.criterion { padding: 0; } .criterion summary { flex-wrap: nowrap; padding: 9px 0; list-style: none; cursor: pointer; } .criterion summary::-webkit-details-marker { display: none; }
+.criterion .line { flex: 1; min-width: 0; } .criterion .outcome { flex: none; } .criterion .chev { color: var(--faint); transition: transform .15s var(--ease); }
+.criterion details[open] .chev { transform: rotate(90deg); } .criterion details[open] { padding-bottom: 12px; } .criterion details > :not(summary) { margin-left: 26px; }
 .criterion-head, .case-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .case-layer { color: var(--muted); font-size: 12.5px; }
 .case-head .outcome { margin-left: auto; }
@@ -601,7 +612,8 @@ button.side-row:hover { background: var(--side-hover); }
 .usage-bar .value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* chat closed: gone entirely, the workspace takes the whole width (the button in the bar brings it back) */
-.console.chat-closed .workbench { grid-template-columns: minmax(0, 1fr); }
+.console.chat-closed { grid-template-columns: minmax(0, 1fr); }
+.console.chat-closed .workspace { grid-area: 2 / 1; }
 .console.chat-closed .chat { display: none; }
 .console.chat-closed .workspace { border-left: 0; }
 
@@ -886,11 +898,10 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
   .brand { gap: 10px; }
   .crumb-link { display: none; }
   .crumb-sep { display: none; }
-  .console { height: auto; }
+  .console { display: flex; flex-direction: column; height: auto; }
   .project-bar { padding: 8px 12px; }
   .team-loop { border-right: 0; }
   .team-main { margin-left: 0; }
-  .workbench { grid-template-columns: minmax(0, 1fr); }
   .chat { padding: 12px; }
   .workspace { border-left: 0; border-top: 1px solid var(--line); }
   .chat { min-height: 520px; max-height: 80vh; }
@@ -919,8 +930,6 @@ body.full-view .full-bar { display: flex; align-items: center; gap: 8px; flex: n
   .shelf-head .pill { order: 2; font-size: 13px; }
   .shelf-facts { order: 3; width: auto; }
   .shelf-body { padding: 0 4px 22px; }
-  .controls { gap: 6px; }
-  .controls .ghost, .controls .primary { padding: 6px 10px; }
   .crumbs { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -68,9 +68,10 @@ This is the part worth your time. A clear brief is the difference between "a mod
 
 ### Read the plan, then let them build
 
-You get a plan: what each tab shows, the method, and how success is measured. Nothing is built until you approve it. A build usually
-takes 5 to 15 minutes and costs about $0.10 to $0.50. You can leave the page open and do something else; a blue line runs around the
-agent that is working.
+The **Brief** tab shows the plan in short lines: what you will get, what the agents will test, and what is good to know. The agents work
+from a longer one; **Checks** has the exact wording of each test when you open its line. Nothing is built until you approve. A build usually
+takes 5 to 15 minutes and costs about $0.10 to $0.50. You can leave the page open and do something else; the blue line above the message
+box says what the agents are doing. A new feature can be started when they are done: choose **New feature** in the message box.
 
 The agents fix most of their own errors, so do not worry about red test results in between. You always get something to open. Three things may need you:
 

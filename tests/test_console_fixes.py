@@ -296,10 +296,13 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual((self.created(api)["mode"], self.created(api)["setup"]), ("change", False))
 
     def test_new_feature_and_plan_it_again_are_planned_first(self):
-        with self.page(Api().built().ends("ready_for_review")) as page:
+        api = Api().built().ends("ready_for_review")
+        with self.page(api) as page:
             self.reaches(page, "built")
-            page.click("#new-run")
-            self.assertTrue(page.is_checked("input[name=mode][value=feature]"))
+            page.check("input[name=mode][value=feature]", force=True)
+            self.write(page, "Add a tab about noise")
+            self.sent(page, api)
+        self.assertEqual((self.created(api)["mode"], self.created(api)["setup"]), ("feature", True))
         api = Api(kind="feature").add("plan.approved").add("build.failed", rolled_back=True, reason="x")
         api.ends("failed", {**CLOSED, "actions": [{"action": "new_run", "label": "Plan it again with this finding", "hint": "", "prefill": "Finding"}]})
         with self.page(api) as page:

@@ -68,6 +68,10 @@ acceptance criterion, with the measuring test and tolerance), what the user can 
 with the MVP, what is out of scope, how it will be built and verified, and the
 risks. It always states that nothing has been built or run.
 
+That is the record the team works from. The console shows a person the plan's `short` part instead, in the Brief tab: what they will
+get, one plain line for each criterion, and what is good to know. The Project Manager writes it with the plan; code keeps it short
+(`artifacts.tidy_short`) and never sends a plan back for it. A plan without it is shown by its own sentences, cut down.
+
 ## Approval, build and changes
 
 Nothing is built until the user approves the plan.

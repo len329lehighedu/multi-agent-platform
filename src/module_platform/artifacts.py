@@ -445,6 +445,35 @@ def whose(criterion: dict) -> str:
     return "you asked for this" if criterion["source"] == "user" else "our suggestion"
 
 
+SHORT_WORDS = 22  # a bullet for a person; the skill asks for 12
+# "AC4", "T-E05", "O-02", also in brackets. With a hyphen only: O2 and T1 are things a lesson speaks of.
+_REFERENCE = re.compile(r"\s*\([^()]*\b(?:AC-?\d+|[TO]-[A-Z]?\d+)\b[^()]*\)|\b(?:AC-?\d+|[TO]-[A-Z]?\d+)\b\s*[:,]?")
+
+
+def tidy_short(plan) -> None:
+    """The part of a plan a person reads (`short`), as it was written but never in the way: what is not a usable line is left out,
+    references to criteria and test cases go, a long line is cut, and nothing is ever sent back for it. Without it the console
+    shortens the plan's own sentences."""
+    if not isinstance(plan, dict) or "short" not in plan:
+        return
+    given = plan["short"] if isinstance(plan["short"], dict) else {}
+
+    def line(text) -> str:
+        words = _REFERENCE.sub(" ", text).split() if isinstance(text, str) else []
+        return " ".join(words[:SHORT_WORDS]).rstrip(" ,;:") + ("\u2026" if len(words) > SHORT_WORDS else "") if words else ""
+
+    def lines(key: str, most: int) -> list[str]:
+        items = given.get(key) if isinstance(given.get(key), list) else []
+        return [text for text in map(line, items) if text][:most]
+
+    checks = {str(c.get("criterion_id")): line(c.get("text")) for c in given.get("checks") or [] if isinstance(c, dict)} if isinstance(given.get("checks"), list) else {}
+    short = {"will_do": lines("will_do", 8), "checks": [{"criterion_id": key, "text": text} for key, text in checks.items() if text], "watch": lines("watch", 4)}
+    if any(short.values()):
+        plan["short"] = short
+    else:
+        del plan["short"]
+
+
 def render_plan(task_spec: dict, plan: dict, unchecked: list[str] = (), remarks: list[str] = ()) -> str:
     """Deterministic, user-facing rendering of the project plan (no model tokens). `remarks`: what the agents left open."""
     def bullets(items):
