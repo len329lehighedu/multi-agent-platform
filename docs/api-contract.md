@@ -447,7 +447,7 @@ closing message (a plan: `artifact.accepted_with_notes`), never a reason to stop
 ## Parts left unconnected
 
 Passing tests do not show that a change is complete. After the checks pass, the platform looks for data that is read but that no
-file stores (every entry of the tabs' shared `storage`), for a control whose value no file reads (both `loose_ends.py`) and for names
+file stores (every entry of the tabs' shared `storage`), for a control whose value no file reads, also from `storage` (both `loose_ends.py`) and for names
 that are not there (`static_pass.py`), by code and only what this work added, and takes the
 Builder's own `unfinished` list from its `file_set`. When there is any, the Builder gets one step to finish it, with the files it needs
 and a test that does what the user does. Events: `change.unfinished` (`label`, `found`, `said`) and `change.finished` (`passed`,

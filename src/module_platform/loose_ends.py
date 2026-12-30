@@ -8,9 +8,10 @@ Read from the syntax tree, without running anything. Only a name with no other t
 is written in any way, or appears in a data file, or could be put together from pieces ("data%d"), is left alone, and so is
 a read that has its own default.
 
-Two rules are stricter, because their names are certain. The dictionary the tabs share is always called `storage`, so an entry
-that a tab reads and that no file stores there is missing, also with a default and whatever else carries that name. And a control
-that lies on the page while its variable is used nowhere else cannot do anything.
+Three rules are stricter, because their names are certain. The dictionary the tabs share is always called `storage`, so an entry
+that a tab reads and that no file stores there is missing, also with a default and whatever else carries that name; and a setting
+that a control stores there and that no file looks at again changes nothing in the other tabs. And a control that lies on the page
+while its variable is used nowhere else cannot do anything.
 """
 from __future__ import annotations
 
@@ -34,9 +35,11 @@ class _Uses(ast.NodeVisitor):
         self.reads: list[tuple[str, int, str]] = []  # key, line, how it is written
         self.optional: set[str] = set()  # read with a default of its own: never missing, but it does use a setting
         self.other: set[str] = set()
+        self.words: set[str] = set()  # texts that may name an entry to read: `for name in ("depth", "seed")`
         self.made: list[str] = []  # patterns of names made while running: "data%d", f"pred_{k}", "x" + str(k)
         self.settings: list[tuple[str, int]] = []  # keys whose value comes straight from a control
         self._keys: set[int] = set()
+        self._stored: set[int] = set()
         self._inside: list[str] = []  # the functions around the place that is read
         self.within: dict[int, list[str]] = {}  # line of a read -> the functions around it
 
@@ -54,6 +57,8 @@ class _Uses(ast.NodeVisitor):
         key = node.slice
         if isinstance(node.ctx, ast.Load) and isinstance(key, ast.Constant) and isinstance(key.value, str) and _holder(node.value) != "Literal":
             self._read(node, key, f'{ast.unparse(node.value)[:40]}["{key.value}"]')
+        elif isinstance(node.ctx, ast.Store):
+            self._stored.add(id(key))
         self.generic_visit(node)
 
     def visit_Call(self, node):
@@ -101,6 +106,8 @@ class _Uses(ast.NodeVisitor):
     def visit_Constant(self, node):
         if isinstance(node.value, str) and id(node) not in self._keys:
             self.other.add(node.value)
+            if id(node) not in self._stored:
+                self.words.add(node.value)
 
     def visit_arg(self, node):
         self.other.add(node.arg)
@@ -144,6 +151,8 @@ class _Shared(ast.NodeVisitor):
         self.same: list[tuple[str, str]] = []  # (another name, the dictionary's name here)
         self.passed: list[tuple[str, int | str, ast.AST]] = []  # (function, position or keyword, what it gets)
         self.takes: list[tuple[str, list[str]]] = []  # (function or class, its parameters)
+        self.settings: list[tuple[str, str, int]] = []  # (the dictionary's name here, key, line): what a control writes there
+        self.whole: list[str] = []  # dictionaries that are read as a whole: `storage.items()`, `fit(**storage)`
 
     def _store(self, name: str, key) -> None:
         text = self._text(key)
@@ -184,6 +193,13 @@ class _Shared(ast.NodeVisitor):
         for target in node.targets:
             if _holder(target):
                 self.filled(_holder(target), node.value)
+            if isinstance(target, ast.Subscript) and self._text(target.slice) and (_from_control(node.value) or _holder(node.value) == "new"):  # def moved(attr, old, new)
+                self.settings.append((_holder(target.value), self._text(target.slice), node.lineno))
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node):
+        if node.attr not in ("get", "setdefault", "update", "__setitem__", "pop", "clear"):
+            self.whole.append(_holder(node.value))
         self.generic_visit(node)
 
     def _one(self, node):
@@ -223,6 +239,7 @@ class _Shared(ast.NodeVisitor):
                 self._store(name, ast.Constant(word.arg)) if word.arg else self.unknown.append(name)
         elif node.args and does == "get" and name == "storage" and self._text(node.args[0]):
             self.reads.append((self._text(node.args[0]), node.lineno, f'storage.get("{self._text(node.args[0])}")', True))
+        self.whole += [_holder(word.value) for word in node.keywords if word.arg is None]
         called = _holder(node.func)
         if called:
             self.passed += [(called, at, value) for at, value in [*enumerate(node.args), *((word.arg, word.value) for word in node.keywords if word.arg)]]
@@ -251,7 +268,9 @@ def _escapes(tree: ast.AST, names: set[str], functions: set[str]) -> bool:
     return False
 
 
-def _missing_entries(trees: dict[str, ast.AST], elsewhere: set[str], made: set[str], data: str) -> list[dict]:
+def _missing_entries(trees: dict[str, ast.AST], elsewhere: set[str], made: set[str], data: str, read: set[str]) -> list[dict]:
+    """Entries of the shared dictionary that a tab reads and nobody stores, and settings a control stores there that nobody reads.
+    `read`: every name that is a key or a text of its own somewhere."""
     texts = {t.id: n.value.value for tree in trees.values() for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
              and isinstance(n.value.value, str) for t in n.targets if isinstance(t, ast.Name)}
     files = [_Shared(path, texts) for path in trees]
@@ -271,7 +290,11 @@ def _missing_entries(trees: dict[str, ast.AST], elsewhere: set[str], made: set[s
     followed = not any(_escapes(tree, names, set(takes)) for path, tree in trees.items() if path not in PLATFORM_FILES)
     stored = {key for f in files for name, key in f.stores if name in names or not followed}
     open_ended = not followed or any(name in names for f in files for name in f.unknown)
-    return [{"kind": "unstored", "name": key, "path": f.path, "line": line, "text": how, "default": default, "stored": sorted({key for g in files for name, key in g.stores if name in names})}
+    looked_at = read | {key for f in files for key, _, _, _ in f.reads}
+    unread = [] if not followed or any(name in names for f in files for name in f.whole) else [
+        {"kind": "unread", "name": key, "path": f.path, "line": line, "text": key} for f in files if f.path not in PLATFORM_FILES
+        for name, key, line in f.settings if name in names and key not in looked_at and not any(re.fullmatch(p, key) for p in made)]
+    return unread + [{"kind": "unstored", "name": key, "path": f.path, "line": line, "text": how, "default": default, "stored": sorted({key for g in files for name, key in g.stores if name in names})}
             for f in files if f.path not in PLATFORM_FILES for key, line, how, default in f.reads
             if key not in stored and not any(re.fullmatch(p, key) for p in made)
             and not (open_ended and (key in elsewhere or re.search(rf"\b{re.escape(key)}\b", data)))]
@@ -343,7 +366,7 @@ def _idle_controls(path: str, tree: ast.AST, beside: set[str]) -> list[dict]:
 
 
 def find(module: Path, file_set: dict | None = None) -> list[dict]:
-    """[{"kind": "unstored" | "unused" | "idle", "name", "path", "line", "text"}], for the module's own code as it is, or as it
+    """[{"kind": "unstored" | "unused" | "unread" | "idle", "name", "path", "line", "text"}], for the module's own code as it is, or as it
     will be with `file_set` written (its tests do not count: a test that stores the key by hand is how such a gap stays hidden)."""
     module, uses, data, trees, handed = Path(module), [], "", {}, set()
     for path, text in sources(module, file_set).items():
@@ -371,7 +394,7 @@ def find(module: Path, file_set: dict | None = None) -> list[dict]:
     def traced(name: str) -> bool:
         return not NAME.match(name) or name in elsewhere or any(re.fullmatch(p, name) for p in made)
 
-    found = list({(e["path"], e["name"]): e for e in reversed(_missing_entries(trees, elsewhere, made, data))}.values())[::-1]  # the first place of each
+    found = list({(e["path"], e["name"]): e for e in reversed(_missing_entries(trees, elsewhere, made, data, read.union(*(u.words for u in uses))))}.values())[::-1]  # the first place of each
     done = {(e["path"], e["name"]) for e in found}
     looked_up = _looked_up({path: tree for path, tree in trees.items() if path not in PLATFORM_FILES})
     named = {path: {n.attr if isinstance(n, ast.Attribute) else n.name for n in ast.walk(tree) if isinstance(n, (ast.Attribute, ast.alias))} for path, tree in trees.items()}
@@ -403,6 +426,9 @@ def line(end: dict) -> str:
     if end["kind"] == "idle":
         return (f"{where} puts the {end['text']} \"{end['name']}\" on the page, but nothing in that file reads its value or listens to it, so it does nothing: "
                 "use it where it belongs")
+    if end["kind"] == "unread":
+        return (f"{where} stores a control's value as storage[\"{end['name']}\"], but no file of the module reads that entry, so the other tabs do not follow the control: "
+                "read it where the result is made or drawn, or do not store it")
     if "stored" in end:
         return (f"{where} {'looks for' if end['default'] else 'reads'} {end['text']}, but no file of the module ever stores \"{end['name']}\" there, "
                 f"so {'it is never found' if end['default'] else 'this part cannot work'}: store it where it is made, or read the entry that has it"

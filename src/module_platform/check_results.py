@@ -509,6 +509,8 @@ def opens(module: Path, python: str | None = None) -> dict | None:
     if code not in (0, layout.OPENS_WITH_FAULTS):
         return {**result, "passed": False, "output": _tail_only(_short_lines(output), OUTPUT_TAIL)}
     said = lambda mark: [line.removeprefix(mark) for line in loaded.stdout.splitlines() if line.startswith(mark)]
+    if left := said(layout.LEFT_LINE):
+        result["shown"] += f" (no time to try: {left[0]})"
     starts = [at for at in map(loaded.stdout.rfind, (layout.CONTROLS_FAIL, layout.DRAWN_FAIL)) if at >= 0]
     told = loaded.stdout[min(starts):].split(layout.FAULT_LINE)[0].strip() if starts and code == layout.OPENS_WITH_FAULTS else ""
     return {**result, "each": [*said(layout.FAULT_LINE), *_uneven_lines(output)], "look": said(layout.LOOK_LINE), "faults": "\n\n".join(part for part in (told, _uneven(output)) if part)}

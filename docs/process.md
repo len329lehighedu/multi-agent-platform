@@ -152,6 +152,9 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
   plots and tables are read: one that stays empty after its buttons, axes without titles, points outside a fixed range, or two series in
   nearly one colour go to the Builder, and to the person as open points when they stay. What may be meant that way (only flat lines, a
   plot that waits for the learner or for a control the checks do not use) is a question for the Designer, who sees the pictures.
+  Last (`check_hooks/foundry_tried.py`), each choice of a short list is followed by the buttons of its tab, and a data file of the
+  module's own is uploaded where the page takes one: an error is a fault, a control or a list of runs that changes nothing is a question
+  for the Designer. Controls there was no time for are named beside the command of the checks.
 - **Visual review after a build** (`src/module_platform/visual.py`): once the checks pass, a headless
   browser (Playwright with the installed Google Chrome) opens the preview and captures the page and each
   ui_spec tab. Code records what it can tell alone (the app did not render, a tab is missing, console
