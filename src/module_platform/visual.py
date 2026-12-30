@@ -94,7 +94,8 @@ MEASURE = r'''() => {
         const x = sx.compute(xs[i]) + at.left, y = sy.compute(ys[i]) + at.top;
         if (Number.isFinite(x + y)) { there++; if (x > box.left && x < box.right && y > box.top && y < box.bottom) under++; }
       }
-      if (under > 0.02 * there) { covered.push(`${(v.model.title && v.model.title.text) || 'untitled'}: ${under} of ${there} points`); break; }
+      if (under > 0.02 * there && (there > 2 || r.glyph.type !== 'Line')) {  // the end of a y = x line is no loss
+        covered.push(`${(v.model.title && v.model.title.text) || 'untitled'}: ${under} of ${there} points`); break; }
     }
   } catch {}
   return {
@@ -121,8 +122,10 @@ DATA = r'''(title) => {
   for (const from of title ? roots.flatMap(parts).filter((m) => m.type === 'TabPanel' && m.title === title).map((m) => [m]) : [roots]) {
     const plots = [...new Set(from.flatMap(parts))].filter((m) => m.renderers && m.x_range && m.visible !== false);
     const drawn = plots.map((p) => ({ title: (p.title && p.title.text) || 'untitled', dots: p.renderers.filter((r) => r.glyph && r.data_source && r.visible !== false) }));
-    const empty = plots.filter(bare), main = [...plots].sort((a, b) => area(b) - area(a))[0];
-    return { empty: empty.map((m) => drawn[plots.indexOf(m)].title), main_empty: empty.includes(main) ? drawn[plots.indexOf(main)].title : '',
+    const empty = plots.filter(bare), most = Math.max(0, ...plots.map(area));
+    // Data beside an equally large plot for the result is a good start.
+    const main = plots.filter((m) => area(m) > 0.9 * most), none = main.length && main.every((m) => empty.includes(m));
+    return { empty: empty.map((m) => drawn[plots.indexOf(m)].title), main_empty: none ? drawn[plots.indexOf(main[0])].title : '',
       small: drawn.flatMap((p) => { const own = p.dots.filter((r) => r.glyph.type === 'Scatter' && rows(r)), all = own.reduce((n, r) => n + rows(r), 0);
         const line = p.dots.some((r) => r.glyph.type === 'Line' && rows(r));  // a few marks on a curve are no data
         return own.filter((r) => size(r) < 6 && all <= 2000 && (!line || rows(r) > 20)).slice(0, 1).map((r) => `${p.title}: ${all} dots of ${size(r)}px`); }) };

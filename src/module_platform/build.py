@@ -39,7 +39,7 @@ from . import shared_files
 from . import test_edits
 from . import visual
 from .activity import PLATFORM
-from .check_results import (_counts, _tail, _timeout_report, failing_names, failing_set, failure_digest, opens, rerun_alone, run_checks,  # noqa: F401
+from .check_results import (_counts, _tail, _timeout_report, app_faults, failing_names, failing_set, failure_digest, opens, rerun_alone, run_checks, same_fault,  # noqa: F401
                             slow_stack, test_results, TESTS_READ)
 from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_env, module_environment_note
@@ -1026,8 +1026,8 @@ class ModuleBuilder:
         checks_result, seen, faults = self._visual_check(run_id, module, known, checks_result)
         if points:  # a fix for the look may have settled one of them
             names = set().union(*failing_names(checks_result))
-            still = {fault[:400] for fault in checks_result.get("app") or []}
-            points = [p for p in points if not checks_result["passed"] and (p["test"] in names if p["test"] else not still or p["says"] in still)]
+            still = {same_fault(fault[:400]) for fault in checks_result.get("app") or []}
+            points = [p for p in points if not checks_result["passed"] and (p["test"] in names if p["test"] else not still or same_fault(p["says"]) in still)]
         points += [{"test": "", "says": f"{str(i.get('where') or 'The page')}: {i.get('problem', '')}"[:400], "before": False} for i in faults][:6]
         files = [f["path"] for f in self.list_files(self.store.get(run_id))]
         qa = self._verify_healing(run_id, known, checks_result, files)
@@ -1597,16 +1597,16 @@ class ModuleBuilder:
     def _faults_before(self, run_id: str) -> set[str]:
         """The faults the app itself had by then: a plot without axis titles that was there is not what this change is about."""
         last = next((e for e in reversed(self.store.get(run_id).events) if e.type in ("checks.before", "plan.approved", "revision.requested")), None)
-        return set(last.data.get("app") or []) if last and last.type == "checks.before" else set()
+        return app_faults(last.data) if last and last.type == "checks.before" else set()
 
     def _only_old_failures(self, run_id: str, result: dict) -> bool:
         """What still fails failed before the work began: worth one repair in passing, not a hunt."""
-        names, faults = set().union(*failing_names(result)), result.get("app") or []
-        return bool(names or faults) and names <= self._failed_before(run_id) and set(faults) <= self._faults_before(run_id)
+        names, faults = set().union(*failing_names(result)), app_faults(result)
+        return bool(names or faults) and names <= self._failed_before(run_id) and faults <= self._faults_before(run_id)
 
     @staticmethod
     def _no_worse(result: dict, settled: set[str]) -> bool:
-        names = set().union(*failing_names(result)) | set(result.get("app") or [])
+        names = set().union(*failing_names(result)) | app_faults(result)
         return result["passed"] or (bool(names) and names <= settled and not result.get("partial"))
 
     def _asked(self, run: RunRecord) -> str:
@@ -2502,7 +2502,7 @@ class ModuleBuilder:
     @staticmethod
     def _not_new(checks_result: dict) -> set[str]:
         """The tests that fail already before a step, and the app's own faults: the step is not held to them."""
-        return set() if checks_result["passed"] else set().union(*failing_names(checks_result)) | set(checks_result.get("app") or [])
+        return set() if checks_result["passed"] else set().union(*failing_names(checks_result)) | app_faults(checks_result)
 
     def _newer_theme(self, run_id: str, module: Path, known: dict, checks_result: dict) -> dict | None:
         """Bring an unedited earlier module_theme.py up to date when the browser measured a layout fault; the new checks result, or None

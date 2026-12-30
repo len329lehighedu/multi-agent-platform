@@ -8,7 +8,9 @@ names no file, so this adds the line of the module that set them and the test th
 The load check (layout.APP_LOAD_CHECK) reads `texts` and `caught`: a mistake in the code that only a status text tells is a fault too.
 """
 
+import ast
 import faulthandler
+import linecache
 import os
 import re
 import sys
@@ -29,6 +31,31 @@ MISTAKES = (KeyError, IndexError, TypeError, AttributeError, NameError)
 ASKS = re.compile(r"\bfirst\b\s*(?:[.,;:!]|$|and\b|then\b)|(?:^|[.!?]\s+)(?:please\s+)?(?:choose|pick|select|enter|upload|click|press|lock)\s", re.I)
 texts: list = []  # every text the app wrote into the page, without its markup
 caught: list = []  # (kind, message, its traceback, the text): a mistake that a callback caught
+# Python's own words for such a mistake, for a text that is written after the `except` block has ended.
+_PYTHON_SAYS = re.compile(r"\b(?:Key|Index|Type|Attribute|Name)Error: |object has no attribute|name '\w+' is not defined|object is not (?:subscriptable|callable|iterable)"
+                          r"|unsupported operand type|(?:index|indices) out of range|required positional argument|unexpected keyword argument")
+
+
+def _meant(error, plain) -> bool:
+    """`except KeyError:` answers a case somebody thought of ("There is no model yet."), and so does an error the module raises
+    itself; `except Exception` also catches what nobody thought of."""
+    last = traceback.extract_tb(error.__traceback__)[-1]
+    if (last.line or "").startswith("raise ") and not _LIBRARY.search(last.filename):
+        return True
+    if len(str(error)) > 3 and str(error)[:60] in plain:  # the learner reads "'model'" or "list index out of range"
+        return False
+    if ASKS.search(plain):  # "Train a forest first.", however the module found out that there is none
+        return True
+    frame = sys._getframe(2)
+    while frame is not None and frame is not error.__traceback__.tb_frame:
+        frame = frame.f_back
+    try:
+        tree = ast.parse("".join(linecache.getlines(frame.f_code.co_filename)))
+        around = [h for h in ast.walk(tree) if isinstance(h, ast.ExceptHandler) and h.lineno <= frame.f_lineno <= h.end_lineno]
+        named = ast.unparse(max(around, key=lambda h: h.lineno).type)
+    except Exception:  # a bare `except:`, or no source to read
+        return False
+    return any(kind.__name__ in named for kind in (*MISTAKES, LookupError))
 
 
 def _patch():
@@ -45,9 +72,10 @@ def _patch():
         if name == "text" and isinstance(value, str):
             plain = re.sub(r"<[^>]+>", "", value).replace("&#9888;", "").strip()
             texts.append(plain)
-            # "Train a forest first" answers the learner, however the module found out that there is none.
-            if isinstance(error, (*MISTAKES, UnsetValueError)) and (not ASKS.search(plain) or (str(error) and str(error)[:60] in plain)):
+            if isinstance(error, (*MISTAKES, UnsetValueError)) and not _meant(error, plain):
                 caught.append((type(error).__name__, str(error), traceback.extract_tb(error.__traceback__), plain))
+            elif not handling and _PYTHON_SAYS.search(plain):
+                caught.append(("", "", [], plain))
         if (name == "text" and isinstance(value, str) and value not in _shown and len(_shown) < 30
                 and (handling or _ERROR.search(value))):
             _shown.add(value)

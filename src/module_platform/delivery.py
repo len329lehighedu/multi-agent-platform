@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from .check_results import same_fault
 from .domain import RunEvent, RunRecord
 
 OPEN_LIMIT = 12
@@ -106,7 +107,7 @@ def open_points(failing: set[str], result: dict, known: dict, diagnosis: dict | 
     said = {str(p.get("test")): str(p.get("says") or "").strip() for p in (diagnosis or {}).get("open") or [] if isinstance(p, dict)}
     docs = {t["name"]: t.get("doc", "") for t in result.get("tests") or []}
     points = [{"test": name, "says": (said.get(name) or _described(name, known, docs))[:400], "before": name in before} for name in sorted(failing, key=lambda n: (n in before, n))]
-    points += [{"test": "", "says": fault[:400], "before": fault in before} for fault in result.get("app") or []]
+    points += [{"test": "", "says": fault[:400], "before": same_fault(fault) in before} for fault in result.get("app") or []]
     if not points:  # no test is named: a check of the whole module
         last = next((line.strip() for line in reversed(str(result.get("output", "")).splitlines()) if line.startswith("FAILED")), "")
         points = [{"test": "", "says": re.sub(r"^FAILED:?\s*", "", last)[:400] or "One of the module's checks does not pass yet.", "before": False}]

@@ -1065,7 +1065,7 @@ class TeamService:
             opened = {"passed": False}
         if opened and not opened["passed"]:
             found.add(NOT_OPENING)
-        if not found and DRAWN_FAIL in checks["output"] and CONTROLS_FAIL not in checks["output"]:
+        if not found and DRAWN_FAIL in checks["output"] and CONTROLS_FAIL not in checks["output"] and "columns of different lengths" not in checks["output"]:
             return set()  # it works; a plot that is hard to read is no reason to keep it from the team
         return found or {NOT_WORKING if CONTROLS_FAIL in checks["output"] else NOT_RUNNING}
 

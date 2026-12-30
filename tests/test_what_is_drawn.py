@@ -76,6 +76,41 @@ app(Predict=column(button("Run", lambda: note.update(text="Lock your guess first
         self.assertEqual(said["faults"], "")
         self.assertIn("'Guess' in the tab 'Predict', which waits for the learner, who reads: \"Lock your guess first, then run.\"", said["look"][0])
 
+    def test_a_result_that_comes_later_is_a_question(self):
+        said = self.opened("""
+s = ColumnDataSource(dict(x=[], y=[])); p = figure(title="Slow", **NAMED); p.line("x", "y", source=s); doc = curdoc()
+app(Fit=column(button("Fit", lambda: doc.add_next_tick_callback(lambda: s.update(data=dict(x=[1], y=[1])))), p))
+""")
+        self.assertEqual(said["faults"], "")
+        self.assertIn("still being computed", said["look"][0])
+
+    def test_what_the_checks_do_not_use_is_a_question(self):
+        said = self.opened("""
+def empty(title):
+    s = ColumnDataSource(dict(x=[], y=[])); p = figure(title=title, **NAMED); p.line("x", "y", source=s); return p
+runs = ColumnDataSource(dict(run=[1, 2])); runs.selected.on_change("indices", lambda attr, old, new: None)
+app(Play=column(Toggle(label="Play"), empty("Ball")), Pick=column(MultiChoice(title="Runs", options=["a"]), empty("Compared")), Row=column(table(runs, "run"), empty("One run")))
+""")
+        self.assertEqual(said["faults"], "")
+        for title in ("Ball", "Compared", "One run"):
+            self.assertIn(f"'{title}' in the tab", said["look"][0])
+
+    def test_the_order_of_the_buttons_and_a_plot_made_anew_are_no_fault(self):
+        said = self.opened("""
+runs, storage = ColumnDataSource(dict(run=[])), {}
+keep = button("Keep this run", lambda: runs.data.update(run=[1]) if storage else None)
+late = button("Save", lambda: saved.data.update(run=[1])); late.disabled = True; saved = ColumnDataSource(dict(run=[]))
+def fit():
+    storage["run"], late.disabled = 1, False
+    p = figure(title="Result", **NAMED); p.line(x, x); place.children = [p]
+place = column(figure(title="Result", **NAMED))
+def fresh():
+    p = figure(title="Fresh", **NAMED); p.line(x, x); return p
+app(Fit=column(keep, late, button("Fit", fit), place, table(runs, "run"), table(saved, "run")), Two=column(figure(title="Loading", **NAMED)))
+tabs = curdoc().roots[0]; tabs.on_change("active", lambda attr, old, new: tabs.tabs[1].update(child=fresh()) if new == 1 else None)
+""")
+        self.assertEqual((said["faults"], said["look"]), ("", []))
+
     def test_a_table_without_rows(self):
         body = """
 rows = ColumnDataSource(dict(run=[]))
@@ -112,17 +147,48 @@ def fit(): late.xaxis.axis_label, late.yaxis.axis_label, s.data = "x1", "x2", di
 app(Data=column(button("Fit", fit), names, board, off, late))
 """)
         self.assertEqual(quiet["faults"], "")
+        shared = self.opened("""
+a = figure(title="Fit", y_axis_label="y"); a.line(x, x); b = figure(title="Rest", x_range=a.x_range, **NAMED); b.line(x, x)
+tree = figure(title="Tree"); tree.line(x, x); tree.xaxis.ticker = []; tree.yaxis.major_label_text_alpha = 0
+app(Fit=column(a, b, tree))
+""")
+        self.assertEqual(shared["faults"], "")
+
+    def test_a_plot_made_at_every_press_is_named_once_and_untitled_ones_apart(self):
+        said = self.opened("""
+place = column()
+def draw():
+    p = figure(title="Result"); p.line(x, x); place.children = [p]
+draw()
+app(Fit=column(button("Fit", draw), button("Again", draw), place), Two=column(*[figure(renderers=[GlyphRenderer(data_source=ColumnDataSource(dict(x=[1], y=[1])), glyph=Scatter())]) for _ in "ab"]))
+""")
+        self.assertEqual([line.split(":")[1].split(" in ")[0] for line in said["each"]], [" 'Result'", " 'untitled plot 1'", " 'untitled plot 2'"])
 
     def test_a_fixed_range_that_hides_points(self):
         body = """
 p = figure(title="%s", y_range=(0, 1), **NAMED); p.%s([1, 2, 3], [.5, .6, %s]); app(Fit=p)
 """
-        self.one(self.opened(body % ("Yield", "scatter", "1.9")), "hides data points: 'Yield' in the tab 'Fit': 1 of 3 points, y from 0.5 to 1.9 on an axis from 0 to 1")
+        self.one(self.opened(body % ("Yield", "scatter", "1.9")), "hides data: 'Yield' in the tab 'Fit': 1 of 3 points, y from 0.5 to 1.9 on an axis from 0 to 1")
         self.assertEqual(self.opened(body % ("Yield", "scatter", "1"))["faults"], "")
         self.assertEqual(self.opened(body % ("Yield, zoomed in", "scatter", "1.9"))["faults"], "")
         line = self.opened(body % ("Tangent", "line", "1.9"))  # a curve that runs away is cut on purpose
         self.assertEqual(line["faults"], "")
-        self.assertIn("cuts a line: 'Tangent'", line["look"][0])
+        self.assertIn("leaves something out: 'Tangent'", line["look"][0])
+
+    def test_a_range_that_is_set_later_or_moved_by_the_learner(self):
+        said = self.opened("""
+p = figure(title="Errors", **NAMED); p.scatter([1, 2], [-3, 4]); p.y_range.start = 0
+bars = figure(title="Scores", y_range=(0, 1), **NAMED); bars.vbar(x=[1, 2], top=[.5, 1.7], width=.5)
+app(Fit=column(Div(text="Use the wheel to zoom."), p, bars))
+""")
+        self.one(said, "'Errors' in the tab 'Fit': 1 of 2 points, y from -3 to 4 on an axis from 0;", "'Scores' in the tab 'Fit': 1 of 2 bars, y from 0.5 to 1.7")
+        window = self.opened("""
+p = figure(title="Signal", x_range=(0, 2), **NAMED); p.scatter(x, x)
+until = Slider(title="Until", start=1, end=10, step=1, value=2); until.on_change("value", lambda attr, old, new: p.x_range.update(end=new))
+app(Fit=column(until, p))
+""")
+        self.assertEqual(window["faults"], "")
+        self.assertIn("'Signal'", window["look"][0])
 
     def test_two_series_in_nearly_one_colour(self):
         said = self.opened("""
@@ -136,7 +202,7 @@ p.line(x, x, color="#1f77b4", legend_label="model"); p.line(x, x + 1, color="#1f
 p.line(x, x + 2, color="#888888", legend_label="plus 2 sd"); p.line(x, x - 2, color="#888888", legend_label="minus 2 sd")
 p.line(x, x + 3, color="#c2185b", line_width=3, legend_label="chosen"); p.line(x, x + 4, color="#c2185b", legend_label="the others")
 p.scatter(x, x, color="#1f77b4", size=9, legend_label="training"); p.scatter(x, x, fill_color=None, line_color="#1f77b4", size=9, legend_label="wrong ones")
-p.scatter(x, x, color="#ff7f0e", size=9, legend_label="validation")
+p.scatter(x, x, color="#ff7f0e", size=9, legend_label="validation"); p.scatter(x, x, fill_color="#ff7f0e", line_color="black", size=9, legend_label="missed")
 app(Fit=p)
 """)
         self.assertEqual(quiet["faults"], "")
@@ -152,9 +218,24 @@ def fit():
 app(Fit=column(button("Fit", fit), status))
 """
         said = self.opened(body % ("storage['Support_ID']", "f'<b>Training failed: {error}</b>'"))
-        self.one(said, "Button 'Fit' in the tab 'Fit': the app catches a KeyError: 'Support_ID' (App.py, line", "and only writes \"Training failed: 'Support_ID'\"")
+        self.one(said, "Button 'Fit' in the tab 'Fit': KeyError: 'Support_ID' (App.py, line", "and it only writes \"Training failed: 'Support_ID'\"")
         self.assertEqual(self.opened(body % ("raise ValueError('n must be positive')", "str(error)"))["faults"], "")
         self.assertEqual(self.opened(body % ("storage['run']", "'Train a forest first.'"))["faults"], "")
+        self.assertEqual(self.opened(body % ("raise KeyError('no such substance')", "str(error)"))["faults"], "")
+        foreseen = body.replace("except Exception", "except KeyError")
+        self.assertEqual(self.opened(foreseen % ("storage['run']", "'There is no model yet.'"))["faults"], "")
+        self.one(self.opened(foreseen % ("storage['run']", "f'Error: {error}'")), "KeyError: 'run'")
+
+    def test_a_mistake_written_after_the_except_block(self):
+        said = self.opened("""
+status = Div(text="")
+def fit():
+    try: said = str(None.shape)
+    except Exception as error: said = f"Failed: {error}"
+    status.text = said
+app(Fit=column(button("Fit", fit), status))
+""")
+        self.one(said, "Button 'Fit' in the tab 'Fit': the app only writes \"Failed: 'NoneType' object has no attribute 'shape'\"")
 
     def test_a_control_that_breaks_once_there_is_a_model(self):
         body = """
@@ -196,6 +277,24 @@ class HandedOver(Module):
         self.assertFalse(ModuleBuilder._only_old_failures(builder, "run", {**result, "app": ["No axis title: 'New'"]}))
         self.assertTrue(ModuleBuilder._no_worse(result, ModuleBuilder._not_new(result)))  # a fix for the look is not undone for them
 
+    def test_an_older_fault_stays_one_when_lines_and_values_move(self):
+        """Else the change is blamed for it: a paid hunt, and a good fix for the look undone."""
+        before = {"passed": False, "output": "", "tests": [], "app": ["Slider 'n' set to 4: KeyError: 'a' (tabs/fit_tab.py, line 12, in draw: a)",
+                                                                      "Data points outside the plot: 'Yield': 1 of 3 points, y from 0.5 to 1.9 on an axis from 0 to 1"]}
+        after = {**before, "app": ["Slider 'n' set to 4: KeyError: 'a' (tabs/fit_tab.py, line 40, in draw: a)",
+                                   "Data points outside the plot: 'Yield': 2 of 3 points, y from -0.52 to 1.87 on an axis from 0 to 1"]}
+        self.assertEqual(failing_set(before), failing_set(after))
+        self.assertTrue(ModuleBuilder._no_worse(after, ModuleBuilder._not_new(before)))
+        self.assertTrue(all(p["before"] for p in delivery.open_points(set(), after, {}, None, set(failing_set(before)))))
+        self.assertFalse(ModuleBuilder._no_worse({**after, "app": [*after["app"], "No axis title: 'New 2'"]}, ModuleBuilder._not_new(before)))
+
+    def test_uneven_columns_are_not_hidden_by_an_older_fault(self):
+        older = run_checks(self.module(tests__test_a=PASSES, App=self.APP))
+        uneven = run_checks(self.module(tests__test_a=PASSES, App=self.APP + "s = ColumnDataSource(dict(x=[1], y=[1])); s.data['x'] = [1, 2]\n"))
+        self.assertFalse(ModuleBuilder._no_worse(uneven, ModuleBuilder._not_new(older)), uneven["output"])
+        with mock.patch.object(team, "opens", return_value={"passed": True}):
+            self.assertEqual(team.TeamService._failing(Path("nowhere"), uneven), {team.NOT_RUNNING})
+
     def test_it_can_be_shared(self):
         said = lambda output: team.TeamService._failing(Path("nowhere"), {"passed": False, "output": output, "tests": [{"name": "test_a", "where": "T", "status": "ok"}]})
         with mock.patch.object(team, "opens", return_value={"passed": True}):
@@ -218,7 +317,8 @@ wait = figure(title="Later", height=500, sizing_mode="stretch_width", **NAMED); 
 small = figure(title="Small", height=200, sizing_mode="stretch_width", **NAMED); small.line([], [])
 poor = column(plot("Covered", "top_right", legend_label="a"), buttons("Fit the model to the data"), names("absolute error in percent"), wait, note, sizing_mode="stretch_width")
 good = column(plot("Free corner", "top_left", legend_label="a"), buttons("Fit"), names("error"), small, sizing_mode="stretch_width")
-app(Good=good, Poor=poor)
+half = row(plot("Data"), figure(title="Result", height=300, sizing_mode="stretch_width", **NAMED), sizing_mode="stretch_width")
+app(Good=good, Poor=poor, Half=half)
 """
 
     def test_covered_points_cut_texts_and_an_empty_main_plot(self):
@@ -229,7 +329,7 @@ app(Good=good, Poor=poor)
             (module / "module_theme.py").write_text(design_kit.MODULE_THEME, encoding="utf-8")
             previews = PreviewManager()
             self.addCleanup(previews.stop_all)
-            measured = visual.capture(previews.start("p", module, Path(folder) / "logs")["url"], Path(folder) / "shots", ["Good", "Poor"])["layout"]
+            measured = visual.capture(previews.start("p", module, Path(folder) / "logs")["url"], Path(folder) / "shots", ["Good", "Poor", "Half"])["layout"]
         problems = visual.layout_problems(measured)
         self.assertEqual({p["where"] for p in problems}, {"tab Poor"}, problems)
         text = " ".join(p["problem"] for p in problems)

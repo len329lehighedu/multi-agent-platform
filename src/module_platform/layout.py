@@ -502,10 +502,14 @@ def tell(what, error, again=False):
 def hidden_mistakes(what):  # a callback that catches its own KeyError and writes "Training failed" passed every check
     for kind, message, frames, text in hook.caught:
         where = place(frames)
-        if where and (where, kind) not in told and len(faults) < 6:
-            told.add((where, kind))
-            faults.append(f"- {what}: the app catches a {kind}: {message[:200]} ({where}) and only writes {text[:120]!r}. That is a mistake in the code: repair its cause; "
-                          "what wrong input can cause is a ValueError.")
+        if len(faults) >= 6 or (where, kind or text[:60]) in told or not (where or not kind):
+            continue
+        told.add((where, kind or text[:60]))
+        if not kind:  # written after the `except` block had ended: only its words are left
+            faults.append(f"- {what}: the app only writes {text[:200]!r}. That is Python's message for a mistake in the code: find where it is caught and repair its cause.")
+            continue
+        faults.append(f"- {what}: {kind}: {message[:200]} ({where}), which the app catches, and it only writes {text[:120]!r}. Repair its cause. If it is a case the learner "
+                      "can bring about, test for it with an `if` before, and write what to do.")
     hook.caught.clear()
 
 def other(w):
@@ -538,7 +542,8 @@ hidden = {w.id for box in doc.select({"visible": False}) for w in box.select({"t
 
 def try_controls(seconds, after=""):
     started, every = time.monotonic(), []
-    for w in [w for kind in kinds for w in doc.select({"type": kind})]:
+    drawn.ranges(doc)
+    for w in [w for kind in kinds for w in in_order(doc, kind)]:
         name = "active" if hasattr(w, "active") else "value"
         try:
             every.append((w, name, getattr(w, name)))
@@ -562,8 +567,10 @@ def try_controls(seconds, after=""):
             trying[:] = [what, spent()]
             set_to(w, name, value)
             slow()
-            for title, page in waiting():  # it may show something with another setting
-                drawn.fill(title, page)
+            drawn.ranges(doc)
+            for panel in panels:  # it may show something with another setting
+                if panel.title in drawn.pressed and drawn.empty_in(panel.title):
+                    drawn.fill(panel.title, panel.child)
             set_to(w, name, old)
         except Exception as error:
             trying.clear()
@@ -578,13 +585,12 @@ def try_controls(seconds, after=""):
 
 # What the plots and tables of each tab show is noted on the way (foundry_drawn): as the tab opens and after each of its buttons.
 import sitecustomize as hook
-from foundry_drawn import Look
+from foundry_drawn import Look, in_order
 from bokeh.events import ButtonClick
 from bokeh.models import Button, Tabs
 drawn = Look({name: f"tabs/{stem}_tab.py" for stem, name in sys.modules["module_tabs"].find_tabs()} if hasattr(sys.modules.get("module_tabs"), "find_tabs") else {})
 tabs = next(iter(sorted(doc.select({"type": Tabs}), key=lambda t: -len(t.tabs))), None)
-panels = [(panel.title, panel.child) for panel in tabs.tabs] if tabs else []
-waiting = lambda: [(title, page) for title, page in panels if title in drawn.pressed and drawn.empty_in(title)]
+panels = list(tabs.tabs) if tabs else []  # not their contents: a tab may get new ones when it opens
 hidden_mistakes("Opening the app")
 try_controls(SECONDS)
 
@@ -594,24 +600,36 @@ trying.clear()
 watch.cancel()
 step("the tabs one after another")
 watch = at_most(3 * SECONDS)
-busy, opened, pressed = lambda: threading.active_count() + len(doc.session_callbacks), set(), False
-before = busy()
+opened, pressed, before = set(), False, {*threading.enumerate(), *doc.session_callbacks}
+later = lambda: bool({*threading.enumerate(), *doc.session_callbacks} - before)  # which ones, not how many: a stopped timer may still be counted
 
 def go_to(at, after=""):
-    title, page = panels[at]
+    title = panels[at].title
     try:
         tabs.set_from_json("active", at)
-        (drawn.fill if at in opened else drawn.look)(title, page)
+        if at not in opened:
+            drawn.look(title, panels[at].child)
+        elif drawn.empty_in(title):
+            drawn.fill(title, panels[at].child)
         opened.add(at)
     except Exception as error:
         tell(f"Tab '{title}', opened{after}", error)
     hidden_mistakes(f"Tab '{title}', opened{after}")
 
-for at, (title, page) in enumerate(panels):
+undoes = lambda button: bool(re.search("reset|clear|delete|remove", str(button.label), re.I))
+
+def to_press(panel):
+    # Reset and Clear first: what the other buttons made is there for the look, and for the controls below.
+    yield from sorted(in_order(panel.child, Button), key=lambda button: not undoes(button))
+    rest = [button for button in in_order(panel.child, Button) if not undoes(button)]
+    if len(rest) > 1 and not stopped and drawn.empty_in(panel.title):  # "Keep this run" may stand before "Run", or be enabled by it
+        yield from rest
+
+for at, panel in enumerate(panels):
+    title = panel.title
     hook.texts.clear()
     answers, stopped = [], False
-    # Reset and Clear first: what the other buttons made is there for the look, and for the controls below.
-    for button in sorted(page.select({"type": Button}), key=lambda b: not re.search("reset|clear|delete|remove", str(b.label), re.I)):
+    for button in to_press(panel):
         if button.disabled or button.id in hidden or not button._event_callbacks.get("button_click"):
             continue
         what = f"Button '{button.label}' in the tab '{title}'"
@@ -625,18 +643,19 @@ for at, (title, page) in enumerate(panels):
         pressed = True
         hidden_mistakes(what)
         answers += hook.texts
-        drawn.look(title, page, pressed=True)
+        drawn.look(title, panel.child, pressed=True)
         came = ""
         for to in [to for to in range(len(panels)) if to != at]:
             go_to(to, f" after '{button.label}' in the tab '{title}'{came}")
-            came = f" and the tab '{panels[to][0]}'"
+            came = f" and the tab '{panels[to].title}'"
         hook.texts.clear()
     if not stopped:
-        drawn.all_pressed(title, page, answers, busy() > before)
+        drawn.all_pressed(title, panel.child, answers, later())
 
 if not pressed:  # the first tab last: it is open already, and nothing happens when it is opened
     for at in [*range(1, len(panels)), 0][:len(panels)]:
         go_to(at)
+drawn.walked = True
 
 # A slider that worked while there was no model can stop once there is one: each control again, on the app as the buttons left it.
 watch.cancel()
@@ -644,6 +663,7 @@ step("the controls after the buttons")
 watch = at_most(SECONDS)
 if pressed:
     try_controls(SECONDS / 2, ", after the buttons were pressed")
+watch.cancel()
 leave()
 """.replace("CONTROLS_FAIL", CONTROLS_FAIL).replace("DRAWN_FAIL", DRAWN_FAIL).replace("FAULT_LINE", FAULT_LINE).replace("LOOK_LINE", LOOK_LINE)
 
