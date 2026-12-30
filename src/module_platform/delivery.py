@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from .artifacts import tests_of_cases
 from .check_results import same_fault
 from .domain import RunEvent, RunRecord
 
@@ -94,7 +95,9 @@ def standing(runs: list[RunRecord]) -> list[dict]:
     undone = False  # passing over the work the person undid, back to where it was asked for
     edit = next((e for e in reversed(events) if e.type in ("file.edited", "file.edit_reverted", "build.completed", "revision.completed")), None)
     fails = edit is not None and edit.type.startswith("file.") and edit.data.get("checks_passed") is False
-    broken = [{"test": "", "says": f"The checks fail since {edit.data.get('path')} was edited by hand.", "before": False}] if fails else []
+    unread = edit.data.get("app") or [] if fails else []  # the module works, and these plots are hard to read, perhaps since long before the edit
+    broken = ([{"test": "", "says": fault[:400], "before": False} for fault in unread]
+              or [{"test": "", "says": f"The checks fail since {edit.data.get('path')} was edited by hand.", "before": False}]) if fails else []
     for event in reversed(events):
         if event.type == "build.undone":
             undone = True
@@ -104,8 +107,9 @@ def standing(runs: list[RunRecord]) -> list[dict]:
             break
         elif event.type in ("build.completed", "revision.completed"):
             points = event.data.get("open") or []
-            if edit is not None and edit.type.startswith("file.") and not fails:  # every check passes since: only what no check shows is left
+            if edit is not None and edit.type.startswith("file.") and (not fails or unread):  # every test passes since: only what no test shows is left
                 points = [point for point in points if not point.get("test")]
+                points += [point for point in broken if same_fault(point["says"]) not in {same_fault(p["says"]) for p in points}]
             return points or broken
     return broken
 
@@ -146,12 +150,11 @@ def _words(test: str) -> str:
 
 def _described(test: str, known: dict, docs: dict) -> str:
     """What a test checks, from the plan, when no agent has said what is wrong."""
-    named = lambda stem: test == stem or test.startswith(f"{stem}_")
-    stem = lambda id_: "test_" + re.sub(r"[^a-z0-9]+", "_", str(id_).lower()).strip("_")
-    for item, key in [*((c, "statement") for c in known.get("task_spec", {}).get("acceptance_criteria", [])),
-                      *((c, "description") for c in (known.get("test_plan") or {}).get("cases", []))]:
-        if named(stem(item.get("id"))) and item.get(key):
-            return f"This does not hold yet: {str(item[key]).strip()}"
+    for items, key in ((known.get("task_spec", {}).get("acceptance_criteria", []), "statement"), ((known.get("test_plan") or {}).get("cases", []), "description")):
+        items = [item for item in items if item.get("id") and item.get(key)]
+        of = tests_of_cases(items, {test: docs.get(test, "")})
+        if mine := next((item for item in items if of[item["id"]]), None):
+            return f"This does not hold yet: {str(mine[key]).strip()}"
     return f"This check fails: {docs.get(test) or _words(test)}"
 
 

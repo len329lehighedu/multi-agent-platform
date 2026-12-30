@@ -44,14 +44,14 @@ from . import usable
 from . import visual
 from .activity import PLATFORM
 from .artifacts import case_test_name
-from .check_results import (_counts, _tail, _timeout_report, another_tab, app_faults, drawn_numbers, failing_names, failing_set, failure_digest, opens, other_seeds, rerun_alone, run_checks, same_fault,  # noqa: F401
+from .check_results import (_counts, _tail, _timeout_report, another_tab, app_faults, drawn_numbers, failing_names, failing_set, failure_digest, opens, other_seeds, rerun_alone, run_checks, same_fault, works,  # noqa: F401
                             slow_stack, slow_tests, test_results, TESTS_READ)
 from .domain import Message, Refused, RunEvent, RunRecord, RunStage, RunStatus
 from .environment import LIBRARY_PATH, UTF8_ENV, UTF8_TEXT, module_env, module_environment_note
 from .providers.base import ModelRequest, ModelResponse, ProviderError, _fix_escapes
 from .shared_files import ModuleChanged
 from .visual import layout_problems, layout_questions, raw_formulas
-from .workbench import SKIPPED, TOOLS, Workbench
+from .workbench import TOOLS, Workbench, copied
 from .workspaces import (Baseline, Snapshot, file_index, fingerprint, importers, module_files, provided_files, provided_files_note,
                          related_files)
 from .workflow import MANAGER, PLANNED_FROM, ArtifactRejected, PlanningWorkflow, StoppedByUser, _add_usage, condense, parse_agent_reply
@@ -364,7 +364,7 @@ class ModuleBuilder:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8", newline="\n")  # LF on Windows too: teammates share these files
             result = self._run_checks(module)
-            self._record_edit(run, "file.edited", {"path": path, "by": author, "edit": edit, "checks_passed": result["passed"]})
+            self._record_edit(run, "file.edited", {"path": path, "by": author, "edit": edit, **_verdict(result)})
             return {"saved": True, "path": path, "edit": edit, "hash": fingerprint(target), "checks": result}
         finally:
             self._release_project(run.project_id)
@@ -389,7 +389,7 @@ class ModuleBuilder:
                 raise ValueError("the file changed after this edit, so it cannot be reverted safely")
             snapshot.restore(module)
             result = self._run_checks(module)
-            self._record_edit(run, "file.edit_reverted", {"edit": edit, "path": meta["path"], "checks_passed": result["passed"]})
+            self._record_edit(run, "file.edit_reverted", {"edit": edit, "path": meta["path"], **_verdict(result)})
             return {"reverted": True, "checks": result}
         finally:
             self._release_project(run.project_id)
@@ -622,8 +622,11 @@ class ModuleBuilder:
             self._ask_criterion(run_id, result["question"], label)
             return
         if handed and not result["passed"]:  # it opened before this press: whatever this try did, the person must not end up with less
-            names, told = set().union(*failing_names(result)), {line[:400] for line in unfinished}
-            if len(names) > sum(p.get("says") not in told for p in failure.data.get("open") or []) or not self._opens(module):
+            told, listed = {line[:400] for line in unfinished}, {same_fault(f[:400]) for e in run.events if e.type == "build.checks" for f in e.data.get("app") or []}
+            # Counted against what these checks can show: not what the browser or the Project Manager found.
+            earlier = [p for p in failure.data.get("open") or [] if p.get("says") not in told]
+            seen = sum(bool(p.get("test")) or same_fault(p.get("says") or "") in listed for p in earlier) or len(earlier)
+            if len(set().union(*failing_names(result)) | app_faults(result)) > seen or not self._opens(module):
                 self._restore(self.store.get(run_id), "this try left more open than before")
                 self._say(run_id, "This try did not make it better, so the module is as it was before it.")
                 result = {**self._checked(module, known, run_id=run_id), **{k: result[k] for k in ("diagnosed", "halted") if k in result}}
@@ -1046,41 +1049,41 @@ class ModuleBuilder:
                                 else "The module does not open yet after the automatic repairs. The files are kept; keep going and the Builder picks up from here with its diagnosis.",
                                 rolled_back=feature)
             return
-        tied = not points
-        if points:
-            left = self._not_connected(run_id, module)
-        else:
+        tied = works(checks_result)
+        if tied:
             checks_result, left, _ = self._tie_ends(run_id, module, known, checks_result, label, self.store.get(run_id).goal)
+        else:
+            left = self._not_connected(run_id, module)
         checks_result, seen, faults = self._visual_check(run_id, module, known, checks_result)
-        if points:  # a fix for the look may have settled one of them
-            names = set().union(*failing_names(checks_result))
-            still = {same_fault(fault[:400]) for fault in checks_result.get("app") or []}
-            points = [p for p in points if not checks_result["passed"] and (p["test"] in names if p["test"] else not still or same_fault(p["says"]) in still)]
-        points += [{"test": "", "says": f"{str(i.get('where') or 'The page')}: {i.get('problem', '')}"[:400], "before": False} for i in faults][:6]
         files = [f["path"] for f in self.list_files(self.store.get(run_id))]
         qa = self._verify_healing(run_id, known, checks_result, files)
-        if checks_result["passed"] and (found := self._serious(run_id, qa)) and self._repairs_cost(run_id) < REPAIR_USD:
+        if works(checks_result) and (found := self._serious(run_id, qa)) and self._repairs_cost(run_id) < REPAIR_USD:
             # Tests that pass do not show everything: what the Tester found besides goes to the Builder once, and the Tester looks again.
             mended, more, changed = self._finish_once(run_id, module, known, checks_result, f"{label} repair", self.store.get(run_id).goal, defects=found)
             if changed:
                 checks_result, left = mended, left + more if tied else more
                 files = [f["path"] for f in self.list_files(self.store.get(run_id))]
                 qa = self._verify_healing(run_id, known, checks_result, files) or qa
-        gaps = self._gaps(known, qa) if not points else []
+        gaps = self._gaps(known, qa) if tied and not faults and self._repairs_cost(run_id) < REPAIR_USD else []
         if gaps:
             # The Tester found planned cases no test exercises: the Builder writes those tests, then the Tester looks again.
-            closed = self._close_gaps(run_id, module, known, gaps)
+            closed = self._close_gaps(run_id, module, known, gaps, settled=self._not_new(checks_result))
             if closed:
                 checks_result = closed
                 files = [f["path"] for f in self.list_files(self.store.get(run_id))]
                 qa = self._verify_healing(run_id, known, checks_result, files) or qa
-        left += self._serious(run_id, qa, known) if checks_result["passed"] else []
+        left += self._serious(run_id, qa, known) if works(checks_result) else []
+        if points:  # a later step may have settled one of them
+            names = set().union(*failing_names(checks_result))
+            still = {same_fault(fault[:400]) for fault in checks_result.get("app") or []}
+            points = [p for p in points if not checks_result["passed"] and (p["test"] in names if p["test"] else not still or same_fault(p["says"]) in still)]
+        points += [{"test": "", "says": f"{str(i.get('where') or 'The page')}: {i.get('problem', '')}"[:400], "before": False} for i in faults][:6]
         points += self._as_points(left, points)
         points += self._still_foreign(run_id, module)
         self._note_for_the_team(run_id, module)
         run = self.store.get(run_id)
         version = self._version(run)
-        text = checks.render_build_summary(known["task_spec"], {**qa, "defects": delivery.defects(run, qa)} if qa else None, files, checks_result, version, len(points))
+        text = checks.render_build_summary(known["task_spec"], {**qa, "defects": delivery.defects(run, qa)} if qa else None, files, {**checks_result, "hard_to_read": works(checks_result)}, version, len(points))
         if points:
             text = delivery.render("The feature" if feature else "The module", points, _counts(checks_result.get("tests", [])),
                                    str(checks_result.get("halted") or "")) + "\n\n" + text
@@ -1126,7 +1129,7 @@ class ModuleBuilder:
                 raise result["halted"]
             return None
         before, names = self._failed_before(run_id), set().union(*failing_names(result))
-        if not self._only_old_failures(run_id, result):
+        if not works(result) and not self._only_old_failures(run_id, result):  # a plot that is hard to read says itself what is wrong
             self._diagnose(run_id, module, known, result, label)
         run = self.store.get(run_id)
         start = self._work_start(run)
@@ -1233,7 +1236,9 @@ class ModuleBuilder:
         """What the work leaves open, finished in at most FINISHES rounds: the Project Manager looks at the code again after each."""
         files: list[dict] = []
         self._refused.pop(run_id, None)
-        for _round in range(FINISHES):
+        for turn in range(FINISHES):
+            if turn and self._repairs_cost(run_id) >= REPAIR_USD:
+                break
             before = self._refused.get(run_id)
             result, left, more = self._finish_once(run_id, module, known, result, label, request)
             files += more
@@ -1250,9 +1255,13 @@ class ModuleBuilder:
         one: it stopped other people's work at the moment they combined it (2026-12-27). It is corrected here, by whoever wrote
         it; when that does not work out, the test stays and the summary names it."""
         run, start = self.store.get(run_id), self._work_start(self.store.get(run_id))
-        written = {path for e in run.events if e.type == "build.files_written" and (start is None or e.sequence > start.sequence) for path in e.data.get("files") or [] if path.startswith("tests/")}
+        wrote = {path: e.sequence for e in run.events if e.type == "build.files_written" and (start is None or e.sequence > start.sequence) for path in e.data.get("files") or [] if path.startswith("tests/")}
+        # One that could not be corrected is not paid for again, unless its file was written since.
+        tried = {name: e.sequence for e in run.events if e.type == "tests.whole_module" and e.data.get("left") for name in e.data["tests"]}
+        written, settled = set(wrote), self._not_new(result)
+        fresh = [t for t in result.get("tests") or [] if tried.get(t["name"], 0) <= wrote.get(f"tests/{str(t.get('where', '')).split('.')[0]}.py", 0)]
         try:
-            found = another_tab(module, result.get("tests") or [], written) if result["passed"] and written else {}
+            found = another_tab(module, fresh, written) if works(result) and written and self._repairs_cost(run_id) < REPAIR_USD else {}
         except Exception:  # an extra look: a module that cannot be copied is not worse for it
             found = {}
         if not found:
@@ -1265,19 +1274,19 @@ class ModuleBuilder:
         self._handoff(run_id, "builder", f"Correct {len(names)} test(s) that fail as soon as a teammate adds a tab.")
         self._step_snapshot(run).begin({"why": "tests about the whole module"})
         try:
-            after, fix = self._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, f"{label}: a teammate's tab", hint=why,
-                                                result={**result, **found, "passed": False, "output": f"{why}\n\n{found['output']}"})
+            after, fix = self._check_and_repair(run_id, module, known, {"files": [], "notes": ""}, f"{label}: a teammate's tab", hint=why, settled=settled,
+                                                result={**result, **found, "passed": False, "with_tab": True})
         except Exception as error:  # the work itself passes: whatever goes wrong here, it stands
             after, fix = {"passed": False, "output": str(error)}, {"files": []}
         try:  # the module's own tests pass without the tab whatever was done: only a second look with it shows that they are corrected
-            again = another_tab(module, after.get("tests") or [], written | {f["path"] for f in fix["files"]}) if after["passed"] else {}
+            again = another_tab(module, after.get("tests") or [], written | {f["path"] for f in fix["files"]}) if self._no_worse(after, settled) else {}
         except Exception:
             again = {}
         if again:
             after = {"passed": False, "output": again["output"]}
         if self.store.get(run_id).stage == RunStage.REPAIR:
             self._stage(run_id, RunStage.QA, "tests about the whole module checked")
-        if not after["passed"]:
+        if not self._no_worse(after, settled):
             self._restore(self.store.get(run_id), "the tests about the whole module could not be corrected", step=True)
             self._emit(run_id, "tests.whole_module", {"tests": names, "left": True})
             return result, []
@@ -1331,7 +1340,8 @@ class ModuleBuilder:
         if not found and not said:
             return result, [], []
         self._emit(run_id, "change.unfinished", {"label": label, "found": found, "said": said})
-        self._handoff(run_id, "builder", f"Finish what {label} left unconnected ({len(found) + len(said)}).")
+        count = len(found) + len(said)
+        self._handoff(run_id, "builder", f"Finish what {label} left unconnected ({count})." if defects is None else f"Correct {count} mistake(s) the Tester found.")
         run = self.store.get(run_id)
         snapshot = self._step_snapshot(run)
         snapshot.begin({"why": "unfinished parts"})
@@ -1339,31 +1349,35 @@ class ModuleBuilder:
         missing = "\n".join(f"- {text}" for text in found + said)
         # The files that name each other's data: the reader, the tabs and engine files the Builder mentions, and what it picks.
         must = {path for path in existing if path.endswith(".py") and re.search(rf"(?<![\w/]){re.escape(path)}\b", missing)}
-        step = {"files": []}
+        step, settled = {"files": []}, self._not_new(result)
+        task = ("Your change is written and the tests pass, but these parts are not there or not connected yet, so "
+                f"what the user asked for does not fully work:\n{missing}\n\nYour task: add or connect each one with the smallest edit, in the file that has "
+                "the data or uses the setting. Do not remove the control or the feature, and do not hide the gap behind a default or an "
+                "error message. A control that is gone comes back beside the new ones, with its title and what it did, unless what the user "
+                "asked for says to remove or replace it. ") if defects is None else (
+                f"The module is written and its tests pass, but the Tester found these mistakes in it:\n{missing}\n\nYour task: correct each one with the "
+                "smallest edit, where the wrong value or behaviour comes from. ")
         try:
             context = (self._design_context(run, known, condensed=True) + "\n\nCurrent module files:\n"
                        + self._read_for(run_id, module, existing, known, f"Finish this change: {request}\nStill missing:\n{missing}", must=must)
-                       + f"\n\nThe user asked for:\n{request}\n\nYour change is written and the tests pass, but these parts are not there or not connected yet, so "
-                         f"what the user asked for does not fully work:\n{missing}\n\nYour task: add or connect each one with the smallest edit, in the file that has "
-                         "the data or uses the setting. Do not remove the control or the feature, and do not hide the gap behind a default or an "
-                         "error message. A control that is gone comes back beside the new ones, with its title and what it did, unless what the user "
-                         "asked for says to remove or replace it. " + FLOW_TEST + " Reply in English with the JSON object described in your instructions.")
+                       + f"\n\nThe user asked for:\n{request}\n\n{task}" + FLOW_TEST + " Reply in English with the JSON object described in your instructions.")
             step = self._builder(run_id, f"{label}: finish", context, known, initial=False, existing=existing, kind="finish")
             after, answer = result, step["notes"]
             if not step["files"] and not step.get("delete"):  # the Builder found nothing to add: what is there stands, and what it says is open
                 self._left[run_id] = step["unfinished"]
             else:
                 self._apply(run_id, module, step, f"{label}: finish")
-                after, step = self._check_and_repair(run_id, module, known, step, f"{label}: finish", hint=(
-                    "The module passed before this step, which connects parts an earlier step left unconnected:\n" + missing
-                    + "\nIf a new test fails, it most likely shows that the connection is still missing: fix the code."))
-            if defects is not None and step["files"] and after["passed"] and (broke := self._newly_broken(run_id, module, known)):
+                after, step = self._check_and_repair(run_id, module, known, step, f"{label}: finish", settled=settled, hint=(
+                    ("The module passed before this step, which connects parts an earlier step left unconnected:\n" if defects is None else
+                     "The module passed before this step, which corrects mistakes the Tester found:\n") + missing
+                    + "\nIf a new test fails, it most likely shows that the code is not right yet: fix the code."))
+            if defects is not None and step["files"] and self._no_worse(after, settled) and (broke := self._newly_broken(run_id, module, known)):
                 after = {"passed": False, "output": broke}
         except Exception as error:  # the change itself passes: whatever goes wrong here, it stands and the developer is told
             after = {"passed": False, "output": str(error)}
         if self.store.get(run_id).stage == RunStage.REPAIR:
             self._stage(run_id, RunStage.QA, f"{label}: finish checked")
-        if after["passed"]:
+        if fine := self._no_worse(after, settled):
             snapshot.clear()
             left = still_open() + self._left.pop(run_id, [])
             left += [text for text in usable.still_open(said, module) if text not in left]
@@ -1372,10 +1386,10 @@ class ModuleBuilder:
                 left += [text for text in self._refused[run_id] if text not in left]
             result, files = after, step["files"]
         else:
-            self._restore(self.store.get(run_id), "the unfinished parts could not be connected", step=True)
+            self._restore(self.store.get(run_id), "the unfinished parts could not be connected" if defects is None else "the Tester's findings could not be corrected", step=True)
             left, files = [line for line in found if line not in dropped()] + said, []  # the summary names those itself
         self._left.pop(run_id, None)
-        self._emit(run_id, "change.finished", {"label": label, "passed": after["passed"], "files": [f["path"] for f in files], "left": left})
+        self._emit(run_id, "change.finished", {"label": label, "passed": fine, "files": [f["path"] for f in files], "left": left})
         return result, left, files
 
     def _newly_broken(self, run_id: str, module: Path, known: dict) -> str:
@@ -1417,9 +1431,9 @@ class ModuleBuilder:
             path.startswith(("engine/", "tabs/")) and path.endswith(".py") and not drawn.only_look(text(kept.folder / "files" / path), text(module / path), page=path.startswith("tabs/"))
             for path in kept.changed(module))
 
-    def _close_gaps(self, run_id: str, module: Path, known: dict, gaps: list[str], request: str = "") -> dict | None:
+    def _close_gaps(self, run_id: str, module: Path, known: dict, gaps: list[str], request: str = "", settled: set[str] = frozenset()) -> dict | None:
         """The Builder writes tests for planned cases nothing exercises, or one for the change the user asked for (`request`); checks and
-        repairs follow. Returns the new checks result, or None (the module is put back as it was) when the new tests cannot be made to pass."""
+        repairs follow (`settled`: what was open before). Returns the new checks result, or None (the module is put back as it was) when the new tests cannot be made to pass."""
         run = self.store.get(run_id)
         self._emit(run_id, "qa.gaps", {"cases": gaps})
         self._handoff(run_id, "builder", "Write a test for the change." if request else f"Write tests for {len(gaps)} planned case(s) no test exercises yet.")
@@ -1443,14 +1457,14 @@ class ModuleBuilder:
             if not fix["files"]:
                 raise ArtifactRejected("no test files in the answer")
             self._apply(run_id, module, fix, "test gaps")
-            result, _ = self._check_and_repair(run_id, module, known, fix, "test gaps", hint=(
+            result, _ = self._check_and_repair(run_id, module, known, fix, "test gaps", settled=settled, hint=(
                 "These failures come from new tests; the module passed before them. If a new test shows a real defect, "
                 "fix the code; if the test is wrong, fix the test."))
         except Exception as error:  # extra coverage: whatever goes wrong here, the passing build stands
             result, fix = {"passed": False, "output": str(error)}, {"files": []}
         if self.store.get(run_id).stage == RunStage.REPAIR:
             self._stage(run_id, RunStage.QA, "test gaps checked")
-        if not result["passed"]:
+        if not self._no_worse(result, settled):
             self._restore(self.store.get(run_id), "the new tests could not be made to pass", step=True)
             self._emit(run_id, "qa.gaps_closed", {"passed": False, "files": [f["path"] for f in fix["files"]]})
             return None
@@ -1565,20 +1579,21 @@ class ModuleBuilder:
         if code(f["path"] for f in file_set["files"]) and snapshot.active and not self._undo_snapshot(run).active and not snapshot.changed(module):
             self._revision_failed(run_id, number, "the repairs put everything back to how it was, so nothing in the module changed", continued)
             return
-        if points:
-            left = self._not_connected(run_id, module)
-        else:
+        if tied := works(result):
             asked = next((e.data.get("request", "") for e in reversed(run.events) if e.type == "revision.requested"), "")
             result, left, more = self._tie_ends(run_id, module, known, result, label, asked)
             file_set = {**file_set, "files": file_set["files"] + more}
+            points = [] if result["passed"] else points
+        else:
+            left = self._not_connected(run_id, module)
         if run.kind == "module" and "task_spec" in known and not any(e.type == "build.completed" for e in run.events):
             # The first time this module is whole: it gets the browser, the Designer and the Tester, like any first build.
             self._emit(run_id, "revision.completed", {"number": number, "files": sorted({f["path"] for f in file_set["files"]}), "checks_passed": result["passed"]})
             self._left[run_id] = left
             self._finish_build(run_id, module, known, result, False, False, label=label)
             return
-        if not points and not left and not result.get("untested") and self._wants_a_test(run, module, [f["path"] for f in file_set["files"]]):
-            if closed := self._close_gaps(run_id, module, known, [], request=asked):
+        if tied and not left and not result.get("untested") and self._wants_a_test(run, module, [f["path"] for f in file_set["files"]]):
+            if closed := self._close_gaps(run_id, module, known, [], request=asked, settled=self._not_new(result)):
                 result = closed
                 file_set = {**file_set, "files": file_set["files"] + [{"path": p} for p in self._change_snapshot(run).changed(module)]}
         points += [{"test": "", "says": f"{fault['where']}: {fault['problem']}"[:400], "before": False} for fault in self._browser_faults(run_id, module, known)]
@@ -1725,12 +1740,12 @@ class ModuleBuilder:
         return {**fix, "worked": True}
 
     def _repairs_cost(self, run_id: str) -> float:
-        """What repairs, diagnoses and rulings have cost since the user last asked for something or pressed a button."""
+        """What repairs, finishing steps, fixes for the look, diagnoses and rulings have cost since the user last asked for something or pressed a button."""
         cost = 0.0
         for event in reversed(self.store.get(run_id).events):
             if event.type in ("plan.approved", "revision.requested", "criterion.answered") or (event.type == "build.continued" and not event.data.get("auto")):
                 break
-            if event.type == "agent.completed" and re.search(r"repair|diagnosis|test change", str(event.data.get("step"))):
+            if event.type == "agent.completed" and re.search(r"repair|diagnosis|test change|finish|visual fix|plot change|test gaps", str(event.data.get("step"))):
                 cost += (event.data.get("usage") or {}).get("cost_usd") or 0
         return cost
 
@@ -1745,9 +1760,14 @@ class ModuleBuilder:
         return app_faults(last.data) if last and last.type == "checks.before" else set()
 
     def _only_old_failures(self, run_id: str, result: dict) -> bool:
-        """What still fails failed before the work began: worth one repair in passing, not a hunt."""
+        """What still fails failed before the work began: a failing test is worth one repair in passing, not a hunt."""
         names, faults = set().union(*failing_names(result)), app_faults(result)
         return bool(names or faults) and names <= self._failed_before(run_id) and faults <= self._faults_before(run_id)
+
+    def _sent_back(self, run_id: str) -> bool:
+        """The person pressed Fix these on what is open: then also what was there before the work."""
+        start = self._work_start(run := self.store.get(run_id))
+        return any(e.type == "build.continued" and not e.data.get("auto") and (start is None or e.sequence > start.sequence) for e in run.events)
 
     @staticmethod
     def _no_worse(result: dict, settled: set[str]) -> bool:
@@ -2022,7 +2042,7 @@ class ModuleBuilder:
     def _keep_fixing(self, run_id: str, module: Path, known: dict, result: dict, file_set: dict, label: str,
                      allow_question: bool = False) -> tuple[dict, dict]:
         """Tests still failing after the repair rounds: diagnose why, then repair again with that diagnosis, up to
-        AUTO_CONTINUES times, before the run is reported as failed. Stops early when the diagnosis says the request
+        AUTO_CONTINUES times, before the run is reported as failed. Not for a plot that is hard to read: the repair rounds were its chance. Stops early when the diagnosis says the request
         itself cannot be met as written (only the developer can change that)."""
         # A person who presses Keep going gets one more diagnosis, by the strong model and told what was tried: the same
         # three rounds from the start, four presses in a row, cost $2.40 and changed nothing (live, 2026-12-28).
@@ -2030,7 +2050,7 @@ class ModuleBuilder:
         attempt, limit, seen, pending = 0, 1 if "(continued" in label else AUTO_CONTINUES, {failing_set(result)}, None
         while attempt < limit:
             attempt += 1
-            if result.get("passed") or result.get("question") or result.get("halted") or self._repairs_cost(run_id) >= REPAIR_USD or self._only_old_failures(run_id, result):
+            if works(result) or result.get("question") or result.get("halted") or self._repairs_cost(run_id) >= REPAIR_USD or self._only_old_failures(run_id, result):
                 break
             if result.get("partial"):  # the diagnosis must know what else the repairs broke
                 result = self._whole(run_id, module, known, result, label)
@@ -2470,8 +2490,10 @@ class ModuleBuilder:
                 proposal = self._criterion_proposal(run_id, module, known, result)
                 if proposal:
                     return {**result, "question": proposal}, file_set
-            if round_number == MAX_REPAIRS or self._repairs_cost(run_id) >= REPAIR_USD or (round_number and self._only_old_failures(run_id, result)):
+            if round_number == MAX_REPAIRS or self._repairs_cost(run_id) >= REPAIR_USD:
                 break
+            if (round_number or (works(result) and not self._sent_back(run_id))) and self._only_old_failures(run_id, result):
+                break  # a plot that was hard to read before is listed: repairing it unasked changes what nobody asked about
             self._stage(run_id, RunStage.REPAIR, f"{label}: repair round {round_number + 1}")
             existing = {f["path"] for f in self.list_files(self.store.get(run_id))}
             before = self._failed_before(run_id)
@@ -2755,7 +2777,8 @@ class ModuleBuilder:
         if not result["passed"]:  # remembered for the round in which everything else passes
             owed = sorted(((failed & skipped) | gone) - excused)
             return {**result, "must_run": owed} if owed else result
-        planned = {name for name in skipped if name.startswith(tuple(f"{stem}_" for stem in planned_tests(known))) or name in planned_tests(known)}
+        docs = {t["name"]: t.get("doc", "") for t in tests if t["name"] in skipped}
+        planned = {name for cases in planned_cases(known) for named in checks.tests_of_cases(cases, docs).values() for name in named}
         missing = sorted((planned | (failed & skipped) | gone) - excused)
         if not missing:
             return result
@@ -2779,7 +2802,8 @@ class ModuleBuilder:
         fixed: list[str] = []
         designer_issues: list[dict] = []
         pending: dict | None = None
-        singly = False
+        singly, unread = False, False
+        known_faults = lambda: [{"problem": fault} for fault in checks_result.get("app") or []]
 
         def look() -> dict:
             try:
@@ -2823,21 +2847,22 @@ class ModuleBuilder:
                 self._step_snapshot(self.store.get(run_id)).clear()
                 pending = None
             found = self._seen_by_code(module, shots)
-            if round_number > VISUAL_ROUNDS:
+            if round_number > VISUAL_ROUNDS or (round_number > 1 and self._repairs_cost(run_id) >= REPAIR_USD):
                 if found:
                     return checks_result, (f"Visual review: after {len(fixed)} fix(es) the app still has problems in the browser: "
                                            + "; ".join(i["problem"] for i in found[:3])), found
                 if designer_issues:  # the last fix's look is checked once more, with nothing left to fix it
-                    still = (self._designer_review(run_id, shots, ui, found, earlier=designer_issues, spec=spec) or {}).get("issues", [])
+                    still = (self._designer_review(run_id, shots, ui, found + known_faults(), earlier=designer_issues, spec=spec) or {}).get("issues", [])
                     self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if still else "looks_right", "issues": still})
                     if still:
                         return checks_result, (f"Visual review: after {len(fixed)} fix(es) the Designer still sees: "
                                                + "; ".join(str(i.get("problem", "")) for i in still[:3])), still
                 break
             # The Designer judges the look; after a fix of what it found it looks again at those issues only.
-            review = (self._designer_review(run_id, shots, ui, found, spec=spec, unsure=[*(checks_result.get("look") or []), *layout_questions(shots.get("layout") or {}, ui)])
+            review = (self._designer_review(run_id, shots, ui, found + known_faults(), spec=spec, unsure=[*(checks_result.get("look") or []), *layout_questions(shots.get("layout") or {}, ui, " ".join(checks_result.get("look") or []))])
                       if round_number == 1 else
-                      self._designer_review(run_id, shots, ui, found, earlier=designer_issues, spec=spec) if designer_issues else None)
+                      self._designer_review(run_id, shots, ui, found + known_faults(), earlier=designer_issues, spec=spec) if designer_issues else None)
+            unread = unread or (review is None and round_number == 1)
             designer_issues = (review or {}).get("issues", [])
             issues = (found + designer_issues)[:8]
             self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if issues else "looks_right", "issues": issues})
@@ -2856,6 +2881,10 @@ class ModuleBuilder:
             pending = before
             checks_result = result
             fixed += [i["problem"] for i in issues]
+        if unread and not fixed:
+            return checks_result, "The page and its tabs open in a browser, but the Designer's look at them failed: look at each tab once yourself.", []
+        if not fixed and checks_result.get("app"):
+            return checks_result, "Visual review: besides what is listed as open, the Designer found nothing.", []
         if not fixed:
             return checks_result, f"Visual review: the page and every tab{' that was opened' if shots.get('not_seen') else ''} look as designed.", []
         return checks_result, f"Visual review: {len(fixed)} issue(s) found and fixed (" + "; ".join(fixed[:3]) + ").", []
@@ -3154,7 +3183,7 @@ class ModuleBuilder:
         if len(look.found) != 2 or not all(look.found) or not any(f["path"].endswith(".py") for f in fix.get("files", [])):
             return []
         with tempfile.TemporaryDirectory(prefix="foundry-look-", ignore_cleanup_errors=True) as folder:
-            copy = shutil.copytree(module, Path(folder) / module.name, ignore=lambda _, names: [n for n in names if n in SKIPPED])
+            copy = copied(module, Path(folder) / module.name)
             for item in fix["files"]:
                 (copy / item["path"]).parent.mkdir(parents=True, exist_ok=True)
                 (copy / item["path"]).write_text(item["content"], encoding="utf-8", newline="\n")
@@ -3222,14 +3251,14 @@ class ModuleBuilder:
         if not failed or (not partial and (errored or "failed to load as a Bokeh app" in output or "The Flask page" in output or re.search(r"^tests timed out after", output, re.M))):
             return []
         ids = checks.criterion_ids(task_spec)
-        cases = [(case_test_name(c["id"]), [cid for cid in c.get("criterion_ids", []) if cid in ids])
-                 for c in (test_plan or {}).get("cases", []) if isinstance(c, dict) and c.get("id")]
+        cases = [c for c in (test_plan or {}).get("cases", []) if isinstance(c, dict) and c.get("id")]
         docs = {t["name"]: t.get("doc", "") for t in (tests or test_results(output))}  # the tail may have cut the -v lines
+        of = checks.tests_of_cases(cases, {name: docs.get(name, "") for name in failed})
         found: set[str] = set()
         for name in failed:
             matched = [cid for cid in ids if re.search(rf"(^|_){re.escape(cid.lower())}(_|$)", name.lower())]
             if not matched:
-                matched = next((crit for stem, crit in cases if crit and (name == stem or name.startswith(stem + "_"))), [])
+                matched = [cid for c in cases if name in of[c["id"]] for cid in c.get("criterion_ids", []) if cid in ids]
             if not matched:  # the criterion its docstring names: "T21 (AC2/AC3): the 95% interval covers ..."
                 matched = [cid for cid in ids if re.search(rf"\b{re.escape(cid)}\b", docs.get(name, ""))]
             if not matched and not partial:
@@ -3448,6 +3477,8 @@ class ModuleBuilder:
         msgs = [{"role": "user", "content": context}]
         usage: dict = {}
         started = time.monotonic()
+        begun = self._work_start(run)
+        again = any(e.type == "artifact.accepted" and e.data.get("name") == "qa_report" and (begun is None or e.sequence > begun.sequence) for e in run.events)
         for attempt in (1, 2):
             response = self.w.providers[self.w._provider_id(run)].generate(
                 ModelRequest(run_id, "tester", system, tuple(msgs), metadata={"json": True, "tier": agent.tier, "key": "qa_report", "project_id": run.project_id}))
@@ -3459,7 +3490,7 @@ class ModuleBuilder:
             self.w.schemas.settle("qa_report", artifact)
             errors = ["artifact: a qa_report object is required"] if not isinstance(artifact, dict) else self.w.schemas.validate("qa_report", artifact)
             corrected = not errors and checks.settle_cases(known["test_plan"], artifact, result.get("tests") or [], own)
-            if attempt == 2 and not errors:  # still no test named: such a case is open, and gets its test in the next step
+            if (attempt == 2 or again) and not errors:  # asked once: a case for which no test is named is open, and gets its test in the next step
                 without = checks.unproven(known["test_plan"], artifact, result.get("tests") or [])
                 for entry in [r for r in artifact["results"] if r["case_id"] in without and r["status"] == "passed"]:
                     entry.update(status="not_run", evidence="No test of the module checks this case.")
@@ -3635,7 +3666,7 @@ class ModuleBuilder:
     def _comes_and_goes(module: Path, result: dict) -> str:
         """For the Builder: failing tests that pass when run again alone. Without it, it looks for the fault in the science."""
         failed = [t for t in result.get("tests") or [] if t.get("status") in ("FAIL", "ERROR")]
-        if result.get("partial") or not 0 < len(failed) <= 6:  # a partial run is alone already; many failures have one cause
+        if result.get("partial") or result.get("with_tab") or not 0 < len(failed) <= 6:  # a partial run is alone already, with a teammate's tab the cause is known; many failures have one cause
             return ""
         try:
             names = rerun_alone(module, failed)
@@ -3742,12 +3773,12 @@ def _first_difference(change: dict) -> str:
     return f"`{old}` -> `{new}`" if old and new else f"added `{new}`" if new else f"removed `{old}`"
 
 
-def planned_tests(known: dict) -> list[str]:
-    """How the tests of the plan are named: after a case or a criterion that automated tests can check here."""
+def planned_cases(known: dict) -> tuple[list[dict], list[dict]]:
+    """The cases and the criteria of the plan that automated tests can check here."""
     plan, spec = known.get("test_plan") or {}, known.get("task_spec") or {}
     elsewhere = " ".join(map(str, plan.get("not_runnable") or []))
-    return ([case_test_name(c["id"]) for c in plan.get("cases", []) if c.get("layer") != "browser" and c["id"] not in elsewhere]
-            + [case_test_name(c["id"]) for c in spec.get("acceptance_criteria", []) if c.get("verification") not in ("manual", "browser_check")])
+    return ([c for c in plan.get("cases", []) if c.get("layer") != "browser" and c["id"] not in elsewhere],
+            [c for c in spec.get("acceptance_criteria", []) if c.get("verification") not in ("manual", "browser_check")])
 
 
 def _imports(source: str, path: str) -> bool:
@@ -3814,6 +3845,11 @@ def _tried_note(tried: list[dict]) -> str:
 def _event(result: dict) -> dict:
     """A checks result as an event records it."""
     return {k: v for k, v in result.items() if k not in ("tests", "question", "halted", "page", "seeds")}
+
+
+def _verdict(result: dict) -> dict:
+    """What the checks said after an edit by hand; `app`: the module works, and these plots or tables are hard to read."""
+    return {"checks_passed": result["passed"], **({"app": result["app"]} if not result["passed"] and works(result) else {})}
 
 
 def page(result: dict) -> str:

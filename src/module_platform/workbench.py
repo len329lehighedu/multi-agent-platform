@@ -50,13 +50,18 @@ TOOLS = (
 )
 
 
+def copied(module: Path, to: Path) -> Path:
+    """A copy of the module to try something in, without its environment and git."""
+    return shutil.copytree(module, to, ignore=lambda _, names: [n for n in names if n in SKIPPED])
+
+
 class Workbench:
     """`run_checks(folder, only)` is the platform's own check of a module; `python` and `env` are what the module runs with."""
 
     def __init__(self, module: Path, folder: Path, run_checks: Callable[[Path, list[str] | None], dict], python: str, env: dict):
         self.dir, self.run_checks, self.python, self.env = Path(folder), run_checks, python, env
         shutil.rmtree(self.dir, ignore_errors=True)
-        shutil.copytree(module, self.dir, ignore=lambda _, names: [n for n in names if n in SKIPPED])
+        copied(module, self.dir)
         self.before: dict[str, str | None] = {}  # what each file the Builder touched held at the start (None: it was not there)
         self.used: list[dict] = []
         self.roots = {p.as_posix() for folder in (self.dir, Path(module)) for p in (folder, folder.absolute(), folder.resolve())}

@@ -452,8 +452,8 @@ def layout_problems(measured: dict, leave: tuple = ()) -> list[dict]:
 NO_FIGURE = re.compile(r"table|readout|text|equation|formula|score|summary|number|card", re.I)  # planned among the plots, and no figure of Bokeh
 
 
-def layout_questions(measured: dict, ui: dict | None = None) -> list[str]:
-    """What the browser measured and only somebody who sees the pictures can judge."""
+def layout_questions(measured: dict, ui: dict | None = None, asked: str = "") -> list[str]:
+    """What the browser measured and only somebody who sees the pictures can judge. `asked`: what the load check asks about already."""
     found, planned = [], {tab.get("title"): [p for p in tab.get("plots", []) if not NO_FIGURE.search(str(p.get("kind", "")))] for tab in (ui or {}).get("tabs", [])}
     for title, m in measured.items():
         if not isinstance(m, dict):
@@ -464,6 +464,7 @@ def layout_questions(measured: dict, ui: dict | None = None) -> list[str]:
                          + "; ".join(str(p.get("question_answered") or p.get("id")) for p in plots) + ". Which one is missing, or does one plot answer two of them?")
         where, still = f"tab {title}" if title else "Bokeh app", m.get("still_empty") or []
         first = [name for name in m.get("empty_at_first") or [] if name != m.get("opens_empty") and name not in still]
+        still = [name for name in still if name not in asked]
         if still:
             found.append(f"{where}: still without data after the buttons: {', '.join(still)}. Does it wait for something the learner does, and does the page say what?")
         if first:

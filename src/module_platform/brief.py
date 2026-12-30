@@ -531,24 +531,23 @@ def mark_sources(task_spec: dict, said: str) -> None:
 def feature_report(run: RunRecord, known: dict, qa: dict | None, tests: list[dict] | None) -> list[dict]:
     """For each feature the user chose: whether it is there and how that was checked, read from the criteria, the test
     plan's cases and the Tester's results (or, without a QA report, the tests named after those cases)."""
-    from .build import case_test_name  # build imports workflow, which imports this module
-
     agreed = confirmed(run)
     if agreed is None:
         return []
     linked = {item["feature_id"]: item["criterion_ids"] for item in known.get("task_spec", {}).get("feature_criteria", [])}
     results = {r["case_id"]: r for r in (qa or {}).get("results", [])}
+    cases = known.get("test_plan", {}).get("cases", [])
+    of = checks.tests_of_cases(cases, {t["name"]: t.get("doc", "") for t in tests or []})
     report = []
     for feature in _selected(agreed):
         criteria = linked.get(feature["id"], [])
         checked = []
-        for case in known.get("test_plan", {}).get("cases", []):
+        for case in cases:
             if not set(case.get("criterion_ids", [])) & set(criteria):
                 continue
             found = results.get(case["id"])
             if found is None and qa is None:
-                stem = case_test_name(case["id"])
-                named = [t for t in tests or [] if t["name"] == stem or t["name"].startswith(stem + "_")]
+                named = [t for t in tests or [] if t["name"] in of[case["id"]]]
                 if named:
                     found = {"status": "passed" if all(t["status"] == "ok" for t in named) else "failed", "evidence": ", ".join(t["name"] for t in named)}
             checked.append({"case_id": case["id"], "status": found["status"] if found else "not_run", "evidence": found["evidence"] if found else ""})

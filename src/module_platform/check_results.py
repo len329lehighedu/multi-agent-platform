@@ -22,7 +22,7 @@ from . import layout
 from . import reports
 from .artifacts import test_functions
 from .environment import LIBRARY_PATH, UTF8_TEXT, module_env
-from .workbench import SKIPPED
+from .workbench import copied
 
 CHECK_TIMEOUT = 180
 OUTPUT_TAIL = 3500
@@ -181,7 +181,7 @@ def another_tab(module: Path, tests: list[dict], paths: set[str], python: str | 
     if not chosen:
         return {}
     with tempfile.TemporaryDirectory(prefix="foundry-tab-", ignore_cleanup_errors=True) as folder:
-        copy = shutil.copytree(module, Path(folder) / module.name, ignore=lambda _, names: [n for n in names if n in SKIPPED])
+        copy = copied(module, Path(folder) / module.name)
         (copy / "tabs").mkdir(exist_ok=True)
         (copy / "tabs" / "zz_mate_tab.py").write_text(MATES_TAB, encoding="utf-8")
         python = python or layout.python_for(module)
@@ -391,6 +391,14 @@ _MOVES = re.compile(r"\d+\.\d+|(?<=line )\d+|(?<=\.py:)\d+|(?<=', )\d+|(?<=from 
 def app_faults(result: dict) -> set[str]:
     """The faults of the app itself, to compare two results: a line number moves with every edit, a value with the random numbers of a run."""
     return {same_fault(fault) for fault in result.get("app") or []}
+
+
+def works(result: dict) -> bool:
+    """Everything passes, or all that is left is a plot or table that is hard to read: the module opens and does what its tests ask. Such a
+    fault is listed, and is no reason to leave the rest of the work unlooked at."""
+    output = str(result.get("output", ""))
+    return bool(result["passed"] or (result.get("app") and layout.DRAWN_FAIL in output and layout.CONTROLS_FAIL not in output
+                                     and "columns of different lengths" not in output and not set().union(*failing_names(result))))
 
 
 def same_fault(fault: str) -> str:

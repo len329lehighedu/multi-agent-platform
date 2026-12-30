@@ -1418,7 +1418,7 @@ def check_qa(test_plan: dict, qa: dict, tests: list[dict] | None = None) -> list
 
 def render_build_summary(task_spec: dict, qa: dict | None, files: list[str], checks: dict, version: str, points: int = 0) -> str:
     """User-facing result of a build, written by code from evidence rather than by a model. `points`: what is listed as not right yet."""
-    lines = [f"Build {version}: {len(files)} files written. Automated checks: {'PASSED' if checks['passed'] else 'FAILED'}."]
+    lines = [f"Build {version}: {len(files)} files written. Automated checks: {'PASSED' if checks['passed'] else 'every test passes, but a plot or table is hard to read' if checks.get('hard_to_read') else 'FAILED'}."]
     if qa:
         label = {"passed": "passed", "failed": "FAILED", "blocked": "blocked", "not_run": "not run"}
         lines.append("")
