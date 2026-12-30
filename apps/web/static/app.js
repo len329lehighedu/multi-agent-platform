@@ -828,6 +828,16 @@ function previewNote(text) {
   $('#module-note').textContent = text;
 }
 
+// A module's page can take seconds to draw after its server answers: say so, not a blank panel. Never for long: a page
+// that is slow to finish is still shown.
+const OPENING = 'Opening the module\u2026';
+function showModule(url) {
+  $('#module-frame').src = url;
+  previewNote(OPENING);
+  setTimeout(moduleShown, 8000);
+}
+const moduleShown = () => { if ($('#module-note').textContent === OPENING) previewNote(''); };
+
 // The frame keeps a module's state (its fitted runs) while its project stays the last one opened. Another
 // project starts with an empty frame, so one module is never seen under another's name.
 let framedProject = null;
@@ -835,7 +845,6 @@ function frameFor(projectId) {
   if (framedProject === projectId) return;
   framedProject = projectId;
   $('#module-frame').removeAttribute('src');
-  $('#preview-state').textContent = '';
   previewNote('');
 }
 
@@ -855,15 +864,13 @@ function ensurePreview(restart) {
 async function doEnsurePreview(restart) {
   if (team.review) {
     const url = team.review.preview?.url || team.review.url;
-    $('#preview-state').textContent = 'teammate\u2019s version';
     previewNote(url ? '' : team.review.preview?.message || 'Their version did not start. Close it and look at the pull request on GitHub instead.');
-    if (url && ($('#module-frame').getAttribute('src') !== url || restart)) $('#module-frame').src = url;
+    if (url && ($('#module-frame').getAttribute('src') !== url || restart)) showModule(url);
     return;
   }
   if (!state.projectId || !(state.project?.versions || state.project?.files)) {
     $('#module-frame').removeAttribute('src');
     previewNote('No module yet. Describe one in the chat and approve the plan; it appears here once it is built and tested.');
-    $('#preview-state').textContent = '';
     return;
   }
   const projectId = state.projectId;
@@ -871,18 +878,15 @@ async function doEnsurePreview(restart) {
   try {
     let info = restart ? null : await api(base);
     if (!info || info.state !== 'running') {
-      $('#preview-state').textContent = 'starting…';
       previewNote('Starting the module…');
       info = await api(base, { method: 'POST' });
     }
     if (projectId !== state.projectId) return;
     if (info.state === 'running') {
-      $('#preview-state').textContent = info.mode === 'page' ? 'running · page + Bokeh' : 'running';
       previewNote('');
-      if ($('#module-frame').getAttribute('src') !== info.url || restart) $('#module-frame').src = info.url;
+      if ($('#module-frame').getAttribute('src') !== info.url || restart) showModule(info.url);
     } else {
       $('#module-frame').removeAttribute('src');
-      $('#preview-state').textContent = info.state === 'no_entry' ? 'no entry file' : 'not running';
       previewNote(info.state === 'no_entry'
         ? 'This module has no Bokeh entry file yet (a script that calls curdoc()), so it cannot be previewed.'
         : `The module did not start: ${info.message}\n\n${info.log || ''}`);
@@ -2210,7 +2214,7 @@ function openBrief() {
 /* ---------- team: a module shared through its own GitHub repo ---------- */
 // The loop: Get latest, prompt, open a pull request, review, merge on GitHub. GET /projects/{id}/team says
 // where the folder stands and which buttons may run (actions: {ok, why}); it is checked when a project opens
-// and on the button, never in a loop. Plain words first; git terms only under Details.
+// and on the button, never in a loop. Plain words first; git terms only under Git details.
 const team = { state: null, busy: null, here: null, picked: null, browsing: null, branches: null, review: null, draft: null, result: null };
 const CHANGE_WORD = { modified: 'Changed', added: 'New', untracked: 'New', deleted: 'Deleted', renamed: 'Renamed' };
 
@@ -2254,49 +2258,41 @@ const shareable = (t) => (t.changes || []).filter((c) => !c.blocked).length + (t
 const inPullRequest = (t) => !!(t?.work_branch && t.pull_request && t.pull_request.pushed !== false && !t.pull_request.merged);
 
 // Which step of the loop the folder is at, for the small steps on a linked project.
-function loopStep(t) {
-  const pr = t.pull_request;
-  if (pr?.merged || (!t.work_branch && t.behind)) return 'latest';
-  if (inPullRequest(t)) return 'review';
-  if (shareable(t)) return 'pr';
-  return 'prompt';
-}
-
 function renderTeam() {
   const t = team.state;
-  const strip = $('#team-strip');
+  const strip = $('#team');
   strip.hidden = !t;
-  $('#team-loop').hidden = true;
-  if (!t) return;
+  if (!t) return showTeamPanel(false);
   const actions = t.actions || {};
   const blocked = (name) => (actions[name] && !actions[name].ok ? actions[name].why || '' : '');
   const text = $('#team-text');
   const whys = [];
   $('#team-actions').replaceChildren();
-  $('#team-more').hidden = true;
+  $('#team-incoming').hidden = true;
   strip.dataset.tone = '';
   $('#team-check').disabled = !!team.busy;
   const linked = t.linked && t.repo !== false && t.git_installed !== false;
-  $('#team-loop').hidden = !linked;
+  $('#team-how').hidden = !linked;
 
   if (!t.linked) {
-    text.textContent = 'This module is only on this computer.';
+    text.textContent = 'This module is only on this computer';
+    whys.push('Share it, and your teammates can open it, try it and work on it too.');
     if (actions.publish?.ok) teamButton('publish', 'Share with my team', 'users', false);
-    else if (blocked('publish')) whys.push(blocked('publish'));
+    else if (blocked('publish')) whys.splice(0, 1, blocked('publish'));
     $('#team-check').hidden = true;
-    $('#team-details').hidden = true;
   } else {
     $('#team-check').hidden = false;
     $('#team-check').title = `Check GitHub for updates${t.fetched_at && !t.fetch_error ? `. Checked ${ago(t.fetched_at)}` : ''}`;
-    $('#team-details').hidden = false;
     $('#team-git').textContent = [t.work_branch ? `On branch ${t.work_branch}` : t.branch && `On ${t.branch}`, t.remote_url,
       t.repo ? `${t.ahead || 0} ahead, ${t.behind || 0} behind${t.diverged ? ', diverged' : ''}` : '', t.path].filter(Boolean).join(' \u00b7 ');
     if (t.git_installed === false) {
-      text.textContent = 'Git is not installed on this computer, so the team buttons are off. Your files are fine.';
+      text.textContent = 'Git is not installed on this computer';
+      whys.push('The team buttons need it. Your files are fine.');
       setUpButton();
       strip.dataset.tone = 'amber';
     } else if (t.repo === false) {
-      text.textContent = 'This folder is not connected to a GitHub repo yet. To share the module, make a copy of it with New module > Upload existing module, then press Share with my team there.';
+      text.textContent = 'This folder is not on GitHub yet';
+      whys.push('To share the module, make a copy of it with New module > Upload existing module, then press Share with my team there.');
     } else {
       const pr = t.pull_request;
       const unshared = shareable(t);
@@ -2308,7 +2304,8 @@ function renderTeam() {
           : 'Your pull request was merged. What you have changed since goes into a new one.';
         strip.dataset.tone = 'green';
       } else if (t.in_progress) {
-        text.textContent = `A ${t.in_progress} was started in this folder and is not finished, so the team buttons wait. Your files are safe.`;
+        text.textContent = `A ${t.in_progress} in this folder is not finished`;
+        whys.push('The team buttons wait until it is. Your files are safe.');
         strip.dataset.tone = 'red';
       } else if (clash) {
         const files = t.conflicts || [];
@@ -2323,21 +2320,20 @@ function renderTeam() {
         if (unshared) text.append(el('span', 'team-when', ` \u00b7 ${plural(unshared, 'newer change')} not in it yet`));
         if (actions.combine?.ok) text.append(el('span', 'team-when', ' \u00b7 main has moved'));
       } else {
-        const parts = [];
-        if (t.behind) parts.push(`${t.behind} new from the team`);
-        if (unshared) parts.push(`${unshared} not shared yet`);
-        text.textContent = parts.join(' \u00b7 ') || 'Up to date with the team';
+        const theirs = `Your team shared ${plural(t.behind, 'new change')}`;
+        text.textContent = t.behind && unshared ? `${theirs}, and you have ${unshared} of your own`
+          : t.behind ? theirs : unshared ? `You have ${plural(unshared, 'change')} your team cannot see yet` : 'You and your team have the same version';
+        if (unshared && !t.behind && actions.share?.ok) whys.push('Open a pull request to show them.');
       }
       if (t.behind && !t.work_branch) strip.dataset.tone = 'blue';
       if (t.incoming?.length && !pr?.merged) {
-        const [first, ...rest] = t.incoming;
-        $('#team-more-summary').textContent = `${first.author}: ${first.subject}${rest.length ? `, and ${rest.length} more` : ''}`;
-        $('#team-incoming').replaceChildren(...t.incoming.map((c) => {
+        const rest = Math.max(t.behind || 0, t.incoming.length) - 5;
+        $('#team-incoming').replaceChildren(...t.incoming.slice(0, 5).map((c) => {
           const item = el('li');
           item.append(el('b', '', c.author), ` ${c.subject}`, el('span', 'team-when', c.when ? ` \u00b7 ${ago(c.when)}` : ''));
           return item;
-        }));
-        $('#team-more').hidden = false;
+        }), ...(rest > 0 ? [el('li', 'team-when', `and ${rest} more`)] : []));
+        $('#team-incoming').hidden = false;
       }
       if (t.fetch_error) {
         whys.push(`Could not reach GitHub, so this may be out of date. Your files are safe. ${t.fetch_error}`);
@@ -2346,7 +2342,7 @@ function renderTeam() {
       if (t.conflicts?.length) strip.dataset.tone = clash ? 'amber' : 'red';
       if (clash && actions.resolve?.ok) {
         teamButton('resolve', 'Let the agents combine them', 'merge', true);
-        whys.push('They work on a copy and run the checks. Your folder then gets both parts together, and you see what they had to choose.');
+        whys.push('The agents work on a copy and run the checks. Your folder then gets both parts together, and you see what they had to choose.');
       } else if (clash && blocked('resolve')) whys.push(blocked('resolve'));
       if (actions.pull?.ok) teamButton('pull', 'Get latest', 'download', true);
       if (actions.combine?.ok) {
@@ -2361,20 +2357,52 @@ function renderTeam() {
       if (pr?.merged && !actions.pull?.ok && blocked('pull')) whys.push(blocked('pull'));
       if (!$('#team-actions').childElementCount && t.behind && t.changes?.length && blocked('share')) whys.push(blocked('share'));
     }
-    const step = loopStep(t);
-    document.querySelectorAll('#team-loop li').forEach((li) => {
-      if (li.dataset.step === step) li.setAttribute('aria-current', 'step');
-      else li.removeAttribute('aria-current');
-    });
   }
   if (whys.some((why) => why.includes('\u201cThis computer\u201d'))) setUpButton();
   if (team.busy) whys.splice(0, whys.length, team.busy);
   $('#team-why').textContent = [...new Set(whys)].join(' ');
-  // A sentence that would crowd the steps and the feature goes on its own line, with its buttons.
-  strip.classList.toggle('own-line', linked && (whys.length > 0 || text.textContent.length > 26));
   strip.setAttribute('aria-busy', String(!!team.busy));
+  renderTeamButton(t);
   renderTeamResult();
   renderBranches();
+}
+
+// What is up with the team, in the few words the top bar has room for; nothing when there is nothing to do.
+function teamWord(t) {
+  const pr = t.pull_request;
+  const mine = shareable(t);
+  if (team.busy) return team.busyWord || 'Checking GitHub\u2026';
+  if (!t.linked) return t.actions?.publish?.ok ? '' : 'Sharing is not set up';
+  if (t.git_installed === false) return 'Git is missing';
+  if (t.repo === false) return 'Not on GitHub';
+  if (pr?.merged) return 'Merged';
+  if (t.in_progress) return 'Unfinished merge';
+  if (t.mergeable === false && t.behind > 0 && t.ahead > 0) return 'Same lines changed';
+  if (t.fetch_error) return 'GitHub not reached';
+  if (t.work_branch && pr && !(t.behind && t.actions?.combine?.ok)) return pr.pushed === false ? 'Not sent yet' : mine ? `${plural(mine, 'change')} to share` : pr.created ? 'In review' : 'One step left';
+  if (t.behind) return `${t.behind} new from the team`;
+  return mine ? `${plural(mine, 'change')} to share` : '';
+}
+
+// The button opens the panel. The one thing to do now stands beside it, not in the panel, so it is there once and in reach.
+function renderTeamButton(t) {
+  const word = teamWord(t);
+  const alone = !t.linked && !word; // only on this computer: the one button says it all
+  $('#team-word').textContent = word || 'Team';
+  $('#team-button').hidden = alone;
+  $('#team').dataset.quiet = String(!word);
+  const link = !t.pull_request?.created && $('#team-text .team-link');
+  const main = $(alone ? '#team-actions button' : '#team-actions .primary') || link || null;
+  if (main && main === link) main.className = 'primary small';
+  $('#team-quick').replaceChildren(...(main ? [main] : []));
+}
+
+function showTeamPanel(open) {
+  const panel = $('#team-panel');
+  if (panel.hidden === !open) return;
+  panel.hidden = !open;
+  $('#team-button').setAttribute('aria-expanded', String(open));
+  if (open) panel.focus({ preventScroll: true });
 }
 
 // What a combination did, or which checks the team's version fails, kept until it is read: a toast would be gone too soon.
@@ -2416,13 +2444,19 @@ function askForRepair(request) {
   describeProblem();
 }
 
+// A result is read, not flashed: it opens the panel and takes the focus.
+function showTeamResult() {
+  showTeamPanel(true);
+  $('#team-result-title').focus();
+}
+
 function closeTeamResult() {
   team.result = null;
   renderTeamResult();
-  $('#team-text').focus?.();
+  showTeamPanel(false);
 }
 
-// quiet: a background refresh hides the strip if the team endpoint is not there; a button press says why.
+// quiet: a background refresh hides the team button if the team endpoint is not there; a button press says why.
 async function loadTeam(fetchRemote = false, quiet = true) {
   const project = state.project;
   // state.project is read when the console opens: a first build that just finished has files it does not count yet.
@@ -2434,6 +2468,7 @@ async function loadTeam(fetchRemote = false, quiet = true) {
   }
   if (fetchRemote && team.state) {
     team.busy = 'Checking GitHub\u2026';
+    team.busyWord = null;
     renderTeam();
   }
   try {
@@ -2468,22 +2503,21 @@ async function loadBranches(projectId) {
 
 function renderBranches() {
   const list = team.branches;
-  const toggle = $('#team-mates-toggle');
-  toggle.hidden = !team.state?.linked || !list;
-  if (!list) {
-    $('#team-mates').hidden = true;
-    return;
-  }
-  $('#team-mates-count').textContent = list.length;
+  const count = team.state?.linked && list ? list.length : 0;
+  $('#team-mates').hidden = !count;
+  $('#team-count').hidden = !count;
+  $('#team-count').textContent = count;
+  $('#team-count').title = `${plural(count, 'pull request')} from teammates to try`;
+  if (!count) return;
   const web = githubWeb(team.state?.remote_url);
   const base = team.state?.default_branch || 'main';
-  $('#team-mates-list').replaceChildren(...(list.length ? list.map((b) => {
+  $('#team-mates-list').replaceChildren(...list.map((b) => {
     const item = el('li', 'mate');
     const words = el('div', 'mate-text');
     words.append(el('b', '', b.author || 'A teammate'), ` ${b.subject || b.branch}`);
-    const count = Array.isArray(b.files) ? b.files.length : b.files;
+    const files = Array.isArray(b.files) ? b.files.length : b.files;
     if (Array.isArray(b.files)) words.title = b.files.join('\n');
-    const facts = [count !== undefined ? plural(count, 'file') : '', b.when ? ago(b.when) : '', b.mergeable === false ? 'needs the newest main brought in' : ''].filter(Boolean);
+    const facts = [files !== undefined ? plural(files, 'file') : '', b.when ? ago(b.when) : '', b.mergeable === false ? 'needs the newest main brought in' : ''].filter(Boolean);
     words.append(el('span', 'mate-facts', facts.join(' \u00b7 ')));
     const buttons = el('div', 'mate-actions');
     const reviewing = team.review?.branch === b.branch;
@@ -2495,23 +2529,21 @@ function renderBranches() {
     if (web) buttons.append(teamLink(`${web}/compare/${encodeURIComponent(base)}...${encodeURIComponent(b.branch)}`, 'Open on GitHub'));
     item.append(words, buttons);
     return item;
-  }) : [el('li', 'muted', 'No open pull requests from teammates right now.')]));
-}
-
-function toggleMates() {
-  const open = $('#team-mates').hidden;
-  $('#team-mates').hidden = !open;
-  $('#team-mates-toggle').setAttribute('aria-expanded', String(open));
+  }));
 }
 
 const TEAM_BUSY = { pull: 'Getting the newest version from GitHub and running its checks\u2026', combine: 'Bringing the team\u2019s changes in and running the checks\u2026',
   resolve: 'The agents are combining both versions in a copy and running the checks. This can take a few minutes; your folder stays as it is until they finish. Do not edit the module meanwhile.' };
+const TEAM_BUSY_WORD = { pull: 'Getting the latest\u2026', combine: 'Combining\u2026', resolve: 'The agents combine\u2026' };
 const TEAM_DONE = { pull: 'You have the newest version', combine: 'The team\u2019s changes are in. The checks passed.', resolve: 'The agents combined both versions.' };
 
 async function runTeamAction(action) {
-  if (action === 'share') return openShare();
-  if (action === 'publish') return openPublish();
+  if (action === 'share' || action === 'publish') {
+    showTeamPanel(false);
+    return action === 'share' ? openShare() : openPublish();
+  }
   team.busy = TEAM_BUSY[action];
+  team.busyWord = TEAM_BUSY_WORD[action];
   team.result = null;
   renderTeam();
   try {
@@ -2524,19 +2556,20 @@ async function runTeamAction(action) {
     }
     else notice(result.done?.message || TEAM_DONE[action]);
     afterTeamChange(result);
-    if (team.result) $('#team-result-title').focus();
+    if (team.result) showTeamResult();
   } catch (error) {
     team.busy = null;
     if (action === 'resolve' && error.status === 409) {
       // The message says nothing was changed and how to do it by hand; it stays until it is read.
       team.result = { failed: true, message: error.message, checks: error.data?.checks };
       renderTeam();
-      $('#team-result-title').focus();
+      showTeamResult();
       return;
     }
     renderTeam();
     $('#team-why').textContent = `${error.message}${refused(error, ' Nothing in your folder was changed.')}`;
-    $('#team-strip').dataset.tone = 'red';
+    $('#team').dataset.tone = 'red';
+    showTeamPanel(true);
   }
 }
 
@@ -2577,11 +2610,12 @@ function listShared(t, suggested) {
     if (change.blocked) item.append(el('span', 'share-blocked', `Left out: ${change.blocked}`));
     return item;
   }));
-  if (!changes.length && t.ahead) $('#share-list').append(el('li', 'muted', `${plural(t.ahead, 'saved change')} ready to send.`));
+  const saved = t.unpushed ?? t.ahead ?? 0;
+  if (!changes.length && saved) $('#share-list').append(el('li', 'muted', `${plural(saved, 'saved change')} ready to send.`));
 }
 
 async function openShare() {
-  await loadTeam(false); // the strip may be older than the folder: a send that stopped halfway left a commit
+  await loadTeam(false); // what is shown may be older than the folder: a send that stopped halfway left a commit
   const t = team.state || {};
   const updating = inPullRequest(t);
   $('#share-compose').hidden = false;
@@ -2661,11 +2695,13 @@ async function submitShare(event, anyway = false) {
 /* Try a teammate's pull request: its checks and its preview, in a separate folder; one's own folder is untouched. */
 async function startReview(branch) {
   team.busy = `Getting ${branch.author || 'the teammate'}\u2019s version and running its checks\u2026`;
+  team.busyWord = 'Getting their version\u2026';
   renderTeam();
   try {
     const result = await api(`/api/v1/projects/${state.projectId}/team/review`, { method: 'POST', body: JSON.stringify({ branch: branch.branch }) });
     team.review = { ...result, branch: branch.branch, author: branch.author, subject: branch.subject };
     renderReview();
+    showTeamPanel(false);
     showTab('module');
     ensurePreview(true);
   } catch (error) {
@@ -3303,7 +3339,6 @@ function enterConsole(project) {
   $('#console').hidden = false;
   setCrumb(project ? project.name : 'Developer console');
   document.title = `${project ? project.name : 'Developer console'} · STEM VISUALIZATION`;
-  $('#project-name-label').textContent = project ? project.name : 'Conversation';
   $('#new-project').hidden = true;
   if (team.review) endReviewQuietly();
   resetConsole();
@@ -3417,7 +3452,7 @@ async function openProject(id, runId) {
   }
 }
 
-// The feature on screen, next to the team steps; the button lists the module's other features.
+// The feature on screen, last in the trail; the button lists the module's other features.
 function populateRuns() {
   const runs = state.project?.runs ?? [];
   const run = runs.find((r) => r.id === state.runId);
@@ -3644,7 +3679,6 @@ async function init() {
   $('#show-activity').addEventListener('change', (e) => $('#messages').classList.toggle('hide-activity', !e.target.checked));
   TABS.forEach((tab) => $(`#tab-${tab}`).addEventListener('click', () => showTab(tab)));
   $('#chat-toggle').addEventListener('click', () => setChat(!state.chatOpen));
-  $('#home-btn').addEventListener('click', showHome);
   $('#delete-confirm').addEventListener('click', confirmDelete);
   $('#delete-cancel').addEventListener('click', () => $('#delete-dialog').close());
   $('#delete-dialog').addEventListener('close', () => { deleting = null; });
@@ -3653,7 +3687,7 @@ async function init() {
   $('#full-view').addEventListener('click', () => setFullView(true));
   $('#full-exit').addEventListener('click', () => setFullView(false));
   $('#full-reload').addEventListener('click', () => ensurePreview(true));
-  $('#module-frame').addEventListener('load', watchFrameKeys);
+  $('#module-frame').addEventListener('load', () => { moduleShown(); watchFrameKeys(); });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && document.body.classList.contains('full-view')) setFullView(false);
   });
@@ -3712,7 +3746,12 @@ async function init() {
   $('#share-cancel').addEventListener('click', () => $('#share-dialog').close());
   $('#share-close').addEventListener('click', () => $('#share-dialog').close());
   $('#share-direct').addEventListener('change', syncShareCount);
-  $('#team-mates-toggle').addEventListener('click', toggleMates);
+  $('#team-button').addEventListener('click', () => showTeamPanel($('#team-panel').hidden));
+  $('#team').addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || $('#team-panel').hidden) return;
+    showTeamPanel(false);
+    $('#team-button').focus();
+  });
   $('#review-close').addEventListener('click', closeReview);
   window.addEventListener('resize', syncNoticeHeight);
   $('#publish-form').addEventListener('submit', submitPublish);
@@ -3737,7 +3776,15 @@ async function init() {
     showRunMenu(false);
     $('#run-button').focus();
   });
-  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#run-pick')) showRunMenu(false); });
+  document.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest('#run-pick')) showRunMenu(false);
+    if (!e.target.closest('#team')) showTeamPanel(false);
+  });
+  window.addEventListener('blur', () => { // a click into the module's frame is a click elsewhere too
+    if (document.activeElement?.id !== 'module-frame') return;
+    showRunMenu(false);
+    showTeamPanel(false);
+  });
   $('#run-pick').addEventListener('focusout', (e) => { if (e.relatedTarget && !e.relatedTarget.closest('#run-pick')) showRunMenu(false); });
   $('#stop-run').addEventListener('click', async () => {
     if (!state.runId) return;

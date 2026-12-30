@@ -1,6 +1,6 @@
 # Faults seen before, and what stops them now
 
-Every fault found in the builds, the test campaigns and the work of two people on one module, with the test that shows it is caught. 220 faults: 139 are
+Every fault found in the builds, the test campaigns and the work of two people on one module, with the test that shows it is caught. 221 faults: 140 are
 stopped by code, 50 partly, and 31 are only mentioned to the agents or not looked for at all.
 
 **When a new fault is found:** write a check in code that would have caught it, in any module and not only in the one where it was seen, and a test that fails
@@ -136,6 +136,7 @@ what code cannot judge, and such a fault belongs in the last two lists.
 - Two parts that each worked alone failed once both were merged, and nobody was told. (`test_team_fixes.test_get_latest_says_which_checks_fail_and_offers_a_change`)
 - A member could not share, and paid twice for a combination that was then refused, because of a failing test that was not theirs. (`test_team_fixes.test_sharing_is_refused_only_for_what_the_team_does_not_have`, `test_team_fixes.test_the_model_is_not_paid_twice_for_the_teams_own_failure`)
 - Combining two people's parts ended in a dead end. (`test_resolve.test_a_test_that_says_mine_is_the_last_is_corrected`, `test_team_fixes.test_a_failure_the_combination_made_is_tried_again_and_then_left_for_the_builder`)
+- After Combine, the teammates' own commits were counted as changes the user still had to share. (`test_team.test_a_teammates_work_brought_into_a_branch_is_not_counted_as_own`)
 - GitHub refused a send, and the user did not learn why or whether the work was safe. (`test_team.test_a_send_github_refused_is_saved_and_goes_out_later_with_its_own_text`)
 - Whole files looked changed between Windows and other computers. (`test_team_conflicts.test_line_endings_do_not_make_a_file_changed`, `test_run_script.test_windows_line_endings_only_where_windows_reads_them`)
 - Installation failed because the Python version had no built packages, or the pinned versions did not fit. (`test_run.test_a_python_too_new_for_the_packages_is_not_used`, `test_run.test_an_old_python_gets_a_plain_message_and_the_name_of_a_newer_one`)

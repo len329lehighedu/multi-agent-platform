@@ -36,7 +36,6 @@
     <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M19.5 9.5h-5v-5M14.5 9.5l5.5-5.5M4.5 14.5h5v5M9.5 14.5 4 20"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M13.5 4.5h6v6M19.5 4.5l-8 8"/><path d="M17.5 13.5v6h-13v-13h6"/></symbol>
     <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M9.5 5v14"/></symbol>
-    <symbol id="i-home" viewBox="0 0 24 24"><path d="M4.5 11.2 12 4.8l7.5 6.4"/><path d="M6.8 9.6v9.6h3.9v-5.4h2.6v5.4h3.9V9.6"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-13M10.2 10.5v6M13.8 10.5v6"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.5 10a5.5 5.5 0 0 1 11 0c0 5 2 6.5 2 6.5h-15s2-1.5 2-6.5"/><path d="M10.2 19.5h3.6"/></symbol>
@@ -70,8 +69,46 @@
       <nav class="crumbs" aria-label="Location">
         <button id="crumb-home" class="crumb-link" type="button">Modules</button>
         <span id="crumb-sep" class="crumb-sep" aria-hidden="true" hidden>/</span>
-        <span id="crumb" class="crumb-here" aria-current="page" hidden></span>
+        <h1 id="crumb" class="crumb-here" hidden></h1>
       </nav>
+      <div id="run-pick" class="run-pick">
+        <button id="run-button" class="bar-btn run-button" type="button" aria-expanded="false" aria-controls="run-menu"><span id="run-dot" class="state-dot"></span><span id="run-title" class="run-title"></span><svg class="icon"><use href="#i-down"/></svg></button>
+        <ul id="run-menu" class="run-menu" aria-label="Features of this module" hidden></ul>
+      </div>
+      <span id="status-long" class="visually-hidden" role="status">Ready</span>
+    </div>
+    <!-- The team: quiet while there is nothing to do, else what is up in a few words and the one button for it. The rest is in the panel. -->
+    <div id="team" class="team" hidden>
+      <button id="team-button" class="bar-btn team-button" type="button" aria-expanded="false" aria-controls="team-panel" title="Your team on GitHub"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span id="team-word" aria-live="polite">Team</span><span id="team-count" class="count" hidden></span><svg class="icon down" aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div id="team-quick" class="team-quick"></div>
+      <section id="team-panel" class="team-panel" aria-label="Team" tabindex="-1" hidden>
+        <div class="team-now">
+          <p id="team-text" class="team-text"></p>
+          <button id="team-check" class="tool-btn" type="button" aria-label="Check GitHub for updates"><svg class="icon"><use href="#i-refresh"/></svg></button>
+          <ul id="team-incoming" class="team-incoming" hidden></ul>
+          <p id="team-why" class="team-why"></p>
+          <div id="team-actions" class="team-actions"></div>
+        </div>
+        <div id="team-result" class="team-result" role="region" aria-labelledby="team-result-title" hidden>
+          <h2 id="team-result-title" class="team-result-title" tabindex="-1"></h2>
+          <p id="team-result-text" class="team-result-text"></p>
+          <p id="team-result-choices-label" class="team-result-label">Where one version had to win. Look at these:</p>
+          <ul id="team-result-choices" class="team-result-choices"></ul>
+          <details id="team-result-more" class="team-result-more" hidden><summary>Check output</summary><pre id="team-result-output"></pre></details>
+          <p id="team-result-next" class="team-result-next"></p>
+          <div class="team-result-actions">
+            <button id="team-result-try" class="primary small" type="button">Try the module</button>
+            <button id="team-result-close" class="ghost small" type="button">Got it</button>
+          </div>
+        </div>
+        <div id="team-mates" class="team-mates" hidden>
+          <h2 class="team-part">From your teammates</h2>
+          <ul id="team-mates-list" class="team-mates-list"></ul>
+        </div>
+        <div id="team-how" class="team-how" hidden>
+          <details id="team-details" class="team-details"><summary>Git details</summary><p id="team-git" class="team-git"></p></details>
+        </div>
+      </section>
     </div>
   </header>
 
@@ -153,54 +190,6 @@
   </main>
 
   <main id="console" class="console" hidden>
-    <div id="project-bar" class="project-bar">
-      <h1 id="project-name-label" class="visually-hidden">Conversation</h1>
-      <div class="bar-tools">
-        <button id="chat-toggle" class="tool-btn" type="button" aria-controls="chat" aria-expanded="true" aria-label="Conversation" title="Hide the conversation"><svg class="icon"><use href="#i-sidebar"/></svg><span id="rail-dot" class="tool-dot" hidden></span></button>
-        <button id="home-btn" class="tool-btn" type="button" aria-label="Modules" title="Back to your modules"><svg class="icon"><use href="#i-home"/></svg></button>
-      </div>
-      <ol id="team-loop" class="team-loop" aria-label="How team work goes" hidden>
-        <li data-step="latest" title="Get the newest version of the module from GitHub">Get latest</li>
-        <li data-step="prompt" title="Ask the agents for a feature; they build and check it in your folder">Prompt</li>
-        <li data-step="pr" title="Send your changes to GitHub as a pull request">Pull request</li>
-        <li data-step="review" title="Teammates try it, review it and merge it on GitHub">Review</li>
-      </ol>
-      <div id="run-pick" class="run-pick">
-        <button id="run-button" class="bar-btn run-button" type="button" aria-expanded="false" aria-controls="run-menu"><span id="run-dot" class="state-dot"></span><span id="run-title" class="run-title"></span><svg class="icon"><use href="#i-down"/></svg></button>
-        <ul id="run-menu" class="run-menu" aria-label="Features of this module" hidden></ul>
-      </div>
-      <span id="status-long" class="visually-hidden" role="status">Ready</span>
-      <section id="team-strip" class="team-strip" aria-label="Team" hidden>
-        <div class="team-main">
-          <p id="team-text" class="team-text" role="status"></p>
-          <details id="team-more" class="team-more" hidden><summary id="team-more-summary"></summary><ul id="team-incoming" class="team-incoming"></ul></details>
-        </div>
-        <p id="team-why" class="team-why"></p>
-        <div id="team-actions" class="team-actions"></div>
-        <details id="team-details" class="team-details"><summary>Details</summary><p id="team-git" class="team-git"></p></details>
-        <button id="team-mates-toggle" class="bar-btn" type="button" title="Work your teammates sent to GitHub" aria-expanded="false" aria-controls="team-mates" hidden>Teammates <span id="team-mates-count" class="count"></span></button>
-        <button id="team-check" class="tool-btn" type="button" aria-label="Check for updates" title="Check GitHub for updates"><svg class="icon"><use href="#i-refresh"/></svg></button>
-        <div id="team-result" class="team-result" role="region" aria-labelledby="team-result-title" hidden>
-          <div class="team-result-body">
-            <h2 id="team-result-title" class="team-result-title" tabindex="-1"></h2>
-            <p id="team-result-text" class="team-result-text"></p>
-            <p id="team-result-choices-label" class="team-result-label">Where one version had to win. Look at these:</p>
-            <ul id="team-result-choices" class="team-result-choices"></ul>
-            <details id="team-result-more" class="team-result-more" hidden><summary>Check output</summary><pre id="team-result-output"></pre></details>
-            <p id="team-result-next" class="team-result-next"></p>
-          </div>
-          <div class="team-result-actions">
-            <button id="team-result-try" class="primary small" type="button">Try the module</button>
-            <button id="team-result-close" class="ghost small" type="button">Got it</button>
-          </div>
-        </div>
-        <div id="team-mates" class="team-mates" hidden>
-          <p class="team-mates-note">Work your teammates sent to GitHub that nobody has merged yet. Try one to run its checks and see it here, without touching your own folder.</p>
-          <ul id="team-mates-list" class="team-mates-list"></ul>
-        </div>
-      </section>
-    </div>
-
     <div class="workbench">
       <section class="chat" id="chat" aria-label="Conversation">
         <div class="chat-head">
@@ -310,16 +299,18 @@
             <details id="review-more" class="review-more" hidden><summary>Check output</summary><pre id="review-output"></pre></details></div>
           <button id="review-close" class="ghost small" type="button">Close their version</button>
         </div>
-        <div class="tabs" role="tablist" aria-label="Workspace">
-          <button class="tab" role="tab" id="tab-brief" data-tab="brief" aria-controls="panel-brief" aria-selected="false" tabindex="-1" hidden><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-clipboard-list"/></svg>Brief</button>
-          <button class="tab" role="tab" id="tab-module" data-tab="module" aria-controls="panel-module" aria-selected="false" tabindex="-1"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-eye"/></svg>Module</button>
-          <button class="tab" role="tab" id="tab-checks" data-tab="checks" aria-controls="panel-checks" aria-selected="false" tabindex="-1"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-check-circle"/></svg>Checks <span id="checks-badge" class="tab-badge" hidden></span></button>
-          <button class="tab" role="tab" id="tab-agents" data-tab="agents" aria-controls="panel-agents" aria-selected="true"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-bot"/></svg>Agents</button>
-          <button class="tab" role="tab" id="tab-files" data-tab="files" aria-controls="panel-files" aria-selected="false" tabindex="-1"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-folder"/></svg>Files</button>
-          <button class="tab" role="tab" id="tab-usage" data-tab="usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-pie-chart"/></svg>Usage</button>
-          <span id="preview-state" class="preview-state"></span>
-          <button id="preview-reload" class="ghost small" type="button" hidden><svg class="icon"><use href="#i-refresh"/></svg>Reload</button>
-          <button id="full-view" class="ghost small" type="button" title="Show only the module, filling the screen" hidden><svg class="icon"><use href="#i-expand"/></svg>Full view</button>
+        <div class="work-head">
+          <button id="chat-toggle" class="tool-btn" type="button" aria-controls="chat" aria-expanded="true" aria-label="Conversation" title="Hide the conversation"><svg class="icon"><use href="#i-sidebar"/></svg><span id="rail-dot" class="tool-dot" hidden></span></button>
+          <div class="tabs" role="tablist" aria-label="Workspace">
+            <button class="tab" role="tab" id="tab-brief" data-tab="brief" aria-controls="panel-brief" aria-selected="false" tabindex="-1" hidden><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-clipboard-list"/></svg>Brief</button>
+            <button class="tab" role="tab" id="tab-module" data-tab="module" aria-controls="panel-module" aria-selected="false" tabindex="-1"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-eye"/></svg>Module</button>
+            <button class="tab" role="tab" id="tab-checks" data-tab="checks" aria-controls="panel-checks" aria-selected="false" tabindex="-1"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-check-circle"/></svg>Checks <span id="checks-badge" class="tab-badge" hidden></span></button>
+            <button class="tab" role="tab" id="tab-agents" data-tab="agents" aria-controls="panel-agents" aria-selected="true"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-bot"/></svg>Agents</button>
+            <button class="tab" role="tab" id="tab-files" data-tab="files" aria-controls="panel-files" aria-selected="false" tabindex="-1"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-folder"/></svg>Files</button>
+            <button class="tab" role="tab" id="tab-usage" data-tab="usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1"><svg class="icon tab-icon" aria-hidden="true"><use href="#i-tab-pie-chart"/></svg>Usage</button>
+          </div>
+          <button id="preview-reload" class="tool-btn" type="button" aria-label="Reload the module" title="Reload the module" hidden><svg class="icon"><use href="#i-refresh"/></svg></button>
+          <button id="full-view" class="tool-btn" type="button" aria-label="Full view" title="Full view: only the module, filling the screen" hidden><svg class="icon"><use href="#i-expand"/></svg></button>
         </div>
         <div id="panel-brief" class="panel brief-panel" role="tabpanel" aria-labelledby="tab-brief" hidden>
           <form id="brief-form" class="brief" novalidate>

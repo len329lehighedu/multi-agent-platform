@@ -86,7 +86,9 @@ def look(path: Path) -> Repo:
         state.behind = _count(path, state.base) if state.base else 0
         return state
     if state.own:
-        state.unpushed, state.own_behind = _count(path, f"{state.own}..HEAD"), _count(path, f"HEAD..{state.own}")
+        # What came in from the team's version is on GitHub already, so it is not counted as something to send.
+        state.unpushed = _count(path, "HEAD", "--not", state.own, *([state.base] if state.base else []))
+        state.own_behind = _count(path, f"HEAD..{state.own}")
     if state.base:
         state.ahead = _count(path, f"{state.base}..HEAD")
         state.behind = _count(path, state.base, *([state.own] if state.own else []), "--not", "HEAD")

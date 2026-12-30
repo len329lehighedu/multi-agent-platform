@@ -301,6 +301,20 @@ class Sharing(TeamCase):
         self.assertEqual((done["unpushed"], done["pull_request"]["pushed"]), (0, True))
         self.assertIn("Planets%20in%20Compare", done["pull_request"]["url"])
 
+    def test_a_teammates_work_brought_into_a_branch_is_not_counted_as_own(self):
+        """The console said "4 changes to share" when three of them were the team's own, brought in by Combine."""
+        alice, bob = self.alice, self.bob
+        alice.write({"engine/alice.py": "A = 1\n"})
+        bob.write({"engine/bob.py": "B = 1\n"})
+        alice.share(["engine/alice.py"], "Alice's part")
+        self.merge_on_github(bob.share(["engine/bob.py"], "Bob's part")["work_branch"])
+        self.assertEqual(alice.state()["unpushed"], 0)
+        alice.team("/combine")
+        state = alice.state()
+        self.assertEqual((state["unpushed"], state["actions"]["share"]["ok"]), (1, True))  # the joining commit, which the pull request still needs
+        self.assertEqual(alice.share([], "")["unpushed"], 0)
+        self.assertIn("engine/bob.py", git(self.github, "ls-tree", "-r", "--name-only", alice.branch()))
+
     def test_direct_mode_and_a_teammate_who_was_first(self):
         alice, bob = self.alice, self.bob
         alice.write({"engine/a.py": "A = 1\n"})

@@ -113,11 +113,12 @@ work/
 
 ### For every piece of work
 
-The strip at the top of a shared module always shows where you are and the next step.
+The top right of a shared module says what is new, with one button for the next step. Press the words to see who did what, and your
+teammates' work. When it only says **Team**, there is nothing to do.
 
-![The team strip, with a teammate's work waiting for review](images/team-strip.jpg)
+![The team part, opened, with a teammate's work waiting for review](images/team.jpg)
 
-1. **Get latest.** Start from what the others finished. The strip tells you when there is something new.
+1. **Get latest.** Start from what the others finished. The top right tells you when there is something new.
    If two shared changes disagree, it says which checks fail. You can go on working, or press **Ask the Builder to fix it**.
 2. **Prompt.** Add a feature or a change, and try the result.
 3. **Open a pull request.** The title and the description are already written from what the agents did; read them, and untick files
@@ -125,7 +126,7 @@ The strip at the top of a shared module always shows where you are and the next 
 
    ![The pull request dialog](images/pull-request.jpg)
 
-4. **Review.** Open **Teammates' work** and press **Try it**: the platform checks and runs your teammate's version without touching
+4. **Review.** Open the team part at the top right (the number is how many wait) and press **Try it**: the platform checks and runs your teammate's version without touching
    yours. On GitHub, the tab **Files changed** shows every line. Comment there, or press **Approve**.
 5. **Merge.** Press **Merge pull request** on GitHub. Then everyone presses **Get latest**; the author goes back to the shared version.
 
@@ -135,7 +136,7 @@ The strip at the top of a shared module always shows where you are and the next 
   other's way.
 - **Tell each other who changes which existing tab.** Two people in the same tab is where conflicts come from.
 - **Small pull requests, often.** One tab or one idea each. They are quick to review and rarely collide.
-- **The shared version moved on while you worked?** The strip says so. **Bring it in** adds the new work to yours and runs the checks.
+- **The shared version moved on while you worked?** The top right says so. **Bring it in** adds the new work to yours and runs the checks.
 - **You both changed the same lines?** Nothing is lost and nothing is overwritten. **Let the agents combine them**: they work on a copy
   and run the checks, then your folder gets both parts together. Read the choices they list: a file one of you deleted and the other changed is
   kept, and of a picture you both replaced you get both. If some checks still fail, press **Ask the Builder to fix it**. Then try the module and
@@ -194,10 +195,10 @@ right. Write down everything that confuses you, even for a moment: that is the p
 | 5 | B, C, D | **Open from GitHub** with the same link, open the **Module** tab | the same module as A |
 | 6 | B, C, D, at the same time | B: a **new tab**. C: another **new tab**. D: a change **inside an existing tab** | each is built on their own computer |
 | 7 | B, C, D | Open a pull request each | three pull requests on GitHub, with readable text |
-| 8 | A | **Teammates' work > Try it** for each, then comment or approve on GitHub | their version runs; A's own is untouched |
+| 8 | A | Open the team part at the top right, **Try it** for each, then comment or approve on GitHub | their version runs; A's own is untouched |
 | 9 | A | Merge B's, then C's, then D's on GitHub | GitHub says "able to merge" for each. If not, its author presses **Bring it in** first |
 | 10 | all | **Get latest**, use every tab | all three features are there and everyone sees the same |
-| 11 | A and B, on purpose | Both change **the title of the same tab**, each to something else, and open a pull request. Merge A's | B's strip reports a conflict |
+| 11 | A and B, on purpose | Both change **the title of the same tab**, each to something else, and open a pull request. Merge A's | B sees **Same lines changed** at the top right |
 | 12 | B | **Let the agents combine them**, look at the choices, update the pull request | nothing lost; the checks pass |
 | 13 | C | During a build, close the terminal. Start the platform again, press **Keep going** | the build goes on |
 | 14 | D | **Get a problem report** from any run and read it | understandable; no key in it |

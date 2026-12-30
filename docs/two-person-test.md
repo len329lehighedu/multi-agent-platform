@@ -45,7 +45,7 @@ About 45 minutes and $1 in all. Paste the prompts as they are. We ran exactly th
    ```
 
 5. **Both: Open a pull request.** Read the title and the text before you send it.
-6. **B looks at A's work** (**Teammates' work > Try it**), then A's pull request is merged on GitHub.
+6. **B looks at A's work** (the team part at the top right > **Try it**), then A's pull request is merged on GitHub.
 7. **B's pull request probably cannot be merged now.** The tabs are separate, but both of you changed the calculations they share. This is normal:
    B presses **Let the agents combine them** (seconds), reads what was decided, uses both tabs, and presses **Update the pull request**.
 8. **Merge B's pull request** on GitHub. **Both: Get latest.** Both of you now see air resistance and the planets.
@@ -73,8 +73,8 @@ Then fill in the [feedback](#feedback). The parts below are the full test.
 - [ ] **11. Two features at the same time.** Both use **New feature**, each on their own computer:
       A: `Add a tab that shows what vaccination changes.` B: `Add a tab that compares two values of R0 side by side.`
 - [ ] **12. Pull requests** (both). Read the title and description before you send them. *Would a stranger understand them?*
-- [ ] **13. Review** (each the other's). **Teammates' work > Try it**, use the new tab, then comment or approve on GitHub. Your own version is untouched.
-- [ ] **14. Merge.** Merge A's pull request, then B's. If GitHub refuses the second, B follows what the strip says (**Bring it in**, or
+- [ ] **13. Review** (each the other's). Open the team part at the top right, **Try it**, use the new tab, then comment or approve on GitHub. Your own version is untouched.
+- [ ] **14. Merge.** Merge A's pull request, then B's. If GitHub refuses the second, B follows what the top right says (**Bring it in**, or
       **Let the agents combine them**), then updates the pull request.
 - [ ] **15. Get latest** (both). Both new tabs are there, and both of you see the same module.
 - [ ] **16. A conflict on purpose.** Both change the title of the **same tab**, each to something else, and open a pull request. Merge A's.
