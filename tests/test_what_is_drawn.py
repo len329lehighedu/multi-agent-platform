@@ -207,6 +207,80 @@ app(Fit=p)
 """)
         self.assertEqual(quiet["faults"], "")
 
+    def test_a_series_that_vanished_beside_others(self):
+        body = """
+log = figure(title="Error", y_axis_type="log", **NAMED); log.line(x, x + 1, color="red", legend_label="kept"); log.line(x, %s, legend_label="lost")
+gaps = figure(title="Gaps", y_axis_type="log", **NAMED); gaps.line(x, x + 1); s = ColumnDataSource(dict(x=[], y=[])); gaps.line("x", "y", source=s, legend_label="every second")
+kinds = figure(title="Kinds", **NAMED); kinds.line(x, x)
+kinds.scatter("x", "y", color="kind", source=ColumnDataSource(dict(x=[1, 2], y=[1, 2], kind=%s)), legend_label="words")
+kinds.scatter("x", "y", color=factor_cmap("kind", ["red", "blue"], ["0", "1"]), source=ColumnDataSource(dict(x=[1, 2], y=[1, 2], kind=%s)), legend_label="classes")
+bars = figure(title="Bars", y_axis_type="log", **NAMED); t = ColumnDataSource(dict(x=[1, 2], low=[%s, 1], high=[3, 4])); bars.scatter([1, 2], [2, 3])
+bars.add_layout(Whisker(base="x", lower="low", upper="high", source=t))
+app(Fit=column(button("Fit", lambda: s.update(data=dict(x=[1, 2, 3, 4, 5], y=%s))), log, gaps, kinds, bars))
+"""
+        said = self.opened(body % ("0 * x", '["cat", "dog"]', "[0, 1]", "0", "[1, 0, 1, 0, 1]"))
+        for name, plot, why in (("lost", "Error", "0 or below on a log axis"), ("every second", "Gaps", "joins neighbours only"), ("words", "Kinds", "no colours, such as 'cat'"),
+                                ("classes", "Kinds", "all of it is grey"), ("1 of 2 error bars", "Bars", "end them above 0")):
+            self.one(said, "not drawn as meant", name, f"'{plot}' in the tab 'Fit'", why)
+        self.assertNotIn("'kept'", said["faults"])
+        good = self.opened(body % ("np.where(x < 5, 0, x)", '["red", "blue"]', '["0", "1"]', ".5", "[1, 2, 1, 0, 1]"))
+        self.assertEqual((good["faults"], good["look"]), ("", []))
+
+    def test_a_series_without_a_result_yet_or_shown_later_is_quiet(self):
+        said = self.opened("""
+p = figure(title="Fit", y_axis_type="log", **NAMED); p.line(x, x + 1); p.line(x, np.full(50, np.nan), color="red", legend_label="nothing yet")
+s = ColumnDataSource(dict(x=[1, 2], y=[0, 0])); p.line("x", "y", source=s, legend_label="later")
+app(Fit=column(button("Fit", lambda: s.update(data=dict(x=[1, 2], y=[1, 2]))), p))
+""")
+        self.assertEqual(said["faults"], "")
+
+    def test_what_a_learner_cannot_compare_is_a_question(self):
+        """After the last button: a line that is still far from its points before "Fit" is the start of the lesson."""
+        body = """
+def plot(title): return figure(title=title, **NAMED)
+growth = plot("Growth"); growth.scatter(x, x, color="#1f77b4", legend_label="data"); s = ColumnDataSource(dict(x=x, y=0 * x)); growth.line("x", "y", source=s, line_color="%s", legend_label="fit")
+later = plot("Later"); later.scatter(x + %s, x, color="#1f77b4"); later.line(x, x, color="#c2185b", legend_label="simulated")
+waves = plot("Waves"); waves.line(x, x, color="red", legend_label="wave 1"); waves.line(x, x, color="blue", line_dash="%s", legend_label="wave 2")
+sizes = plot("Sizes"); sizes.line(x, x, color="red", legend_label="small"); sizes.line(x, %s * x, color="blue", legend_label="large")
+spike = plot("Spike"); spike.line(x, np.where(x == 0, %s, x)); spike.line([0, 10], [3, 3]); spike.line(x, .1 + x * 1e-17)
+app(Fit=column(button("Fit", lambda: s.update(data=dict(x=x, y=%s))), growth, later, waves, sizes, spike))
+"""
+        said = self.opened(body % ("#1f77b4", 21, "solid", 1000, 1000, "0 * x"))
+        self.assertEqual(said["faults"], "")
+        for part in ("is far from the dots beside it: 'fit' in 'Growth'", "none of the x values of the dots beside it: 'simulated' in 'Later'", "hides it: 'wave 1' and 'wave 2' in 'Waves'",
+                     "'small' beside 'large' in 'Sizes'", "to 1e+03 in 'Spike'", "nearly one colour: 'fit' and 'data' in 'Growth'"):
+            self.assertTrue(any(part in line for line in said["look"]), (part, said["look"]))
+        self.assertEqual(self.opened(body % ("#c2185b", 1, "dashed", 5, 11, "x + .1"))["look"], [])
+
+    def test_marks_along_an_axis_and_an_orbit_are_no_data_to_follow(self):
+        said = self.opened("""
+p = figure(title="Dependence", **NAMED); p.line(x, x + 5); p.scatter(x, 0 * x + .1, marker="dash")
+orbit = figure(title="Orbit", **NAMED); a = np.linspace(0, 6.3, 50); orbit.line(np.cos(a), np.sin(a)); orbit.scatter(x + 5, x)
+app(Look=column(p, orbit))
+""")
+        self.assertEqual(said["look"], [])
+
+    def test_a_table_that_is_hard_to_read(self):
+        body = """
+rows = ColumnDataSource({"#": [1, 2], "score": [%s, .5], "depth": ["3", %s]})
+t = table(rows, "#", "score", "depth"); t.index_position = %s; app(Runs=t)
+"""
+        said = self.opened(body % ("0.00009848089381", "None", "0"))
+        self.one(said, "hard to read", "two columns '#'", "index_position=None", "9.848089381e-05 in the column 'score'", "'(null)' in the column 'depth'")
+        self.assertEqual(self.opened(body % ("245000.55", "'none'", "None"))["faults"], "")
+        formatted = self.opened("""
+t = table(ColumnDataSource(dict(score=[1 / 3, None])), "score"); t.columns[0].formatter = NumberFormatter(format="0.000"); app(Runs=t)
+""")
+        self.assertEqual(formatted["faults"], "")
+
+    def test_a_formula_shown_as_typed(self):
+        body = r"""
+note = Div(text=r"%s"); app(Theory=column(note, table(ColumnDataSource(dict(law=[r"%s"])), "law")))
+"""
+        said = self.opened(body % (r"The slope is $\frac{dx}{dt}$.", r"\(\theta\)"))
+        self.one(said, "as typed", "'\\\\frac{dx}{dt}$.' in a text of the tab 'Theory'", "in the table 'law' in the tab 'Theory'")
+        self.assertEqual(self.opened(body % (r"<p>\(\frac{dx}{dt}\) and $$\theta$$, <code>\alpha</code>, C:\Users, $5</p>", "θ"))["faults"], "")
+
     def test_a_mistake_that_only_a_status_text_tells(self):
         body = """
 status, storage = Div(text=""), {}
@@ -317,6 +391,12 @@ wait = figure(title="Later", height=500, sizing_mode="stretch_width", **NAMED); 
 small = figure(title="Small", height=200, sizing_mode="stretch_width", **NAMED); small.line([], [])
 poor = column(plot("Covered", "top_right", legend_label="a"), buttons("Fit the model to the data"), names("absolute error in percent"), wait, note, sizing_mode="stretch_width")
 good = column(plot("Free corner", "top_left", legend_label="a"), buttons("Fit"), names("error"), small, sizing_mode="stretch_width")
+long = [f"catalyst number {n} of the table" for n in range(12)]
+def names_on(title, turned):
+    p = figure(title=title, x_range=long, height=300, sizing_mode="stretch_width", x_axis_label="catalyst", y_axis_label="yield"); p.vbar(x=long, top=1, width=.8)
+    p.xaxis.major_label_orientation = turned
+    return p
+good.children.append(names_on("Turned", .9)); poor.children.append(names_on("Smear", "horizontal"))
 half = row(plot("Data"), figure(title="Result", height=300, sizing_mode="stretch_width", **NAMED), sizing_mode="stretch_width")
 app(Good=good, Poor=poor, Half=half)
 """
@@ -333,10 +413,24 @@ app(Good=good, Poor=poor, Half=half)
         problems = visual.layout_problems(measured)
         self.assertEqual({p["where"] for p in problems}, {"tab Poor"}, problems)
         text = " ".join(p["problem"] for p in problems)
-        for part in ("The legend covers what it explains (Covered: ", "do not fit: Fit the model to the data; absolute error in percent", "main plot empty ('Later')"):
+        for part in ("The legend covers what it explains (Covered: ", "do not fit: Fit the model to the data; absolute error in percent", "main plot empty ('Later')",
+                     "printed over each other (Smear: 12 names along x"):
             self.assertIn(part, text)
-        self.assertFalse(visual.layout_problems(measured, leave=("empty", "dots", "text", "legend")))
+        self.assertFalse(visual.layout_problems(measured, leave=("empty", "dots", "text", "legend", "names")))
         self.assertIn("tab Good: still without data after the buttons: Small.", " ".join(visual.layout_questions(measured)))
+        self.assertEqual((measured["Good"]["figures"], measured["Half"]["figures"]), (3, 2))
+
+
+class PlannedPlots(unittest.TestCase):
+    def test_a_tab_with_fewer_plots_than_planned_is_a_question(self):
+        """The core result of a feature was missing from its tab until somebody looked (inclusion probabilities)."""
+        plot = lambda kind, asks: {"id": "p", "kind": kind, "question_answered": asks}
+        ui = {"tabs": [{"title": "Fit", "plots": [plot("line", "Does it fit?"), plot("bar", "Which terms are included?"), plot("summary table", "How good is it?")]}]}
+        said = visual.layout_questions({"Fit": {"figures": 1}}, ui)
+        self.assertEqual(len(said), 1)
+        self.assertIn("tab Fit: 2 plots are planned and it has 1. Planned: Does it fit?; Which terms are included?", said[0])
+        for measured in ({"Fit": {"figures": 2}}, {"Fit": {}}, {"Another": {"figures": 0}}):
+            self.assertEqual(visual.layout_questions(measured, ui), [])
 
 
 if __name__ == "__main__":

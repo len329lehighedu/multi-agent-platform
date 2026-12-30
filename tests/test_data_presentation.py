@@ -66,6 +66,17 @@ class Kit(unittest.TestCase):
         self.assertEqual(r.glyph.marker, "triangle")
         self.assertEqual(self.labels(), ["cat", "dog", "Training data (2)", "Test data (1)"])
 
+    def test_the_legend_names_nothing_that_is_not_drawn(self):
+        data, fit, empty = dots(30), ColumnDataSource({"t": [], "y": []}), ColumnDataSource({"t": [], "y": []})
+        self.kit["draw_points"](self.plot, data, "t", "y", "train")
+        self.kit["draw_points"](self.plot, empty, "t", "y", "validation")
+        self.kit["draw_model"](self.plot, fit, "t", "y", "Pinned run")
+        self.assertEqual(self.labels(), ["Training data (30)"])
+        fit.data, empty.data = dict(dots(9).data), dict(dots(4).data)
+        self.assertEqual(self.labels(), ["Training data (30)", "Validation data (4)", "Pinned run"])
+        fit.data = {"t": [1, 2], "y": [float("nan")] * 2}
+        self.assertEqual(self.labels(), ["Training data (30)", "Validation data (4)"])
+
     def test_switches_show_a_part_only_when_all_its_groups_are_on(self):
         r = self.kit["draw_points"](self.plot, dots(3), "t", "y")
         switches = self.kit["layer_switches"](x1=[r], Data=[r])

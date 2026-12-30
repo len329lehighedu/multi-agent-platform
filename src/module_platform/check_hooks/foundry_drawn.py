@@ -9,13 +9,14 @@ from __future__ import annotations  # the module may run on an older Python
 
 import re
 from numbers import Real
+from types import SimpleNamespace
 
 import numpy as np
 from bokeh.colors import named
 from bokeh.core.property.vectorization import Field, Unspecified, Value
-from bokeh.models import (AnnularWedge, Axis, Button, CategoricalAxis, Circle, DataRange1d, DataTable, Div, Dropdown, FileInput, FixedTicker, GlyphRenderer, GraphRenderer,
-                          Grid, HBar, Image, ImageRGBA, ImageURL, LayoutDOM, Legend, Line, LogScale, MercatorAxis, MultiChoice, MultiSelect, Plot, Range1d, Rect, Scatter,
-                          TextInput, Toggle, VBar, Wedge)
+from bokeh.models import (AnnularWedge, Axis, Band, Button, CategoricalAxis, CategoricalColorMapper, Circle, DataRange1d, DataTable, Div, Dropdown, FileInput, FixedTicker, GlyphRenderer, GraphRenderer,
+                          Grid, HBar, Image, ImageRGBA, ImageURL, LayoutDOM, Legend, Line, LogScale, MercatorAxis, MultiChoice, MultiSelect, Paragraph, Plot, PreText,
+                          Range1d, Rect, Scatter, StringFormatter, TextInput, Toggle, VBar, Wedge, Whisker)
 from sitecustomize import ASKS
 
 SHOWN = 12  # places named of one kind
@@ -25,6 +26,8 @@ SAYS_SO = re.compile(r"\bzoomed\b|\bzooms in\b|\bclose-up\b", re.I)
 WAITS = re.compile(r"\b(guess|missing)\b", re.I)  # beside ASKS: "Your guess is still missing."
 EDGES = re.compile(r"\b(plus|minus|upper|lower|high|low|top|bottom|max\w*|min\w*)\b|[+\u2212\u00b1-]", re.I)  # what tells the two edges of one band apart
 CSS_COLOUR = re.compile(r"#[0-9a-f]{3,8}$|(rgb|hsl)a?\(", re.I)
+TYPESET = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]|\$\$.*?\$\$|<(script|style|code|pre)\b.*?</\1>|<[^>]+>", re.S)  # what Bokeh sets in a Div, and what is no text
+TEX = re.compile(r"(?<![A-Za-z]:)\\[a-zA-Z]{2,}[^\s<>]*")  # but not C:\Users
 
 
 def _age(part) -> tuple:
@@ -62,26 +65,48 @@ def _scales(plot, renderer):
     return plot.extra_x_scales.get(renderer.x_range_name, plot.x_scale), plot.extra_y_scales.get(renderer.y_range_name, plot.y_scale)
 
 
-def _draws(plot, renderer) -> bool:
-    """At least one mark of this renderer can be seen: it has a row, a place on both axes (0 has none on a log axis) and a colour."""
-    source = getattr(renderer, "data_source", None)
-    if source is None or not hasattr(source, "data"):
-        return True  # a map, a network, a file the browser reads
-    glyph, rows = renderer.glyph, max((len(column) for column in source.data.values()), default=1)
-    can = np.ones(rows, dtype=bool)
-    for scale, names in zip(_scales(plot, renderer), (("x", "left", "right"), ("y", "top", "bottom", "y1", "y2"))):
+def _marks(plot, renderer) -> tuple[np.ndarray, np.ndarray]:
+    """For each row: has it a place, and can that place be shown (0 has none on a log axis)?"""
+    glyph, source = renderer.glyph, renderer.data_source
+    rows = max((len(column) for column in source.data.values()), default=1)
+    there, can = np.ones(rows, dtype=bool), np.ones(rows, dtype=bool)
+    for scale, names in zip(_scales(plot, renderer), (("x", "left", "right", "x0", "x1"), ("y", "top", "bottom", "y1", "y2", "y0"))):
         for name in names:
             spec = _spec(glyph, name)
             values = None if spec is None else _values(renderer, spec) if isinstance(spec, Field) else np.full(rows, spec) if isinstance(spec, (int, float)) else None
             if values is not None and len(values) == rows:
-                can &= np.isfinite(values) & ((values > 0) | (not isinstance(scale, LogScale)))
+                there &= np.isfinite(values)
+                can &= (values > 0) | (not isinstance(scale, LogScale))
+    return there, there & can
+
+
+def _miscoloured(renderer) -> str:
+    """Why no mark of a renderer gets the colour it should have: it is not drawn, or all of it is grey."""
     for name in ("fill_color", "line_color"):
-        spec = _spec(glyph, name)
-        if isinstance(spec, Field) and spec.transform is Unspecified:
-            column = list(source.data.get(spec.field, []))[:200]  # none for a colour given by its name; (r, g, b) is one too
-            if column and all(isinstance(value, str) and not CSS_COLOUR.match(value) and value.lower() not in named.__all__ for value in column):
-                return False
-    return bool(can.any())
+        spec = _spec(renderer.glyph, name)
+        column = list(renderer.data_source.data.get(spec.field, []))[:200] if isinstance(spec, Field) else []  # none for a colour given by its name; (r, g, b) is one too
+        if column and spec.transform is Unspecified and all(isinstance(value, str) and not CSS_COLOUR.match(value) and value.lower() not in named.__all__ for value in column):
+            return f"its colour column '{spec.field}' holds words that are no colours, such as {column[0]!r}"
+        if column and isinstance(spec.transform, CategoricalColorMapper) and all(isinstance(value, Real) for value in column) and all(isinstance(f, str) for f in spec.transform.factors):
+            return f"all of it is grey: the column '{spec.field}' holds numbers and the named categories are texts: make the column texts too"
+    return ""
+
+
+def _draws(plot, renderer) -> bool:
+    """At least one mark of this renderer can be seen: it has a row, a place on both axes and a colour."""
+    if not hasattr(getattr(renderer, "data_source", None), "data"):
+        return True  # a map, a network, a file the browser reads
+    return bool(_marks(plot, renderer)[1].any()) and "no colours" not in _miscoloured(renderer)
+
+
+def _lost(plot, renderer, drawn) -> str:
+    """Why a series that has values shows none of them. One of missing values only is a result that is not there yet."""
+    there, can = _marks(plot, renderer)
+    if there.any() and not can.any():
+        return "it is 0 or below on a log axis, where nothing is drawn"
+    if isinstance(renderer.glyph, Line) and can.sum() > 2 and not (can[1:] & can[:-1]).any() and not any(r is not renderer and r.data_source is renderer.data_source for r in drawn):
+        return "every point stands between values that cannot be shown, and a line joins neighbours only: give it the points that can be shown"
+    return _miscoloured(renderer)
 
 
 def _shows(plot) -> bool:
@@ -128,6 +153,50 @@ def _alike(a, b) -> bool:
     (kind, size, *colours), (other_kind, other_size, *other_colours) = a, b
     apart = size and other_size and max(size, other_size) >= 2 * min(size, other_size)  # the selected line and the thin ones behind it
     return kind == other_kind and not apart and all(float(np.linalg.norm(one - other)) < SAME_COLOUR for one, other in zip(colours, other_colours))
+
+
+def _curve(renderer) -> tuple[np.ndarray, np.ndarray] | None:
+    """The points of a line or of dots that have both numbers."""
+    x, y = (_values(renderer, _spec(renderer.glyph, name)) for name in ("x", "y"))
+    if x is None or y is None or len(x) != len(y):
+        return None
+    there = np.isfinite(x) & np.isfinite(y)
+    return x[there], y[there]
+
+
+def _compared(plot, drawn, names):
+    """(kind, what) for what a learner compares in one plot and may not be able to: only somebody who sees the picture can say whether it is meant."""
+    curves = [(r, names.get(r.id) or str(getattr(r.glyph, "y", "")), c) for r in drawn if isinstance(r.glyph, (Line, Scatter)) and (c := _curve(r)) and len(c[0]) > 2]
+    lines, dots = ([c for c in curves if isinstance(c[0].glyph, kind)][:30] for kind in (Line, Scatter))  # each is compared with each
+    for at, (r, name, (x, y)) in enumerate(lines):
+        for other, other_name, (u, v) in lines[at + 1:]:
+            if (np.array_equal(x, u) and np.abs(y - v).max() <= .003 * (np.ptp([y, v]) or 1) and r.y_range_name == other.y_range_name
+                    and not any(line.glyph.line_dash for line in (r, other))):
+                yield "hidden", f"'{name}' and '{other_name}'"
+        beside = [(points, u, v) for points, _name, (u, v) in dots if len(u) > 5 and points.y_range_name == r.y_range_name]
+        shared = [(u >= x.min()) & (u <= x.max()) for _points, u, _v in beside]
+        if not beside or (np.diff(x) < 0).any():  # an orbit or a loop has no height for each x
+            continue
+        if not any(inside.any() for inside in shared):
+            yield "apart", f"'{name}'"
+        far = [np.sqrt(np.mean((v[i] - np.interp(u[i], x, y)) ** 2)) / np.std(v[i]) for (_points, u, v), i in zip(beside, shared) if i.sum() > 5 and np.ptp(v[i]) > 0]  # marks along an axis are no data
+        if far and min(far) > 1.2:
+            yield "misses", f"'{name}'"
+    for r, name, _line in lines:
+        for points, other_name, _dots in dots:
+            if names.get(r.id) and names.get(points.id) and name != other_name and (a := _look(r)) and (b := _look(points)) and np.linalg.norm(a[2] - b[2]) < SAME_COLOUR:
+                yield "one colour", f"'{name}' and '{other_name}'"
+    if isinstance(plot.y_scale, LogScale):
+        return
+    ys = [(name, y) for r, name, (_x, y) in curves if len(y) > 5 and r.y_range_name == "default"]
+    sizes = sorted((np.ptp(y), name) for name, y in ys if np.ptp(y) > 1e-9 * max(1, np.abs(y).max()))  # a level line has no size
+    if sizes and sizes[-1][0] > 50 * sizes[0][0]:
+        yield "squeezed", f"'{sizes[0][1]}' beside '{sizes[-1][1]}'"
+    elif ys:
+        every = np.concatenate([y for _name, y in ys])
+        low, high = np.percentile(every, [2, 98])
+        if high > low and np.ptp(every) > 30 * (high - low):
+            yield "squeezed", f"most values from {low:.3g} to {high:.3g}, a few from {every.min():.3g} to {every.max():.3g}"
 
 
 def _bounds(axis) -> tuple[float, float] | None:
@@ -180,6 +249,8 @@ class Look:
         self.walked = False  # every button of every tab was pressed: before that, an empty plot may only not have had its turn
         self.held, self.moved = {}, set()  # id of a plot: its ranges as the app opened; the plots whose range a control moves
         self.untitled, self.outside, self.alike, self.cut = {}, {}, {}, {}
+        self.lost, self.drew, self.cells, self.typed = {}, set(), {}, {}  # series that show nothing, those that did once; tables and texts that read badly
+        self.compared = {}  # tab: [(kind, place)] as its last button left it
 
     def _in(self, tab, name, more="") -> str:
         return " ".join(f"'{name}' in the tab '{tab}'{f' ({self.files[tab]})' if tab in self.files else ''}{more}".split())
@@ -188,7 +259,16 @@ class Look:
 
     def look(self, tab, layout, pressed=False) -> None:
         """Note what the plots and tables of a tab show now; `pressed`: after one of its buttons."""
-        plots = self.fill(tab, layout)
+        plots, tables, texts = self.fill(tab, layout)
+        self.compared[tab] = []
+        for text in texts:
+            if typed := TEX.search(TYPESET.sub(" ", str(text.text))):
+                self.typed.setdefault((tab, typed.group()), f"{typed.group()[:60]!r} in a text of the tab '{tab}'")
+        for table in tables:
+            try:
+                self._cells(tab, table)
+            except Exception:  # an unusual table: left alone
+                continue
         titled = {of.id for plot in plots for _side, axis, of in _sides(plot) if _titled(axis)}  # a plot above another may leave the shared title to it
         for plot in plots:
             drawn = [r for r in plot.renderers if isinstance(r, GlyphRenderer) and r.visible and hasattr(r.data_source, "data")]
@@ -197,17 +277,20 @@ class Look:
                     self._axes(tab, plot, drawn, titled)
                 drawn = [r for r in drawn if any(len(column) for column in r.data_source.data.values())]
                 self._ranges(tab, plot, drawn, layout)
-                self._colours(tab, plot, drawn)
+                names = {r.id: str(getattr(item.label, "value", None) or "").split(" (")[0] for legend in plot.legend for item in legend.items if item.visible for r in item.renderers}
+                self._colours(tab, plot, drawn, names)
+                self._series(tab, plot, drawn, names)
+                self.compared[tab] += [(kind, f"{what} in {self._in(tab, self.names[plot.id])}") for kind, what in _compared(plot, drawn, names)]
                 if pressed:
                     self._flat(tab, plot, drawn)
             except Exception:  # an unusual plot: left alone
                 continue
 
     def fill(self, tab, layout) -> list:
-        """Only what is empty: a plot that showed something once, whatever was set or pressed, is not. Returns the plots that are shown."""
+        """Only what is empty: a plot that showed something once, whatever was set or pressed, is not. Returns the plots, tables and texts that are shown."""
         every = sorted(layout.references(), key=_age)  # once: walking through a tab's models takes a hundredth of a second
         hidden = {part.id for box in every if isinstance(box, LayoutDOM) and not box.visible for part in box.select({"type": LayoutDOM})}
-        plots, tables = ([part for part in every if isinstance(part, kind) and part.visible and part.id not in hidden] for kind in (Plot, DataTable))
+        plots, tables, texts = ([part for part in every if isinstance(part, kind) and part.visible and part.id not in hidden] for kind in (Plot, DataTable, (Div, Paragraph)))
         self.names.update({plot.id: _title(plot) or f"untitled plot {at}" for at, plot in enumerate(plots, 1)})
         for plot in plots:
             if plot.id not in self.shown:
@@ -222,7 +305,7 @@ class Look:
         here = {part.id for part in (*plots, *tables)}
         for gone in [id_ for id_, (where, *_rest) in list(self.parts.items()) if where == tab and id_ not in here]:
             self.parts.pop(gone)  # an empty plot that the result replaced, or that was hidden
-        return plots
+        return plots, tables, [text for text in texts if not isinstance(text, PreText)]
 
     def ranges(self, doc) -> None:
         """Called as the app opens and with every other setting of a control: a window the learner moves is not a range that hides points."""
@@ -287,8 +370,39 @@ class Look:
                 else:  # a curve that runs away is often cut on purpose, and a window is the learner's to move
                     self.cut.setdefault((plot.id, side), self._in(tab, self.names[plot.id], what))
 
-    def _colours(self, tab, plot, drawn) -> None:
-        names = {r.id: str(getattr(item.label, "value", None) or "").split(" (")[0] for legend in plot.legend for item in legend.items if item.visible for r in item.renderers}
+    def _series(self, tab, plot, drawn, names) -> None:
+        """One series that vanished beside others: the plot is not empty, and nobody misses it."""
+        for r in drawn:
+            name = names.get(r.id) or str(getattr(r.glyph, "y", "") or type(r.glyph).__name__)
+            key = tab, self.names[plot.id], name
+            if why := _lost(plot, r, drawn):
+                self.lost.setdefault(key, f"'{name}' in {self._in(tab, self.names[plot.id])}, because {why}")
+            else:
+                self.drew.add(key)
+        for bar in [part for part in plot.center if isinstance(part, (Whisker, Band)) and part.visible and part.dimension == "height" and isinstance(plot.y_scale, LogScale)]:
+            low = _values(SimpleNamespace(data_source=bar.source), _spec(bar, "lower"))
+            if low is not None and low.ndim and (low <= 0).any():
+                self.lost.setdefault((tab, self.names[plot.id], bar.id), f"{int((low <= 0).sum())} of {len(low)} error bars in {self._in(tab, self.names[plot.id])}, because they "
+                                     "reach 0 or below on a log axis: end them above 0")
+
+    def _cells(self, tab, table) -> None:
+        where = self._in(tab, ", ".join(str(c.title or c.field) for c in table.columns)[:60])
+        for column in table.columns:
+            title, values = str(column.title or column.field), list(table.source.data.get(column.field, []))[:200]
+            typed = next((value for value in (title, *values) if isinstance(value, str) and TEX.search(value)), None)
+            if typed:
+                self.typed.setdefault((where, title), f"{typed[:60]!r} in the table {where}, where no formula is set: write it in plain characters")
+            if title.strip() == "#" and table.index_position is not None:
+                self.cells.setdefault((where, "#"), f"{where}: two columns '#', its own and Bokeh's row numbers (`index_position=None` leaves those out)")
+            if type(column.formatter) is not StringFormatter:
+                continue
+            if any(value is None for value in values) and getattr(column.formatter, "null_format", "(null)") == "(null)":
+                self.cells.setdefault((where, title), f"{where}: '(null)' in the column '{title}' (write what a missing value means there)")
+            raw = next((float(value) for value in values if isinstance(value, Real) and np.isfinite(value) and float(f"{value:.9g}") != value), None)
+            if raw is not None:
+                self.cells.setdefault((where, title), f"{where}: {raw!r} in the column '{title}' (`formatter=NumberFormatter(format=\"0.000\")`, or ScientificFormatter)")
+
+    def _colours(self, tab, plot, drawn, names) -> None:
         looks = [(names[r.id], look) for r in drawn if names.get(r.id) and (look := _look(r))]
         for i, (name, look) in enumerate(looks):
             for other, other_look in looks[i + 1:]:
@@ -325,6 +439,9 @@ class Look:
              "Give each a default that has a result, or draw the data alone; on a log axis nothing at 0 or below is drawn, and a colour column holds CSS colours."),
             (self._empty("table", False), "A table without rows: {}", "These tables show only their headers after every button of their tab was pressed with the default settings: {}. "
              "Choose defaults that give at least one row, or leave the table out while it has none (`visible=False`)."),
+            ([place for key, place in list(self.lost.items()) if key not in self.drew], "Not drawn as meant: {}", "These parts of a plot have values and are not drawn as meant: {}."),
+            (self.cells.values(), "A table that is hard to read: {}", "These tables are hard to read: {}."),
+            (self.typed.values(), "A formula shown as typed: {}", "The learner reads these formulas as typed: {}. In a Div put the whole formula between \\( and \\); a single $ marks nothing there."),
             (self.outside.values(), "Data points outside the plot: {}", "A fixed axis range hides data: {}. Let the range follow the data (no `x_range`, `y_range`, `start` or `end`), or make it wide enough."),
             (self.alike.values(), "Two series that look the same: {}", "Two series of one plot look the same: {}. Give each a colour of its own, or another dash or marker."),
             (self.untitled.values(), "No axis title: {}", "These axes have no title: {}. Name the quantity and its unit: `figure(x_axis_label=\"time (s)\", y_axis_label=\"height (m)\")`."))
@@ -332,7 +449,13 @@ class Look:
 
     def questions(self) -> list[str]:
         flat = [place for id_, place in list(self.flat.items()) if id_ not in self.moves]
+        compared = lambda kind: [place for places in list(self.compared.values()) for its, place in list(places) if its == kind]
         kinds = ((self._empty("plot", True) + self._empty("table", True), "Still empty after the buttons of their tab: {}. Does the learner see what to do there?"),
                  (flat, "Every line is flat with the default settings: {}. Is that the lesson, or do the defaults show nothing?"),
-                 (self.cut.values(), "A fixed axis range leaves something out: {}. Does the learner still see what matters?"))
+                 (self.cut.values(), "A fixed axis range leaves something out: {}. Does the learner still see what matters?"),
+                 (compared("hidden"), "One line lies on another and hides it: {}. If they are equal on purpose, is the upper one dashed; if not, do the defaults show the difference?"),
+                 (compared("apart"), "A line covers none of the x values of the dots beside it: {}. Is it a forecast, or should it be computed for the same times or settings as the data?"),
+                 (compared("misses"), "A line is far from the dots beside it: {}. Is it meant to follow them, and is a bad fit the lesson?"),
+                 (compared("one colour"), "A line and dots with different names have nearly one colour: {}. Can the learner tell them apart, or do they belong together?"),
+                 (compared("squeezed"), "Something much larger flattens the rest of the plot: {}. Can the learner still read what matters?"))
         return [text.format(_listed(places)) for found, text in kinds if (places := _once(found))]

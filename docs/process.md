@@ -149,9 +149,11 @@ Each module is one folder that runs alone, in the SINDy layout (`src/module_plat
   set to another value, each tab's button is pressed and every other tab opened after it. An error on the way, a page that computes for
   more than 8 seconds before it is there, or a slider that freezes the page fails the checks, with the line it comes from. So does a
   mistake in the code that a callback catches and only writes into a status text. On the same walk (`check_hooks/foundry_drawn.py`) the
-  plots and tables are read: one that stays empty after its buttons, axes without titles, points outside a fixed range, or two series in
-  nearly one colour go to the Builder, and to the person as open points when they stay. What may be meant that way (only flat lines, a
-  plot that waits for the learner or for a control the checks do not use) is a question for the Designer, who sees the pictures.
+  plots and tables are read: one that stays empty after its buttons, axes without titles, points outside a fixed range, two series in
+  nearly one colour, a series or error bars that cannot be drawn, a formula shown as typed, or a table with raw numbers go to the Builder,
+  and to the person as open points when they stay. What may be meant that way (only flat lines, a plot that waits for the learner or for a
+  control the checks do not use, a line that hides another or is far from its data, fewer plots than planned) is a question for the Designer,
+  who sees the pictures.
 - **Visual review after a build** (`src/module_platform/visual.py`): once the checks pass, a headless
   browser (Playwright with the installed Google Chrome) opens the preview and captures the page and each
   ui_spec tab. Code records what it can tell alone (the app did not render, a tab is missing, console

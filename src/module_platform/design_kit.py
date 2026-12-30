@@ -310,9 +310,12 @@ def _refit(plot) -> None:
                 continue
             if len(there) != len(item.renderers):
                 item.renderers = there
-            if kind == "data":
-                item.label = {"value": f"{text} ({sum({id(r.data_source): _count(r) for r in there}.values())})"}
-            elif kind == "class":  # shown with the look of its first dot, in whichever source has one
+            if kind != "class":  # nothing is drawn yet: the entry comes with the data
+                counts = {id(r.data_source): _count(r) for r in there}
+                item.visible = any(counts.values())
+                if kind == "data":
+                    item.label = {"value": f"{text} ({sum(counts.values())})"}
+            else:  # shown with the look of its first dot, in whichever source has one
                 field, _, factor = text.partition(":")
                 named = [(r, [str(v) for v in r.data_source.data.get(field, [])]) for r in dots if getattr(r.glyph.fill_color, "field", None) == field]
                 owner, rows = next(((r, rows) for r, rows in named if factor in rows), (there[0], []))
@@ -349,7 +352,7 @@ def _above(plot) -> None:
     _wrap(plot)
 
 
-def _in_legend(plot, name: str, label: str, renderer) -> None:
+def _in_legend(plot, name: str, label: str, renderer) -> LegendItem:
     """One entry for each kind of dot, class or line. Classes have a legend of their own: hiding one would hide every dot."""
     own = name.startswith("class:")
     _above(plot)
@@ -360,9 +363,11 @@ def _in_legend(plot, name: str, label: str, renderer) -> None:
         plot.add_layout(legend, "above")
     item = next((i for i in legend.items if i.name == name), None)
     if item is None:
-        legend.items.append(LegendItem(label=label, renderers=[renderer], name=name))
+        item = LegendItem(label=label, renderers=[renderer], name=name)
+        legend.items.append(item)
     elif renderer not in item.renderers and not own:
         item.renderers.append(renderer)
+    return item
 
 
 def _hover(plot, renderer, label: str, x: str, y: str) -> None:
@@ -420,7 +425,8 @@ def draw_model(plot, source, x: str, y: str, label: str = "Model", variable: int
     look = {{"color": "line_color", "width": "line_width"}.get(key, key): value for key, value in look.items()}
     renderer = plot.line(x, y, source=_source(source, x, y), **{"line_color": MODEL_COLORS[variable % len(MODEL_COLORS)], "line_width": 3.2, **look})
     renderer.name = "model"
-    _in_legend(plot, f"model:{label}", label, renderer)
+    item = _in_legend(plot, f"model:{label}", label, renderer)
+    renderer.data_source.on_change("data", lambda attr, old, new: _refit(plot) if bool(_count(renderer)) != item.visible else None)
     _hover(plot, renderer, label, x, y)
     _refit(plot)
     return renderer
@@ -733,7 +739,7 @@ KIT_FILES = {"templates/base.html": BASE_HTML, "static/css/module.css": MODULE_C
 EARLIER_THEMES = {
     "5ace20cceba593d1",
     "4200bb6844c25792", "8473830cc270cb38", "1adef48cfd2189a4", "9b78a4c85ee57bb8",
-    "5b40862857c945b1", "b9a6f813760420ea", "576af9b7318a2438",
+    "5b40862857c945b1", "b9a6f813760420ea", "576af9b7318a2438", "d0ca7f2c54d4be53",
 }
 
 
