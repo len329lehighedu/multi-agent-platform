@@ -92,7 +92,7 @@ Nothing is built until the user approves the plan.
    its attempt kept. A check that failed before the work began is said to be older than it.
 5. **Verify.** The Tester reads the real test output and reports one result per planned case
    (`qa_report`). Cases the automated run did not exercise must be `not_run` with a reason.
-   Code rejects a report with missing cases or a `ready_for_review` verdict next to failures. A
+   Code sets a case with a test named after it to that test's result, and works out the verdict. A
    defect that is news (not what the Designer noted, not a remark about tests) goes to the Builder
    once; what is left is an open point.
 6. **Summary.** Code renders the result for the user (per-case evidence, defects, what was not run).

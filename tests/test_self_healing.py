@@ -823,6 +823,9 @@ class SelfHealingTests(Helpers):
 
             def generate(inner, request):
                 response = super().generate(request)
+                if request.metadata.get("key") == "file_set:build":  # no test names T2: with one, the case is as its test says
+                    data = json.loads(json.dumps(response.structured_output).replace("AC2, T2.", "AC2."))
+                    return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
                 if request.metadata.get("key") == "qa_report":
                     inner.reports += 1
                     if inner.reports == 1:  # the first report finds no test for T2

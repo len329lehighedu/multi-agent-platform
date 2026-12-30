@@ -52,8 +52,41 @@ def _tests(suite):
             yield item
 
 
+def _holds(test, trace):
+    """What is on the page a failing test looked at: repairs guessed at the title of a slider, the columns of a plot or a shared name again and again."""
+    if "bokeh.models" not in sys.modules:
+        return ""
+    from bokeh.document import Document
+    from bokeh.models import ColumnDataSource, LayoutDOM, Plot, Widget
+    places, found, shared = [vars(type(test)), vars(test)], {}, set()
+    while trace:
+        if os.path.basename(os.path.dirname(trace.tb_frame.f_code.co_filename)) == "tests":
+            places.append(trace.tb_frame.f_locals)
+        trace = trace.tb_next
+    for name, value in [pair for place in places for pair in list(place.items())]:
+        if name.strip("_") in ("storage", "store", "shared") and isinstance(value, dict):
+            shared |= {str(key) for key in value}
+        for item in value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else [value]:
+            for root in item.roots if isinstance(item, Document) else [item] if isinstance(item, LayoutDOM) else []:
+                found.update({model.id: model for model in root.references()})
+    lines = []
+    for model in sorted(found.values(), key=lambda model: (len(model.id), model.id)):
+        kind, has = type(model).__name__, model.properties_with_values()  # reading `.value` of a file input that has none raises
+        title, value = has.get("title") or has.get("label") or has.get("labels"), has.get("value", has.get("active"))
+        if isinstance(model, Plot):
+            lines.append(f"{kind} titled {getattr(model.title, 'text', '')!r}")
+        elif isinstance(model, ColumnDataSource):
+            lines.append("data source with the columns " + ", ".join(f"{key} ({len(column)})" for key, column in model.data.items())[:300])
+        elif isinstance(model, Widget) and (title or has.get("text")):
+            text = re.sub(r"<[^>]+>|\s+", " ", str(title or has["text"])).strip()
+            lines.append(f"{kind} {text[:80]!r}" + (f" = {str(value)[:40]}" if title and value is not None else ""))
+    lines = list(dict.fromkeys(lines))[:39] + ([f"names in the shared storage: {', '.join(sorted(shared))[:300]}"] if shared else [])
+    return f"What the page in {test._testMethodName} holds:\n" + "\n".join(f"- {line}" for line in lines) if found and lines else ""
+
+
 class Result(unittest.TextTestResult):
     waiting = []  # tests not started yet
+    looked = False  # said once: most tests of a tab fail on the same page
 
     def startTest(self, test):
         global now
@@ -71,13 +104,19 @@ class Result(unittest.TextTestResult):
         _write(now)
         now = None
 
-    def note(self, test, status, error=""):
+    def note(self, test, status, error="", trace=None):
         test = getattr(test, "test_case", test)  # a subTest counts for its test
         if isinstance(test, unittest.TestCase):
             if now and RANK.index(status) > RANK.index(now["status"]):
                 now["status"] = status
             if now and error:
                 now.setdefault("error", error)
+            if now and trace and not Result.looked:
+                try:
+                    now["holds"] = _holds(test, trace)
+                except Exception:  # a help, never a reason to stop
+                    now["holds"] = ""
+                Result.looked = bool(now["holds"])
             return
         # "setUpClass (test_x.T)" or "setUpModule (test_x)": unittest then runs none of its tests and does not name them.
         what, _, where = str(test).partition(" (")
@@ -91,11 +130,11 @@ class Result(unittest.TextTestResult):
 
     def addFailure(self, test, err):
         super().addFailure(test, err)
-        self.note(test, "FAIL", _one_line(err))
+        self.note(test, "FAIL", _one_line(err), err[2])
 
     def addError(self, test, err):
         super().addError(test, err)
-        self.note(test, "ERROR", _one_line(err))
+        self.note(test, "ERROR", _one_line(err), err[2])
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
@@ -112,7 +151,7 @@ class Result(unittest.TextTestResult):
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
         if err is not None:
-            self.note(test, "FAIL" if issubclass(err[0], test.failureException) else "ERROR", _one_line(err))
+            self.note(test, "FAIL" if issubclass(err[0], test.failureException) else "ERROR", _one_line(err), err[2])
 
 
 class Runner(unittest.TextTestRunner):
@@ -123,6 +162,32 @@ class Runner(unittest.TextTestRunner):
         result = super().run(test)
         _write({"done": True})
         return result
+
+
+def other_seeds():
+    """Runs each test named with every fixed seed moved on, several times, and prints how often it passed. Arguments: how many times, the tests."""
+    import random
+
+    import numpy as np
+    shift = 0
+    move = lambda seed: seed + shift if isinstance(seed, (int, np.integer)) and not isinstance(seed, bool) else seed
+    generator, seed_numpy, seed_python, State = np.random.default_rng, np.random.seed, random.seed, np.random.RandomState
+
+    class Moved(State):  # scikit-learn asks whether something is a RandomState
+        def __init__(self, seed=None):
+            super().__init__(move(seed))
+
+    np.random.default_rng, np.random.RandomState = lambda seed=None: generator(move(seed)), Moved
+    np.random.mtrand._rand = Moved()  # what scikit-learn takes without a seed, and then asks the same of
+    np.random.seed, random.seed = lambda seed=None: seed_numpy(move(seed)), lambda seed=None, *more: seed_python(move(seed), *more)
+    sys.path.insert(0, os.path.abspath("tests"))
+    for name in sys.argv[2:]:
+        passed = 0
+        for shift in range(101, 101 + int(sys.argv[1])):
+            result = unittest.TestResult()
+            unittest.defaultTestLoader.loadTestsFromName(name).run(result)
+            passed += result.testsRun == 1 and result.wasSuccessful() and not result.skipped
+        print(f"\n[platform seeds] {name.rpartition('.')[2]} {passed}", flush=True)
 
 
 def main():

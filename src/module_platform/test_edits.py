@@ -14,6 +14,7 @@ import difflib
 import copy
 import operator
 import re
+import textwrap
 from collections import Counter
 from pathlib import Path
 
@@ -358,6 +359,38 @@ def changed_tests(before: str, after: str | None, names: set[str] | None, elsewh
         text = lambda source, node, shown: "\n\n".join([source.segment(node), *(shown[k] for k in differ if shown.get(k))])
         changed.append({"test": test.name, "before": text(old, test, facts["shown"]), "after": renamed + text(file, node, now["shown"])})
     return changed
+
+
+def as_worked_out(before: str, after: str, right) -> bool:
+    """Only one expected number of a test was changed, and to the value `right` that the Tester worked out, while the old one differs from it:
+    such a correction was refused up to four times by a Tester that gave the same value itself (live, 2026-12-28)."""
+    numbers = re.findall(r"(?<![\w.])[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?(?![\w.]*\w)", str(right), re.I)
+    try:
+        old, new = (ast.parse("class T:\n" + textwrap.indent(textwrap.dedent(text), "    ")) for text in (before, after))
+    except (SyntaxError, ValueError):
+        return False
+    pairs, found = list(zip(ast.walk(old), ast.walk(new))), []
+    for one, other in pairs:
+        if isinstance(one, ast.Call) and isinstance(other, ast.Call) and _name(one.func) in ("assertAlmostEqual", "assertEqual") and len(one.args) >= 2:
+            for a, b in zip(one.args[:2], other.args[:2]):
+                was, now = _value(a, {}), _value(b, {})
+                if was is not None and now is not None and was != now:
+                    given = {k.arg: _value(k.value, {}) for k in one.keywords} | ({"places": _value(one.args[2], {})} if len(one.args) > 2 else {})
+                    room = 0.0 if _name(one.func) == "assertEqual" else given["delta"] if "delta" in given else 0.5 * 10 ** -given["places"] if given.get("places") is not None else 5e-8
+                    found.append((was, now, room))
+                    other.args[other.args.index(b)] = a  # the rest has to be the same
+    if len(found) != 1 or len(set(numbers)) != 1 or ast.dump(old) != ast.dump(new) or found[0][2] is None:
+        return False
+    (was, now, room), said = found[0], numbers[0]
+    # The same number, one of them perhaps rounded ("0.4055"). Being within the test's tolerance is not enough: a value half way to what a wrong module gives is too.
+    near = max(1e-9 * abs(float(said)), _rounded(said), _rounded(repr(now)))
+    return abs(now - float(said)) <= near and abs(was - float(said)) > max(near, room)
+
+
+def _rounded(number: str) -> float:
+    """Half of the last digit of a number written with two digits or more: what rounding can have taken from it."""
+    decimals, digits = len(number.partition(".")[2]), len(re.sub(r"^[-+0.]+|\.", "", number))
+    return 0.5 * 10 ** -decimals if "e" not in number.lower() and digits > 1 and decimals + digits > 2 else 0.0
 
 
 def _name_of_test(node) -> bool:

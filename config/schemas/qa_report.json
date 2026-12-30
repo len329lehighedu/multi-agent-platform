@@ -1,6 +1,6 @@
 {
   "type": "object",
-  "required": ["results", "defects", "verdict"],
+  "required": ["results", "defects"],
   "properties": {
     "results": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["case_id", "status", "evidence"], "properties": {
       "case_id": {"type": "string"},

@@ -366,8 +366,8 @@ class TestersFindings(StoppedHelpers):
             self.assertEqual((shown["reason"], shown["open_points"]), ("Ready to open; 1 thing to look at", 1))
             self.assertNotIn("needs repair", run["messages"][-1]["content"])
 
-    def test_remarks_about_tests_small_ones_and_other_agents_cost_nothing(self):
-        for defect in (finding("No test is named after T01 to T31"), finding("The legend is long", "minor"), finding("The source is missing", owner="researcher")):
+    def test_remarks_about_tests_and_small_ones_cost_nothing(self):
+        for defect in (finding("No test is named after T01 to T31"), finding("The legend is long", "minor")):
             provider = Agents(defects=[[defect]])
             _, _, run = self.built(provider)
             self.assertNotIn("finish", provider.builder_calls, defect)
@@ -381,7 +381,8 @@ class TestersFindings(StoppedHelpers):
             run.append_event(kind, data)
         news = lambda text: [d["actual"] for d in delivery.defects(run, {"defects": [finding(text)]})]
         for old in ("The first- and second-order entries of the legend have no line; only zero-order is drawn", "In the browser the bars stand at 0", "Two tests are missing",
-                    "The traceback 'Load the data first' is printed during a test", "The layout at the two widths was not checked"):
+                    "The traceback 'Load the data first' is printed during a test", "The layout at the two widths was not checked",
+                    "No oracle check (analytic sine decay, stability threshold) appears in the run output."):
             self.assertEqual(news(old), [], old)
         for new in (FAULT, "The predicted yield is negative at 700 K", "The overdamped case is missing", "A raw traceback stands under the plot",
                     "A negative mass is not checked and gives a complex period"):

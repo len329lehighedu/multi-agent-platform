@@ -20,11 +20,14 @@ from pathlib import Path
 
 from . import layout
 from . import reports
+from .artifacts import test_functions
 from .environment import LIBRARY_PATH, UTF8_TEXT, module_env
 from .workbench import SKIPPED
 
 CHECK_TIMEOUT = 180
 OUTPUT_TAIL = 3500
+SLOW_SUITE_MS = 60_000
+SEEDS = 5  # other seeds a failing test is tried with
 
 
 def run_checks(module: Path, only: list[str] | None = None, python: str | None = None) -> dict:
@@ -33,7 +36,8 @@ def run_checks(module: Path, only: list[str] | None = None, python: str | None =
 
     Each of `tests`: name, where (file.Class), status, and doc, seconds and error (one line) when there are any. What the
     platform itself has to say (out of time, a crash, an app that does not open) is always the first thing in `output`. When there are any,
-    `app`: the faults of an app that opens, a line each, and `look`: what only somebody who sees the pictures can judge."""
+    `app`: the faults of an app that opens, a line each, `look`: what only somebody who sees the pictures can judge, and `page`: what the page a
+    failing test looked at holds (apart from `output`, whose end is what most readers are shown)."""
     python = python or layout.python_for(module)
     shown = "python -m unittest discover -s tests" + ("" if python == sys.executable else f" (with {python})")
     if only:
@@ -55,7 +59,8 @@ def run_checks(module: Path, only: list[str] | None = None, python: str | None =
         except subprocess.TimeoutExpired as error:
             output, passed, (tests, _) = _partial(error), False, _recorded(records, "timeout")
             note = _timeout_report(error, tests)
-    seen = {}
+    holds = "".join(t.pop("holds", "") for t in tests)
+    seen = {"page": holds} if holds else {}
     if note:
         text = "" if note.startswith("tests timed out") else _tail(output)  # that report has what is worth reading of it
     else:
@@ -67,7 +72,7 @@ def run_checks(module: Path, only: list[str] | None = None, python: str | None =
             shown += opened["shown"]
             faults += [opened["output"], opened["faults"]]
             each = [*each, *opened["each"]] if opened["passed"] else []  # an app that does not open has one fault
-            seen = {"look": opened["look"]} if opened["look"] else {}
+            seen |= {"look": opened["look"]} if opened["look"] else {}
         if each:
             seen["app"] = list(dict.fromkeys(each))
         if any(faults):
@@ -75,6 +80,16 @@ def run_checks(module: Path, only: list[str] | None = None, python: str | None =
             text = hook_reports(output)
     output = "\n\n".join(part for part in (reports.plain(note).strip(), text.strip()) if part)
     return {"passed": passed, "command": shown, "output": output, "tests": tests[:TESTS_READ], "duration_ms": int((time.monotonic() - started) * 1000), **seen}
+
+
+def slow_tests(result: dict, own: set[str]) -> str:
+    """For the Builder, when a whole run takes long: which of its `own` tests the time goes to. It is no failure."""
+    slow = sorted((t for t in result.get("tests") or [] if t["name"] in own and t.get("seconds", 0) >= 5), key=lambda t: -t["seconds"])[:4]
+    if result.get("partial") or result.get("duration_ms", 0) < SLOW_SUITE_MS or not slow:
+        return ""
+    return (f"The checks take {result['duration_ms'] / 1000:.0f} s, and they run again after every change. Slowest: "
+            + ", ".join(f"{t['name']} ({t['where']}) {t['seconds']:.0f} s" for t in slow)
+            + ". Make these fast in the same answer (one result computed in setUpClass and shared, nothing computed twice); seeds, sample sizes and what they assert stay as they are.")
 
 
 def rerun_alone(module: Path, tests: list[dict], python: str | None = None) -> list[str]:
@@ -85,6 +100,28 @@ def rerun_alone(module: Path, tests: list[dict], python: str | None = None) -> l
              if t.get("status") in ("FAIL", "ERROR") and t.get("where") and not t["where"].startswith("unittest.")}
     found = run_checks(module, list(again), python)["tests"] if again else []
     return sorted({t["name"] for t in found if t["status"] == "ok" and f"{t['where']}.{t['name']}" in again})
+
+
+def other_seeds(module: Path, tests: list[dict], python: str | None = None) -> str:
+    """How failing `tests` that name a seed do with SEEDS other ones, for the Builder and the Tester: a 95 % interval that has to hold four times
+    on one seed fails one correct method in seven. It decides nothing."""
+    names = []
+    for test in tests:
+        file = Path(module) / "tests" / f"{str(test.get('where', '')).split('.')[0]}.py"
+        text = test_functions(file.read_text(encoding="utf-8", errors="replace")).get(test["name"], ("",))[0] if file.is_file() else ""
+        if test.get("status") == "FAIL" and test.get("seconds", 9) <= 2 and re.search(r"seed|random_state|default_rng|RandomState", text):
+            names.append(f"{test['where']}.{test['name']}")
+    if not names:
+        return ""
+    try:
+        done = subprocess.run([python or layout.python_for(module), "-c", "import foundry_run_tests; foundry_run_tests.other_seeds()", str(SEEDS), *names[:2]], cwd=module, env=_check_env(module),
+                              capture_output=True, timeout=30, **UTF8_TEXT)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return "".join(f"{name}: passes with {passed} of {SEEDS} other seeds, " + ("so with this one it may miss by chance although the method is right" if int(passed) > SEEDS / 2 else
+                   "so chance alone does not explain it: look for a fault in the method, or for a limit that is too tight") + ". Another seed is no "
+                   "repair: a check over several seeds, or a limit that a correct method meets on nearly every seed, is.\n"
+                   for name, passed in re.findall(r"^\[platform seeds\] (\w+) (\d+)$", done.stdout, re.M) if int(passed))
 
 
 # With what tabs have: a test that every tab has a button or a plot is a fair one.
