@@ -112,21 +112,38 @@ def plotted(source: str) -> dict[str, str] | None:
     return {key: " | ".join(sorted(set(ways))) for key, ways in found.items()}
 
 
-LOOK = {"width", "height", "min_height", "line_width", "size", "alpha", "fill_alpha", "line_alpha", "margin", "spacing", "border_radius"}
+LOOK = re.compile(r"(?:\w+_)?(?:colou?r|palette|alpha|dash|radius|location|orientation|title|label|text|visible)|(?:min_|max_|line_)?(?:width|height)|size|margin|padding|spacing"
+                  r"|\w*font\w*|styles?|stylesheets|css_classes|sizing_mode|button_type|description|placeholder|toolbar\w*")
 
 
-def only_look(before: str, after: str) -> bool:
-    """Two versions of a file differ in nothing but words, colours and sizes, which no test has to follow."""
+class _Plain(ast.NodeTransformer):
+    """Leaves out how a page looks. In `engine/` only words are left out: a `size` given to a function there is a part of the calculation."""
+
+    def __init__(self, page: bool):
+        self.page = page
+
+    def looks(self, name: str | None, value) -> bool:
+        """What is computed and then shown (`text=f"R2 {score}"`) is more than look."""
+        return self.page and bool(LOOK.fullmatch(name or "")) and not any(isinstance(n, ast.Call) or isinstance(n, ast.Name) and not n.id.isupper() for n in ast.walk(value))
+
+    def visit_Constant(self, node):
+        return ast.Constant("") if isinstance(node.value, str) and (" " in node.value or node.value.startswith("#")) else node  # "ridge" may be a method, "x" a column
+
+    def visit_Call(self, node):
+        node.keywords = [k for k in node.keywords if not self.looks(k.arg, k.value)]
+        return self.generic_visit(node)
+
+    def visit_Assign(self, node):
+        return None if all(isinstance(t, ast.Attribute) and self.looks(t.attr, node.value) for t in node.targets) else self.generic_visit(node)
+
+    def visit_Expr(self, node):
+        return None if isinstance(node.value, ast.Constant) else self.generic_visit(node)
+
+
+def only_look(before: str, after: str, page: bool = True) -> bool:
+    """Two versions of a file differ in nothing but words, colours and sizes, which no test has to follow. `page`: it draws one (a tab)."""
     trees = [_parse(before), _parse(after)]
-    if None in trees:
-        return False
-    for tree in trees:
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                node.value = ""
-            elif isinstance(node, ast.keyword) and node.arg in LOOK:
-                node.value = ast.Constant("")
-    return ast.dump(trees[0]) == ast.dump(trees[1])
+    return None not in trees and len({ast.dump(_Plain(page).visit(tree)) for tree in trees}) == 1
 
 
 def recomputed(before: str, after: str) -> list[dict]:

@@ -684,7 +684,7 @@ class ModuleBuilder:
         context = "\n\n".join([
             f"What was being built: {run.goal[:600]}",
             *([asked] if (asked := self._asked(run)) else []),
-            f"Real test output (tail):\n{str(result.get('output', ''))[-6000:]}",
+            f"Real test output (tail):\n{str(result.get('output', ''))[-6000:]}\n\n{page(result)}".strip(),
             "Code (the failing tests, what they exercise, and what this change wrote):\n" + self._repair_files(module, existing, str(result.get("output", "")), written),
             *([_tried_note(tried)] if tried else []),
             *([views] if (views := self._views(run_id, result, tried) if tried else self._ask_about_test(run_id, module, result)) else []),
@@ -1399,7 +1399,7 @@ class ModuleBuilder:
         kept = self._change_snapshot(run)
         text = lambda path: path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
         return bool(self._untested(files)) and kept.active and self._repairs_cost(run.id) < REPAIR_USD and any(
-            path.startswith(("engine/", "tabs/")) and path.endswith(".py") and not drawn.only_look(text(kept.folder / "files" / path), text(module / path))
+            path.startswith(("engine/", "tabs/")) and path.endswith(".py") and not drawn.only_look(text(kept.folder / "files" / path), text(module / path), page=path.startswith("tabs/"))
             for path in kept.changed(module))
 
     def _close_gaps(self, run_id: str, module: Path, known: dict, gaps: list[str], request: str = "") -> dict | None:
@@ -1565,7 +1565,7 @@ class ModuleBuilder:
         if not points and not left and not result.get("untested") and self._wants_a_test(run, module, [f["path"] for f in file_set["files"]]):
             if closed := self._close_gaps(run_id, module, known, [], request=asked):
                 result = closed
-                file_set = {**file_set, "files": file_set["files"] + [{"path": p} for p in self._change_snapshot(run).changed(module) if p.startswith("tests/")]}
+                file_set = {**file_set, "files": file_set["files"] + [{"path": p} for p in self._change_snapshot(run).changed(module)]}
         points += [{"test": "", "says": f"{fault['where']}: {fault['problem']}"[:400], "before": False} for fault in self._browser_faults(run_id, module, known)]
         points += self._as_points(left, points)
         points += self._still_foreign(run_id, module)
@@ -2443,7 +2443,7 @@ class ModuleBuilder:
             before = self._failed_before(run_id)
             asked_for = self._asked(self.store.get(run_id))
             context = (self._design_context(self.store.get(run_id), known, condensed=True) + (f"\n\n{asked_for}" if asked_for else "")
-                       + f"\n\nThe module's automated checks failed. Real output (tail):\n{result['output']}\n\n{self._comes_and_goes(module, result)}{self._slow_note(run_id, module, result)}Relevant files:\n"
+                       + f"\n\nThe module's automated checks failed. Real output (tail):\n{result['output']}\n\n{page(result)}{self._comes_and_goes(module, result)}{self._slow_note(run_id, module, result)}Relevant files:\n"
                        + self._repair_files(module, existing, result["output"] + "\n" + " ".join(f"tests/{str(t.get('where', '')).split('.')[0]}.py" for t in result.get("tests") or []
                                                                                                   if t.get("status") in ("FAIL", "ERROR", "timeout")), {f["path"] for f in file_set["files"]})
                        + self._same_failure_note(run_id, result["output"])
@@ -3436,8 +3436,8 @@ class ModuleBuilder:
         wrong = not result["passed"] or counts["failed"] or any(d["severity"] != "minor" for d in delivery.defects(run, artifact))
         artifact["verdict"] = "needs_repair" if wrong else "ready_for_review"
         listed = ", ".join(f"{n} {status.replace('_', ' ')}" for status, n in sorted(counts.items()))
-        if corrected or (not wrong and re.search(r"needs? repair|\bblocked\b|not ready", reply["message"], re.I)):
-            reply["message"] = f"The planned cases, by the results of their tests: {listed}."
+        if corrected or re.search(r"\bready\b" if wrong else r"needs? repair|\bblocked\b|not ready", f"{reply['message']} {reply['summary']}", re.I):
+            reply["message"] = reply["summary"] = f"The planned cases, by the results of their tests: {listed}."
         run.append_message(Message.create("agent", reply["message"], agent_id="tester"))
         run.append_event("agent.completed", {"agent_id": "tester", "step": "verify", "latency_ms": int((time.monotonic() - started) * 1000),
                                              "usage": usage, "attempts": attempt})
@@ -3616,12 +3616,14 @@ class ModuleBuilder:
         """The Tester's word, once, on a test that alone still fails, with the same value to the last digit, after two repairs that changed only code."""
         run = self.store.get(run_id)
         failing = [t for t in result.get("tests") or [] if t.get("status") in ("FAIL", "ERROR")]
-        rounds = [e for e in run.events if e.type == "build.checks"][-3:]
+        repairs, results = ([e for e in run.events if e.type == kind] for kind in ("build.files_written", "build.checks"))
+        repairs = repairs[-2:]
+        before = [e for e in results if repairs and e.sequence < repairs[0].sequence][-1:]
+        rounds = before + [e for e in results if before and e.sequence > repairs[0].sequence]  # more than three when the last word is a run of all tests
         if len(failing) != 1 or len(rounds) < 3 or colleagues.asked_so_far(run) >= colleagues.PER_RUN:
             return ""
         name, error = failing[0]["name"], str(failing[0].get("error") or "")[:200]
-        wrote = [e.data.get("files") or [] for e in run.events if e.type == "build.files_written" and e.sequence > rounds[0].sequence]
-        if not error or len(wrote) < 2 or any(p.startswith("tests/") for files in wrote for p in files) or any(
+        if not error or any(p.startswith("tests/") for e in repairs for p in [*(e.data.get("files") or []), *(e.data.get("deleted") or [])]) or any(
                 error not in str(e.data.get("output")) or failing_names({"output": e.data.get("output")})[0] != {name} for e in rounds) or any(
                 e.type == "team.asked" and f"Only {name} still" in str(e.data.get("question")) for e in run.events):
             return ""
@@ -3766,7 +3768,11 @@ def _tried_note(tried: list[dict]) -> str:
 
 def _event(result: dict) -> dict:
     """A checks result as an event records it."""
-    return {k: v for k, v in result.items() if k not in ("tests", "question", "halted")}
+    return {k: v for k, v in result.items() if k not in ("tests", "question", "halted", "page", "seeds")}
+
+
+def page(result: dict) -> str:
+    return f"{result['page']}\n\n" if result.get("page") else ""
 
 
 def new_hypothesis(diagnosis: dict, tried: list[dict]) -> bool:

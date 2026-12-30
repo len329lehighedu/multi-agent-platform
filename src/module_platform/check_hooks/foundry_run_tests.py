@@ -56,6 +56,7 @@ def _holds(test, trace):
     """What is on the page a failing test looked at: repairs guessed at the title of a slider, the columns of a plot or a shared name again and again."""
     if "bokeh.models" not in sys.modules:
         return ""
+    from bokeh.document import Document
     from bokeh.models import ColumnDataSource, LayoutDOM, Plot, Widget
     places, found, shared = [vars(type(test)), vars(test)], {}, set()
     while trace:
@@ -66,18 +67,19 @@ def _holds(test, trace):
         if name.strip("_") in ("storage", "store", "shared") and isinstance(value, dict):
             shared |= {str(key) for key in value}
         for item in value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else [value]:
-            if isinstance(item, LayoutDOM):
-                found.update({model.id: model for model in item.references()})
+            for root in item.roots if isinstance(item, Document) else [item] if isinstance(item, LayoutDOM) else []:
+                found.update({model.id: model for model in root.references()})
     lines = []
     for model in sorted(found.values(), key=lambda model: (len(model.id), model.id)):
-        kind, title = type(model).__name__, getattr(model, "title", None) or getattr(model, "label", None)
+        kind, has = type(model).__name__, model.properties_with_values()  # reading `.value` of a file input that has none raises
+        title, value = has.get("title") or has.get("label") or has.get("labels"), has.get("value", has.get("active"))
         if isinstance(model, Plot):
             lines.append(f"{kind} titled {getattr(model.title, 'text', '')!r}")
         elif isinstance(model, ColumnDataSource):
-            lines.append("data source with the columns " + ", ".join(f"{key} ({len(column)})" for key, column in model.data.items()))
-        elif isinstance(model, Widget) and (title or getattr(model, "text", "")):
-            text = re.sub(r"<[^>]+>|\s+", " ", str(title or model.text)).strip()
-            lines.append(f"{kind} {text[:80]!r}" + (f" = {str(model.value)[:40]}" if title and hasattr(model, "value") else ""))
+            lines.append("data source with the columns " + ", ".join(f"{key} ({len(column)})" for key, column in model.data.items())[:300])
+        elif isinstance(model, Widget) and (title or has.get("text")):
+            text = re.sub(r"<[^>]+>|\s+", " ", str(title or has["text"])).strip()
+            lines.append(f"{kind} {text[:80]!r}" + (f" = {str(value)[:40]}" if title and value is not None else ""))
     lines = list(dict.fromkeys(lines))[:39] + ([f"names in the shared storage: {', '.join(sorted(shared))[:300]}"] if shared else [])
     return f"What the page in {test._testMethodName} holds:\n" + "\n".join(f"- {line}" for line in lines) if found and lines else ""
 
@@ -176,6 +178,7 @@ def other_seeds():
             super().__init__(move(seed))
 
     np.random.default_rng, np.random.RandomState = lambda seed=None: generator(move(seed)), Moved
+    np.random.mtrand._rand = Moved()  # what scikit-learn takes without a seed, and then asks the same of
     np.random.seed, random.seed = lambda seed=None: seed_numpy(move(seed)), lambda seed=None, *more: seed_python(move(seed), *more)
     sys.path.insert(0, os.path.abspath("tests"))
     for name in sys.argv[2:]:

@@ -382,9 +382,15 @@ def as_worked_out(before: str, after: str, right) -> bool:
     if len(found) != 1 or len(set(numbers)) != 1 or ast.dump(old) != ast.dump(new) or found[0][2] is None:
         return False
     (was, now, room), said = found[0], numbers[0]
-    digits = len(said.lower().split("e")[0].partition(".")[2])
-    room = max(room, 0.5 * 10 ** -digits if digits > 1 and "e" not in said.lower() else 0.0)  # "0.4055" is a rounded value
-    return abs(now - float(said)) <= room < abs(was - float(said))
+    # The same number, one of them perhaps rounded ("0.4055"). Being within the test's tolerance is not enough: a value half way to what a wrong module gives is too.
+    near = max(1e-9 * abs(float(said)), _rounded(said), _rounded(repr(now)))
+    return abs(now - float(said)) <= near and abs(was - float(said)) > max(near, room)
+
+
+def _rounded(number: str) -> float:
+    """Half of the last digit of a number written with two digits or more: what rounding can have taken from it."""
+    decimals, digits = len(number.partition(".")[2]), len(re.sub(r"^[-+0.]+|\.", "", number))
+    return 0.5 * 10 ** -decimals if "e" not in number.lower() and digits > 1 and decimals + digits > 2 else 0.0
 
 
 def _name_of_test(node) -> bool:

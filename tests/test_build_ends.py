@@ -381,7 +381,8 @@ class TestersFindings(StoppedHelpers):
             run.append_event(kind, data)
         news = lambda text: [d["actual"] for d in delivery.defects(run, {"defects": [finding(text)]})]
         for old in ("The first- and second-order entries of the legend have no line; only zero-order is drawn", "In the browser the bars stand at 0", "Two tests are missing",
-                    "The traceback 'Load the data first' is printed during a test", "The layout at the two widths was not checked"):
+                    "The traceback 'Load the data first' is printed during a test", "The layout at the two widths was not checked",
+                    "No oracle check (analytic sine decay, stability threshold) appears in the run output."):
             self.assertEqual(news(old), [], old)
         for new in (FAULT, "The predicted yield is negative at 700 K", "The overdamped case is missing", "A raw traceback stands under the plot",
                     "A negative mass is not checked and gives a complex period"):

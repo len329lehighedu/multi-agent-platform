@@ -113,7 +113,7 @@ def standing(runs: list[RunRecord]) -> list[dict]:
 # A remark about the tests, not about the module. "Test" followed by one of the first words is a part of the data in machine learning.
 _TEST = (r"(?<!and )(?<!or )(?<!/)\btests?\b(?![ -](?:sets?|data\w*|sizes?|splits?|rows?|points?|samples?|images?|parts?|folds?|scores?|errors?|loss|accuracy|curves?"
          r"|metrics?|predictions?|r2|r²|mae|mse|rmse)\b)")
-ABOUT_TESTS = re.compile(rf"\btest_(?!size|set|data|split|score|error|loss|acc)\w+|\btraceback\b.{{0,120}}{_TEST}|{_TEST} output\b|\bcase ids?\b|\bunevidenced\b|\bunverified\b"
+ABOUT_TESTS = re.compile(rf"\btest_(?!size|set|data|split|score|error|loss|acc)\w+|\btraceback\b.{{0,120}}{_TEST}|{_TEST} output\b|\bin the (?:test )?run output\b|\bcase ids?\b|\bunevidenced\b|\bunverified\b"
                          rf"|\b(?:no|not|any) (?:\w+ ){{0,3}}{_TEST}|\bno(?:t in the)? evidence\b|\bw(?:as|ere) not checked\b|{_TEST} (?:\w+ ){{0,3}}(?:named|missing)\b", re.I)
 ABOUT_LOOK = re.compile(r"designer|screenshot|browser|bokeh ?(?:js|error|raise|report)|rendered page|platform check", re.I)
 
