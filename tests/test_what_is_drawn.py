@@ -219,10 +219,12 @@ bars.add_layout(Whisker(base="x", lower="low", upper="high", source=t))
 app(Fit=column(button("Fit", lambda: s.update(data=dict(x=[1, 2, 3, 4, 5], y=%s))), log, gaps, kinds, bars))
 """
         said = self.opened(body % ("0 * x", '["cat", "dog"]', "[0, 1]", "0", "[1, 0, 1, 0, 1]"))
-        for name, plot, why in (("lost", "Error", "0 or below on a log axis"), ("every second", "Gaps", "joins neighbours only"), ("words", "Kinds", "no colours, such as 'cat'"),
+        for name, plot, why in (("lost", "Error", "no place on a log axis"), ("every second", "Gaps", "joins neighbours only"), ("words", "Kinds", "no colours, such as 'cat'"),
                                 ("classes", "Kinds", "all of it is grey"), ("1 of 2 error bars", "Bars", "end them above 0")):
             self.one(said, "not drawn as meant", name, f"'{plot}' in the tab 'Fit'", why)
         self.assertNotIn("'kept'", said["faults"])
+        nameless = self.opened("p = figure(title='Loss', y_axis_type='log', **NAMED); p.line(x, x + 1); p.line(x, 0 * x); app(Fit=p)")
+        self.one(nameless, "not drawn as meant", "'y' in 'Loss'")
         good = self.opened(body % ("np.where(x < 5, 0, x)", '["red", "blue"]', '["0", "1"]', ".5", "[1, 2, 1, 0, 1]"))
         self.assertEqual((good["faults"], good["look"]), ("", []))
 
@@ -233,22 +235,27 @@ s = ColumnDataSource(dict(x=[1, 2], y=[0, 0])); p.line("x", "y", source=s, legen
 app(Fit=column(button("Fit", lambda: s.update(data=dict(x=[1, 2], y=[1, 2]))), p))
 """)
         self.assertEqual(said["faults"], "")
+        waits = self.opened("""
+p = figure(title="Loss", y_axis_type="log", **NAMED); p.line(x, x + 1); p.line(x, 0 * x, legend_label="your run"); app(Fit=column(TextInput(title="Your guess"), p))
+""")
+        self.assertEqual(waits["faults"], "")
+        self.assertIn("Not drawn after the buttons of their tab: 'your run'", waits["look"][0])
 
     def test_what_a_learner_cannot_compare_is_a_question(self):
         """After the last button: a line that is still far from its points before "Fit" is the start of the lesson."""
         body = """
 def plot(title): return figure(title=title, **NAMED)
 growth = plot("Growth"); growth.scatter(x, x, color="#1f77b4", legend_label="data"); s = ColumnDataSource(dict(x=x, y=0 * x)); growth.line("x", "y", source=s, line_color="%s", legend_label="fit")
-later = plot("Later"); later.scatter(x + %s, x, color="#1f77b4"); later.line(x, x, color="#c2185b", legend_label="simulated")
+later = plot("Later"); later.scatter(x + %s, x, color="#1f77b4"); later.line(x[::-1], x[::-1], color="#c2185b", legend_label="simulated")
 waves = plot("Waves"); waves.line(x, x, color="red", legend_label="wave 1"); waves.line(x, x, color="blue", line_dash="%s", legend_label="wave 2")
 sizes = plot("Sizes"); sizes.line(x, x, color="red", legend_label="small"); sizes.line(x, %s * x, color="blue", legend_label="large")
-spike = plot("Spike"); spike.line(x, np.where(x == 0, %s, x)); spike.line([0, 10], [3, 3]); spike.line(x, .1 + x * 1e-17)
+spike = plot("Spike"); spike.scatter(x, np.where(x == 0, %s, x)); spike.line([0, 10], [3, 3]); spike.line(x, .1 + x * 1e-17)
 app(Fit=column(button("Fit", lambda: s.update(data=dict(x=x, y=%s))), growth, later, waves, sizes, spike))
 """
         said = self.opened(body % ("#1f77b4", 21, "solid", 1000, 1000, "0 * x"))
         self.assertEqual(said["faults"], "")
         for part in ("is far from the dots beside it: 'fit' in 'Growth'", "none of the x values of the dots beside it: 'simulated' in 'Later'", "hides it: 'wave 1' and 'wave 2' in 'Waves'",
-                     "'small' beside 'large' in 'Sizes'", "to 1e+03 in 'Spike'", "nearly one colour: 'fit' and 'data' in 'Growth'"):
+                     "'small' beside 'large' in 'Sizes'", "a few from 0.204 to 1e+03 in 'Spike'", "nearly one colour: 'fit' and 'data' in 'Growth'"):
             self.assertTrue(any(part in line for line in said["look"]), (part, said["look"]))
         self.assertEqual(self.opened(body % ("#c2185b", 1, "dashed", 5, 11, "x + .1"))["look"], [])
 
@@ -260,26 +267,42 @@ app(Look=column(p, orbit))
 """)
         self.assertEqual(said["look"], [])
 
+    def test_lines_that_follow_no_dots_and_colours_that_belong_together_are_no_question(self):
+        said = self.opened("""
+def plot(title, **more): return figure(title=title, **NAMED, **more)
+limits = plot("Control chart"); limits.scatter(x, 10 + np.sin(x)); limits.line(x, 0 * x + 14, color="red", legend_label="upper limit of the model"); limits.line(0 * x + 11, x, color="black")
+classes = plot("Classes", y_range=(-1, 11)); classes.scatter(x, x, color="#1f77b4"); classes.line(x, 400 * (x - 5), color="black", legend_label="decision boundary")
+species = plot("Species"); species.scatter(x, x, color="green", legend_label="Hare data"); species.line(x, x, color="green", legend_label="Hare model"); species.line(x + 11, x, color="red", legend_label="forecast")
+energy = plot("Energy"); energy.line(x, np.sin(x)); energy.line(x, 1 + 1e-4 * np.sin(x), color="red"); energy.line(x, np.cos(x), line_width=8, color="#dddddd"); energy.line(x, np.cos(x), color="green")
+energy.line(x, x, line_dash="dashed", legend_label="pinned run"); energy.line(x, x, color="blue", legend_label="new run")
+peak = plot("Spectrum"); peak.line(x, np.where(x == 0, 900, x))
+app(Look=column(Div(text="The plot is zoomed."), limits, classes, species, energy, peak))
+""")
+        self.assertEqual([line for line in said["look"] if "fixed axis range" not in line], [])
+
     def test_a_table_that_is_hard_to_read(self):
         body = """
 rows = ColumnDataSource({"#": [1, 2], "score": [%s, .5], "depth": ["3", %s]})
 t = table(rows, "#", "score", "depth"); t.index_position = %s; app(Runs=t)
 """
         said = self.opened(body % ("0.00009848089381", "None", "0"))
-        self.one(said, "hard to read", "two columns '#'", "index_position=None", "9.848089381e-05 in the column 'score'", "'(null)' in the column 'depth'")
+        self.one(said, "hard to read", "two columns '#'", "index_position=None", "9.848089381e-05 in the column 'score' (`formatter=ScientificFormatter", "'(null)' in the column 'depth'")
         self.assertEqual(self.opened(body % ("245000.55", "'none'", "None"))["faults"], "")
+        self.one(self.opened("app(Runs=table(ColumnDataSource(dict(score=np.array([.1, .2], dtype='float32'))), 'score'))"), "0.10000000149011612 in the column 'score'", "0.000")
         formatted = self.opened("""
-t = table(ColumnDataSource(dict(score=[1 / 3, None])), "score"); t.columns[0].formatter = NumberFormatter(format="0.000"); app(Runs=t)
+t = table(ColumnDataSource(dict(score=[1 / 3, None])), "score"); t.columns[0].formatter = NumberFormatter(format="0.000")
+ids = table(ColumnDataSource({"#": [1, 2], "id": [1234567891, 1234567892]}), "#", "id"); ids.index_header = "row"; app(Runs=column(t, ids))
 """)
         self.assertEqual(formatted["faults"], "")
 
     def test_a_formula_shown_as_typed(self):
         body = r"""
-note = Div(text=r"%s"); app(Theory=column(note, table(ColumnDataSource(dict(law=[r"%s"])), "law")))
+note = Div(text=r"%s"); p = figure(title="Rate", x_axis_label=r"%s", y_axis_label="y"); p.line(x, x); app(Theory=column(note, p, table(ColumnDataSource(dict(law=[r"%s"])), "law")))
 """
-        said = self.opened(body % (r"The slope is $\frac{dx}{dt}$.", r"\(\theta\)"))
-        self.one(said, "as typed", "'\\\\frac{dx}{dt}$.' in a text of the tab 'Theory'", "in the table 'law' in the tab 'Theory'")
-        self.assertEqual(self.opened(body % (r"<p>\(\frac{dx}{dt}\) and $$\theta$$, <code>\alpha</code>, C:\Users, $5</p>", "θ"))["faults"], "")
+        said = self.opened(body % (r"The slope is $\frac{dx}{dt}$.", r"\alpha (1/s)", r"\(\theta\)"))
+        self.one(said, "as typed", r"\frac{dx}{dt}$. in a text of the tab 'Theory'", r"\alpha in an axis title of 'Rate'", r"\(\theta\) in the table 'law' in the tab 'Theory'")
+        good = self.opened(body % (r"<p>\(\frac{dx}{dt}\) and $$\theta$$, <code>\alpha</code>, C:\Users\mei, data\raw\file.csv, $5</p>", r"\(\alpha\) (1/s)", r"\bcat\b"))
+        self.assertEqual(good["faults"], "")
 
     def test_a_mistake_that_only_a_status_text_tells(self):
         body = """
@@ -392,12 +415,13 @@ small = figure(title="Small", height=200, sizing_mode="stretch_width", **NAMED);
 poor = column(plot("Covered", "top_right", legend_label="a"), buttons("Fit the model to the data"), names("absolute error in percent"), wait, note, sizing_mode="stretch_width")
 good = column(plot("Free corner", "top_left", legend_label="a"), buttons("Fit"), names("error"), small, sizing_mode="stretch_width")
 long = [f"catalyst number {n} of the table" for n in range(12)]
-def names_on(title, turned):
+def names_on(title, turned, long=long):
     p = figure(title=title, x_range=long, height=300, sizing_mode="stretch_width", x_axis_label="catalyst", y_axis_label="yield"); p.vbar(x=long, top=1, width=.8)
     p.xaxis.major_label_orientation = turned
     return p
-good.children.append(names_on("Turned", .9)); poor.children.append(names_on("Smear", "horizontal"))
+good.children += [names_on("Turned", .9), names_on("Between", "horizontal", ["a", "b", "c", "a catalyst with a very long name", "d", "e", "f", "g"])]; poor.children.append(names_on("Smear", "horizontal"))
 half = row(plot("Data"), figure(title="Result", height=300, sizing_mode="stretch_width", **NAMED), sizing_mode="stretch_width")
+half.children.append(figure(title="Comes with the result", visible=False, **NAMED))
 app(Good=good, Poor=poor, Half=half)
 """
 
@@ -418,7 +442,7 @@ app(Good=good, Poor=poor, Half=half)
             self.assertIn(part, text)
         self.assertFalse(visual.layout_problems(measured, leave=("empty", "dots", "text", "legend", "names")))
         self.assertIn("tab Good: still without data after the buttons: Small.", " ".join(visual.layout_questions(measured)))
-        self.assertEqual((measured["Good"]["figures"], measured["Half"]["figures"]), (3, 2))
+        self.assertEqual((measured["Good"]["figures"], measured["Half"]["figures"]), (4, 3))
 
 
 class PlannedPlots(unittest.TestCase):

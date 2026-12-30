@@ -16,7 +16,7 @@ from bokeh.colors import named
 from bokeh.core.property.vectorization import Field, Unspecified, Value
 from bokeh.models import (AnnularWedge, Axis, Band, Button, CategoricalAxis, CategoricalColorMapper, Circle, DataRange1d, DataTable, Div, Dropdown, FileInput, FixedTicker, GlyphRenderer, GraphRenderer,
                           Grid, HBar, Image, ImageRGBA, ImageURL, LayoutDOM, Legend, Line, LogScale, MercatorAxis, MultiChoice, MultiSelect, Paragraph, Plot, PreText,
-                          Range1d, Rect, Scatter, StringFormatter, TextInput, Toggle, VBar, Wedge, Whisker)
+                          Range1d, Rect, Scatter, Step, StringFormatter, TextInput, Toggle, VBar, Wedge, Whisker)
 from sitecustomize import ASKS
 
 SHOWN = 12  # places named of one kind
@@ -27,7 +27,13 @@ WAITS = re.compile(r"\b(guess|missing)\b", re.I)  # beside ASKS: "Your guess is 
 EDGES = re.compile(r"\b(plus|minus|upper|lower|high|low|top|bottom|max\w*|min\w*)\b|[+\u2212\u00b1-]", re.I)  # what tells the two edges of one band apart
 CSS_COLOUR = re.compile(r"#[0-9a-f]{3,8}$|(rgb|hsl)a?\(", re.I)
 TYPESET = re.compile(r"\\\(.*?\\\)|\\\[.*?\\\]|\$\$.*?\$\$|<(script|style|code|pre)\b.*?</\1>|<[^>]+>", re.S)  # what Bokeh sets in a Div, and what is no text
-TEX = re.compile(r"(?<![A-Za-z]:)\\[a-zA-Z]{2,}[^\s<>]*")  # but not C:\Users
+TEX = re.compile(r"\\(?:(?:[dt]?frac|sqrt|sum|prod|int|partial|nabla|infty|cdot|times|approx|leq?|geq?|neq|pm|sim|propto|hat|vec|tilde|overline|"
+                 r"alpha|beta|gamma|delta|(?:var)?epsilon|eta|(?:var)?theta|kappa|lambda|mu|xi|pi|rho|sigma|tau|(?:var)?phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Sigma|Phi|Psi|Omega)"
+                 r"(?![A-Za-z])|(?:text|math|bar|dot|ddot|begin)[a-z]*\{)[^\s<>]*")  # by name: a path (data\raw) and a search pattern (\bcat) have backslashes too
+FOLLOWS = re.compile(r"\b(fit\w*|model\w*|predict\w*|simulat\w*|regress\w*|estimat\w*|approximat\w*|trend|learned)\b", re.I)  # a line that should pass through the dots
+LIMIT = re.compile(r"upper|lower|limit|bound|threshold|[+\u00b1]", re.I)  # and one that should not
+LATER = re.compile(r"forecast|future|extrapolat|beyond", re.I)
+KEPT = re.compile(r"\b(pinned|kept|saved|previous|earlier)\b", re.I)  # equal to the new run until something is changed
 
 
 def _age(part) -> tuple:
@@ -103,7 +109,7 @@ def _lost(plot, renderer, drawn) -> str:
     """Why a series that has values shows none of them. One of missing values only is a result that is not there yet."""
     there, can = _marks(plot, renderer)
     if there.any() and not can.any():
-        return "it is 0 or below on a log axis, where nothing is drawn"
+        return "it is, or starts, at 0 or below, which has no place on a log axis: give it values above 0, or the plot a linear axis"
     if isinstance(renderer.glyph, Line) and can.sum() > 2 and not (can[1:] & can[:-1]).any() and not any(r is not renderer and r.data_source is renderer.data_source for r in drawn):
         return "every point stands between values that cannot be shown, and a line joins neighbours only: give it the points that can be shown"
     return _miscoloured(renderer)
@@ -166,37 +172,41 @@ def _curve(renderer) -> tuple[np.ndarray, np.ndarray] | None:
 
 def _compared(plot, drawn, names):
     """(kind, what) for what a learner compares in one plot and may not be able to: only somebody who sees the picture can say whether it is meant."""
-    curves = [(r, names.get(r.id) or str(getattr(r.glyph, "y", "")), c) for r in drawn if isinstance(r.glyph, (Line, Scatter)) and (c := _curve(r)) and len(c[0]) > 2]
-    lines, dots = ([c for c in curves if isinstance(c[0].glyph, kind)][:30] for kind in (Line, Scatter))  # each is compared with each
+    curves = [(r, names.get(r.id) or str(getattr(r.glyph, "y", "")), c) for r in drawn if isinstance(r.glyph, (Line, Step, Scatter)) and (c := _curve(r)) and len(c[0]) > 2]
+    lines, dots = ([c for c in curves if isinstance(c[0].glyph, kinds)][:30] for kinds in ((Line, Step), Scatter))  # each is compared with each
     for at, (r, name, (x, y)) in enumerate(lines):
-        for other, other_name, (u, v) in lines[at + 1:]:
-            if (np.array_equal(x, u) and np.abs(y - v).max() <= .003 * (np.ptp([y, v]) or 1) and r.y_range_name == other.y_range_name
-                    and not any(line.glyph.line_dash for line in (r, other))):
+        for upper, other_name, (u, v) in lines[at + 1:]:
+            if (np.array_equal(x, u) and np.abs(y - v).max() <= .003 * (np.ptp([y, v]) or 1) and r.y_range_name == upper.y_range_name
+                    and not KEPT.search(name + ' ' + other_name) and not upper.glyph.line_dash and r.glyph.line_width < 2 * upper.glyph.line_width):  # a dashed or thinner one leaves the lower to be seen
                 yield "hidden", f"'{name}' and '{other_name}'"
-        beside = [(points, u, v) for points, _name, (u, v) in dots if len(u) > 5 and points.y_range_name == r.y_range_name]
-        shared = [(u >= x.min()) & (u <= x.max()) for _points, u, _v in beside]
-        if not beside or (np.diff(x) < 0).any():  # an orbit or a loop has no height for each x
+        beside = [(u, v) for points, _name, (u, v) in dots if len(u) > 5 and points.y_range_name == r.y_range_name]
+        x, y = (x[::-1], y[::-1]) if x[0] > x[-1] else (x, y)
+        if not beside or (np.diff(x) < 0).any() or not np.ptp(x):  # an orbit, a loop or an upright line has no height for each x
             continue
-        if not any(inside.any() for inside in shared):
+        shared = [(u >= x[0]) & (u <= x[-1]) for u, _v in beside]
+        if not any(inside.any() for inside in shared) and not LATER.search(name):
             yield "apart", f"'{name}'"
-        far = [np.sqrt(np.mean((v[i] - np.interp(u[i], x, y)) ** 2)) / np.std(v[i]) for (_points, u, v), i in zip(beside, shared) if i.sum() > 5 and np.ptp(v[i]) > 0]  # marks along an axis are no data
-        if far and min(far) > 1.2:
+        far = [np.sqrt(np.mean((v[i] - np.interp(u[i], x, y)) ** 2)) / np.std(v[i]) for (u, v), i in zip(beside, shared) if i.sum() > 5 and np.ptp(v[i]) > 0]  # marks along an axis are no data
+        if far and min(far) > 1.2 and FOLLOWS.search(name.replace("_", " ")) and not LIMIT.search(name):
             yield "misses", f"'{name}'"
+    words = lambda name: set(name.lower().split())
     for r, name, _line in lines:
         for points, other_name, _dots in dots:
-            if names.get(r.id) and names.get(points.id) and name != other_name and (a := _look(r)) and (b := _look(points)) and np.linalg.norm(a[2] - b[2]) < SAME_COLOUR:
+            if (names.get(r.id) and names.get(points.id) and not words(name) & words(other_name)  # "Hare data" and "Hare model" belong together
+                    and (a := _look(r)) and (b := _look(points)) and np.linalg.norm(a[2] - b[2]) < SAME_COLOUR):
                 yield "one colour", f"'{name}' and '{other_name}'"
     if isinstance(plot.y_scale, LogScale):
         return
-    ys = [(name, y) for r, name, (_x, y) in curves if len(y) > 5 and r.y_range_name == "default"]
-    sizes = sorted((np.ptp(y), name) for name, y in ys if np.ptp(y) > 1e-9 * max(1, np.abs(y).max()))  # a level line has no size
-    if sizes and sizes[-1][0] > 50 * sizes[0][0]:
-        yield "squeezed", f"'{sizes[0][1]}' beside '{sizes[-1][1]}'"
-    elif ys:
-        every = np.concatenate([y for _name, y in ys])
-        low, high = np.percentile(every, [2, 98])
-        if high > low and np.ptp(every) > 30 * (high - low):
-            yield "squeezed", f"most values from {low:.3g} to {high:.3g}, a few from {every.min():.3g} to {every.max():.3g}"
+    low, high = _bounds(plot.y_range) or (-np.inf, np.inf)  # what a fixed range cuts off flattens nothing
+    seen = [(r, name, y[(y >= low) & (y <= high)]) for r, name, (_x, y) in curves if r.y_range_name == "default"]
+    seen = [(r, name, y) for r, name, y in seen if len(y) > 5 and np.ptp(y) > 1e-9 * max(1, np.abs(y).max())]  # a level line has no size
+    sizes = [(np.abs(y).max(), np.ptp(y), name) for _r, name, y in seen]
+    if sizes and (large := max(sizes, key=lambda size: size[1]))[1] > 50 * min(sizes)[0]:  # 1000 with small changes, a total energy, stands where it should
+        yield "squeezed", f"'{min(sizes)[2]}' beside '{large[2]}'"
+    for r, name, y in seen:  # a peak in a line is what the plot is about
+        low, high = np.percentile(y, [2, 98])
+        if isinstance(r.glyph, Scatter) and high > low and np.ptp(y) > 30 * (high - low):
+            yield "squeezed", f"most values of '{name}' from {low:.3g} to {high:.3g}, a few from {y.min():.3g} to {y.max():.3g}"
 
 
 def _bounds(axis) -> tuple[float, float] | None:
@@ -261,9 +271,11 @@ class Look:
         """Note what the plots and tables of a tab show now; `pressed`: after one of its buttons."""
         plots, tables, texts = self.fill(tab, layout)
         self.compared[tab] = []
-        for text in texts:
-            if typed := TEX.search(TYPESET.sub(" ", str(text.text))):
-                self.typed.setdefault((tab, typed.group()), f"{typed.group()[:60]!r} in a text of the tab '{tab}'")
+        said = [(text.text, f"a text of the tab '{tab}'") for text in texts]
+        said += [(axis.axis_label, f"an axis title of {self._in(tab, self.names[plot.id])}") for plot in plots for _side, axis, _of in _sides(plot)]
+        for text, place in said:
+            if isinstance(text, str) and (typed := TEX.search(TYPESET.sub(" ", text))):
+                self.typed.setdefault((place, typed.group()), f"{typed.group()[:60]} in {place}")
         for table in tables:
             try:
                 self._cells(tab, table)
@@ -372,9 +384,9 @@ class Look:
 
     def _series(self, tab, plot, drawn, names) -> None:
         """One series that vanished beside others: the plot is not empty, and nobody misses it."""
-        for r in drawn:
+        for at, r in enumerate(drawn):
             name = names.get(r.id) or str(getattr(r.glyph, "y", "") or type(r.glyph).__name__)
-            key = tab, self.names[plot.id], name
+            key = tab, self.names[plot.id], name, "" if r.id in names else at  # several lines without a name all read a column "y"
             if why := _lost(plot, r, drawn):
                 self.lost.setdefault(key, f"'{name}' in {self._in(tab, self.names[plot.id])}, because {why}")
             else:
@@ -382,7 +394,7 @@ class Look:
         for bar in [part for part in plot.center if isinstance(part, (Whisker, Band)) and part.visible and part.dimension == "height" and isinstance(plot.y_scale, LogScale)]:
             low = _values(SimpleNamespace(data_source=bar.source), _spec(bar, "lower"))
             if low is not None and low.ndim and (low <= 0).any():
-                self.lost.setdefault((tab, self.names[plot.id], bar.id), f"{int((low <= 0).sum())} of {len(low)} error bars in {self._in(tab, self.names[plot.id])}, because they "
+                self.lost.setdefault((tab, self.names[plot.id], bar.id), f"{int((low <= 0).sum())} of {len(low)} {'error bars' if isinstance(bar, Whisker) else 'places of a band'} in {self._in(tab, self.names[plot.id])}, because they "
                                      "reach 0 or below on a log axis: end them above 0")
 
     def _cells(self, tab, table) -> None:
@@ -391,16 +403,18 @@ class Look:
             title, values = str(column.title or column.field), list(table.source.data.get(column.field, []))[:200]
             typed = next((value for value in (title, *values) if isinstance(value, str) and TEX.search(value)), None)
             if typed:
-                self.typed.setdefault((where, title), f"{typed[:60]!r} in the table {where}, where no formula is set: write it in plain characters")
-            if title.strip() == "#" and table.index_position is not None:
+                self.typed.setdefault((where, title), f"{typed[:60]} in the table {where}, where no formula is set: write it in plain characters")
+            if title.strip() == "#" == table.index_header and table.index_position is not None:
                 self.cells.setdefault((where, "#"), f"{where}: two columns '#', its own and Bokeh's row numbers (`index_position=None` leaves those out)")
             if type(column.formatter) is not StringFormatter:
                 continue
             if any(value is None for value in values) and getattr(column.formatter, "null_format", "(null)") == "(null)":
                 self.cells.setdefault((where, title), f"{where}: '(null)' in the column '{title}' (write what a missing value means there)")
-            raw = next((float(value) for value in values if isinstance(value, Real) and np.isfinite(value) and float(f"{value:.9g}") != value), None)
-            if raw is not None:
-                self.cells.setdefault((where, title), f"{where}: {raw!r} in the column '{title}' (`formatter=NumberFormatter(format=\"0.000\")`, or ScientificFormatter)")
+            raw = [value for value in (float(value) for value in values if isinstance(value, Real)) if np.isfinite(value) and value % 1 and float(f"{value:.9g}") != value]
+            if raw:  # a long whole number is a count or an id
+                least = min(raw, key=abs)
+                form = 'NumberFormatter(format="0.000")' if abs(least) >= .001 else "ScientificFormatter(precision=3)"
+                self.cells.setdefault((where, title), f"{where}: {least!r} in the column '{title}' (`formatter={form}`)")
 
     def _colours(self, tab, plot, drawn, names) -> None:
         looks = [(names[r.id], look) for r in drawn if names.get(r.id) and (look := _look(r))]
@@ -432,6 +446,11 @@ class Look:
         return [self._in(tab, name, f", which waits for {why[tab]}" if waits else "") for id_, (tab, name, what) in list(self.parts.items())
                 if what == kind and id_ not in self.shown and tab in self.pressed and (tab in why) == waits]
 
+    def _undrawn(self, waits) -> list[str]:
+        """Zeros may stand for a result that only the learner can bring; a wrong colour stays wrong."""
+        return [place for key, place in list(self.lost.items())
+                if key not in self.drew and key[0] in self.pressed and ("log axis" in place and (key[0] in self.waits or key[0] in self.told)) == waits]
+
     def faults(self) -> list[tuple[str, list[str]]]:
         """Facts about Bokeh or about the default settings: for each kind what to do, with its places, and each place as a sentence of its own."""
         kinds = (
@@ -439,9 +458,9 @@ class Look:
              "Give each a default that has a result, or draw the data alone; on a log axis nothing at 0 or below is drawn, and a colour column holds CSS colours."),
             (self._empty("table", False), "A table without rows: {}", "These tables show only their headers after every button of their tab was pressed with the default settings: {}. "
              "Choose defaults that give at least one row, or leave the table out while it has none (`visible=False`)."),
-            ([place for key, place in list(self.lost.items()) if key not in self.drew], "Not drawn as meant: {}", "These parts of a plot have values and are not drawn as meant: {}."),
+            (self._undrawn(False), "Not drawn as meant: {}", "These parts of a plot have values and are not drawn as meant: {}."),
             (self.cells.values(), "A table that is hard to read: {}", "These tables are hard to read: {}."),
-            (self.typed.values(), "A formula shown as typed: {}", "The learner reads these formulas as typed: {}. In a Div put the whole formula between \\( and \\); a single $ marks nothing there."),
+            (self.typed.values(), "A formula shown as typed: {}", "The learner reads these formulas as typed: {}. In a text or an axis title put the whole formula between \\( and \\); a single $ marks nothing there."),
             (self.outside.values(), "Data points outside the plot: {}", "A fixed axis range hides data: {}. Let the range follow the data (no `x_range`, `y_range`, `start` or `end`), or make it wide enough."),
             (self.alike.values(), "Two series that look the same: {}", "Two series of one plot look the same: {}. Give each a colour of its own, or another dash or marker."),
             (self.untitled.values(), "No axis title: {}", "These axes have no title: {}. Name the quantity and its unit: `figure(x_axis_label=\"time (s)\", y_axis_label=\"height (m)\")`."))
@@ -451,6 +470,7 @@ class Look:
         flat = [place for id_, place in list(self.flat.items()) if id_ not in self.moves]
         compared = lambda kind: [place for places in list(self.compared.values()) for its, place in list(places) if its == kind]
         kinds = ((self._empty("plot", True) + self._empty("table", True), "Still empty after the buttons of their tab: {}. Does the learner see what to do there?"),
+                 (self._undrawn(True), "Not drawn after the buttons of their tab: {}. Does it come with something the learner does?"),
                  (flat, "Every line is flat with the default settings: {}. Is that the lesson, or do the defaults show nothing?"),
                  (self.cut.values(), "A fixed axis range leaves something out: {}. Does the learner still see what matters?"),
                  (compared("hidden"), "One line lies on another and hides it: {}. If they are equal on purpose, is the upper one dashed; if not, do the defaults show the difference?"),

@@ -106,7 +106,8 @@ MEASURE = r'''() => {
       const range = v.frame[flat ? 'x_ranges' : 'y_ranges'].get(axis[flat ? 'x_range_name' : 'y_range_name']), shown = names(range.factors), size = css(axis.major_label_text_font_size);
       if (shown.length < 2 || !axis.major_label_text_color || axis.major_label_text_alpha === 0 || !parseFloat(size)) continue;
       pen.font = `${size} ${css(axis.major_label_text_font) || 'helvetica'}`;
-      const need = flat ? Math.max(...shown.flatMap((name) => name.split('\n')).map((line) => pen.measureText(line).width)) : pen.measureText('M').width;
+      const wide = shown.map((name) => flat ? Math.max(...name.split('\n').map((line) => pen.measureText(line).width)) : pen.measureText('M').width);
+      const need = Math.max(...wide.slice(1).map((w, i) => (w + wide[i]) / 2));  // two neighbours: a long name between short ones has their room too
       const room = (flat ? v.frame.bbox.width : v.frame.bbox.height) / shown.length;
       if (need > room) crowded.push(`${(v.model.title && v.model.title.text) || 'untitled'}: ${shown.length} names along ${flat ? 'x' : 'y'}, ${Math.round(room)}px for each`);
     }
@@ -133,12 +134,12 @@ DATA = r'''(title) => {
   const bare = (m) => m.renderers.length ? m.renderers.every((r) => r.glyph && r.data_source && rows(r) === 0) : (m.center || []).every((part) => /Axis$|^Grid$|^Legend$/.test(part.type));
   const roots = docs.flatMap((d) => d.roots());
   for (const from of title ? roots.flatMap(parts).filter((m) => m.type === 'TabPanel' && m.title === title).map((m) => [m]) : [roots]) {
-    const plots = [...new Set(from.flatMap(parts))].filter((m) => m.renderers && m.x_range && m.visible !== false);
+    const figures = [...new Set(from.flatMap(parts))].filter((m) => m.renderers && m.x_range), plots = figures.filter((m) => m.visible !== false);
     const drawn = plots.map((p) => ({ title: (p.title && p.title.text) || 'untitled', dots: p.renderers.filter((r) => r.glyph && r.data_source && r.visible !== false) }));
     const empty = plots.filter(bare), most = Math.max(0, ...plots.map(area));
     // Data beside an equally large plot for the result is a good start.
     const main = plots.filter((m) => area(m) > 0.9 * most), none = main.length && main.every((m) => empty.includes(m));
-    return { figures: plots.length, empty: empty.map((m) => drawn[plots.indexOf(m)].title), main_empty: none ? drawn[plots.indexOf(main[0])].title : '',
+    return { figures: figures.length, empty: empty.map((m) => drawn[plots.indexOf(m)].title), main_empty: none ? drawn[plots.indexOf(main[0])].title : '',
       small: drawn.flatMap((p) => { const own = p.dots.filter((r) => r.glyph.type === 'Scatter' && rows(r)), all = own.reduce((n, r) => n + rows(r), 0);
         const line = p.dots.some((r) => r.glyph.type === 'Line' && rows(r));  // a few marks on a curve are no data
         return own.filter((r) => size(r) < 6 && all <= 2000 && (!line || rows(r) > 20)).slice(0, 1).map((r) => `${p.title}: ${all} dots of ${size(r)}px`); }) };
