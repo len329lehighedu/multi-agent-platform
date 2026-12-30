@@ -183,7 +183,12 @@ def _open_points(run: RunRecord, handed, can_spend: bool) -> dict:
         fix = _action("wait", "To have them fixed, raise the budget", "The limit is set by CLAUDE_MODULE_BUDGET_USD (per project) and CLAUDE_BUDGET_USD (total) in .env. "
                       "Restart the platform after raising it, and the Builder can go on from here.")
     actions = [fix]
-    if fix["action"] == "retry":
+    choice = delivery.ways(run, points) if fix["action"] == "retry" else None
+    if choice:  # the text of each can be changed before it is sent
+        reason += f" What the agents could not mend: {choice['cause']}"
+        actions = [_action("change", way["title"], way["means"], prefill=way["do"]) if way["asks_for_less"] else _action("retry", way["title"], way["means"], note=True, prefill=way["do"])
+                   for way in choice["ways"]] + ([fix] if any(not p.get("test") for p in mine) or all(way["asks_for_less"] for way in choice["ways"]) else [])
+    elif fix["action"] == "retry":
         actions.append(_action("retry", "Fix these with a hint", "Tell the Builder what you know, for example which value is right.", note=True))
     actions.append(_action("accept", "Keep it as it is", "The list goes away. You can still ask for a change at any time."))
     if handed.data.get("can_undo"):

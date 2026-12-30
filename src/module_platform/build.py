@@ -156,7 +156,11 @@ developer would before trying again. Reply with one JSON object and nothing else
   "cause": "one or two plain sentences a scientist who does not program can follow: what goes wrong, and where",
   "at_fault": "code" | "test" | "design" | "request",
   "fix": "the concrete change: which file and function, and what it must do instead (at most 80 words)",
-  "files": ["paths to change"]}}
+  "files": ["paths to change"],
+  "ways": [{"title": "at most 6 words: what the person gets", "means": "one plain sentence: what the learner will then see, and what is lost or uncertain", "do": "what the agents have to do, as an instruction", "asks_for_less": true | false}]}}
+ways: what the person can choose between if this cannot be mended; they do not program. Two or three that really differ, the one you advise first: to mend it (only when
+you know how, `asks_for_less` false); to show the same idea in a simpler or other way; to leave that part out and say so on the page (`asks_for_less` true for these).
+[] when at_fault is "test": there is nothing for the person to decide.
 at_fault: "code" when the module's code does not do what the design says; "test" when a test contradicts the design or never performs
 the action it checks; "design" when the plan itself cannot work as written, including a test that expects what the mathematics rules
 out (a minimum of a quantity that never rises by construction, equality of two things that differ by definition): say what would show
@@ -723,7 +727,9 @@ class ModuleBuilder:
         at_fault = artifact.get("at_fault") if artifact.get("at_fault") in ("code", "test", "design", "request") else "code"
         diagnosis = {"label": label, "available": True, "cause": str(artifact["cause"])[:600], "at_fault": at_fault,
                      "fix": str(artifact.get("fix", ""))[:800], "files": [str(f) for f in artifact.get("files", []) if isinstance(f, str)][:8],
-                     "open": [{"test": str(p.get("test", "")), "says": str(p.get("says", ""))[:400]} for p in artifact.get("open") or [] if isinstance(p, dict)][:12]}
+                     "open": [{"test": str(p.get("test", "")), "says": str(p.get("says", ""))[:400]} for p in artifact.get("open") or [] if isinstance(p, dict)][:12],
+                     "ways": [{"title": reports.clipped(str(w["title"]), 60), "means": reports.clipped(str(w.get("means") or ""), 300), "do": str(w["do"])[:900], "asks_for_less": w.get("asks_for_less") is True}
+                              for w in artifact.get("ways") or [] if isinstance(w, dict) and str(w.get("title") or "").strip() and str(w.get("do") or "").strip()][:3] if at_fault != "test" else []}
         self._emit(run_id, "build.diagnosed", diagnosis)
         return diagnosis
 
@@ -1103,7 +1109,7 @@ class ModuleBuilder:
         text = checks.render_build_summary(known["task_spec"], {**qa, "defects": delivery.defects(run, qa)} if qa else None, files, {**checks_result, "hard_to_read": works(checks_result)}, version, len(points))
         if points:
             text = delivery.render("The feature" if feature else "The module", points, _counts(checks_result.get("tests", [])),
-                                   str(checks_result.get("halted") or "")) + "\n\n" + text
+                                   str(checks_result.get("halted") or ""), delivery.ways(self.store.get(run_id), points)) + "\n\n" + text
         features = brief.feature_report(run, known, qa, checks_result.get("tests"))
         if features:
             text += "\n\n" + brief.render_features(features)
@@ -1644,7 +1650,7 @@ class ModuleBuilder:
         run = self.store.get(run_id)
         files = list(dict.fromkeys(f["path"] for f in file_set["files"]))
         if points:
-            text = delivery.render(f"Change {number}", points, _counts(result.get("tests", [])), str(result.get("halted") or "")) + f"\n\nChanged: {', '.join(files)}."
+            text = delivery.render(f"Change {number}", points, _counts(result.get("tests", [])), str(result.get("halted") or ""), delivery.ways(self.store.get(run_id), points)) + f"\n\nChanged: {', '.join(files)}."
         else:
             text = (f"Change {number} is in {len(files)} file(s): {', '.join(files)}. "
                     + ("This module has no tests the platform can run, so only opening it was checked." if result.get("untested") else "Automated checks: PASSED."))
@@ -2104,6 +2110,10 @@ class ModuleBuilder:
                 if proposal:
                     return {**result, "question": proposal}, file_set
             diagnosis, pending = pending or self._diagnose(run_id, module, known, result, label, tried=tried), None
+            if diagnosis and diagnosis.get("ways") and "(continued" not in label and self._only_our_limits(run_id, module, known, result) and self._opens(module):
+                # A number that we made up ourselves ("in 14 of 20 runs") is not worth half an hour of repairs, or a trick to reach it: the person decides (live, 2026-12-29).
+                result = {**result, "diagnosed": True}
+                break
             if diagnosis and diagnosis.get("at_fault") == "request":
                 result = {**result, "diagnosed": True}
                 break
@@ -2139,6 +2149,14 @@ class ModuleBuilder:
             # Before it is handed over: a test can fail alone and pass among the others.
             result = self._whole(run_id, module, known, result, label)
         return result, file_set
+
+    def _only_our_limits(self, run_id: str, module: Path, known: dict, result: dict) -> bool:
+        """Every test that still fails misses a limit that the agents chose, not the user."""
+        run, failing = self.store.get(run_id), [t for t in result.get("tests") or [] if t.get("status") not in ("ok", "skipped", "expected failure")]
+        sources = {path.relative_to(module).as_posix(): path.read_text(encoding="utf-8", errors="replace") for path in (module / "tests").rglob("*.py")}
+        words = "\n".join([run.goal, *(m.content for m in run.messages if m.role == "user"), self._asked(run)])
+        ours = {m["test"] for m in limits.near(failing, sources, known.get("task_spec") or {}, known.get("test_plan") or {}, words, far=True)}
+        return bool(failing) and all(t["name"] in ours for t in failing)
 
     def _whole(self, run_id: str, module: Path, known: dict, result: dict, label: str) -> dict:
         """Every check, after rounds that only ran the tests that failed."""

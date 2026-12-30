@@ -56,9 +56,10 @@ def _place(source: str, test: str, kind: str, limit: float) -> tuple[ast.Call, a
     return found[0] if len(found) == 1 else None
 
 
-def near(tests: list[dict], sources: dict[str, str], spec: dict, plan: dict, words: str) -> list[dict]:
+def near(tests: list[dict], sources: dict[str, str], spec: dict, plan: dict, words: str, far: bool = False) -> list[dict]:
     """The failing `tests` (records of run_checks) that miss an estimated limit by less than NEAR times: {"test", "path", "kind", "measured",
-    "limit"}. `sources`: the test files that may be corrected. `words`: all the user wrote; a number they gave is never an estimate."""
+    "limit"}. `sources`: the test files that may be corrected. `words`: all the user wrote; a number they gave is never an estimate. `far`: also
+    those that miss it by more."""
     given, found = said_numbers(_in_digits(words)), []
     cases, criteria = plan.get("cases", []), {c["id"]: c for c in spec.get("acceptance_criteria", [])}
     for test in tests:
@@ -80,7 +81,7 @@ def near(tests: list[dict], sources: dict[str, str], spec: dict, plan: dict, wor
             limit = 0.5 * 10 ** -written if kind == "places" else written
         else:
             continue
-        if limit == 0 or not 1 / NEAR <= measured / limit <= NEAR or given & {round(written, 10), round(limit, 10), round(limit * 100, 10)}:
+        if limit == 0 or not far and not 1 / NEAR <= measured / limit <= NEAR or given & {round(written, 10), round(limit, 10), round(limit * 100, 10)}:
             continue
         if _place(sources[path], test["name"], kind, written):
             found.append({"test": test["name"], "path": path, "kind": kind, "measured": measured, "limit": limit, "written": written})

@@ -202,6 +202,14 @@
         </div>
         <form id="composer" class="composer">
           <div id="live-line" class="live-row live-line" hidden></div>
+          <div id="early" class="gate look" role="status" hidden>
+            <svg class="icon gate-icon"><use href="#i-list"/></svg>
+            <div class="gate-body">
+              <p class="gate-title">The module opens already</p>
+              <p class="gate-text">Its tests pass. The agents are still adding what is missing and looking at the page, so some of it will change.</p>
+              <div class="gate-actions"><button id="early-open" class="ghost" type="button">Look at it now</button></div>
+            </div>
+          </div>
           <div id="run-notice" class="gate amber" role="status" hidden><svg class="icon gate-icon"><use href="#i-alert"/></svg><p id="run-notice-text" class="gate-text"></p></div>
           <div id="hint" class="gate amber" hidden><svg class="icon gate-icon"><use href="#i-help"/></svg><p id="hint-text" class="gate-text"></p></div>
           <div id="brief-gate" class="gate amber" role="group" aria-labelledby="brief-gate-title" hidden>

@@ -501,6 +501,40 @@ class SelfHealingTests(Helpers):
         run = self.wait_settled(client, run_id)
         self.assertEqual(len([e for e in run["events"] if e["type"] == "build.continued"]), 2)
 
+    def test_the_person_chooses_between_ways_to_go_on(self):
+        """The users (2026-12-30): a fault that is too hard is like a new feature: say what it is, propose how to solve it, or where else to go."""
+        ways = [{"title": "Mend the fit", "means": "The line follows the points; it may need a slower method.", "do": "Compute the slope by least squares.", "asks_for_less": False},
+                {"title": "Show the points only", "means": "The learner sees the data without a line.", "do": "Leave the line out and say so on the page.", "asks_for_less": True}, {"title": ""}]
+
+        class Asking(Scripted):
+            at_fault = "code"
+
+            def generate(inner, request):
+                if request.metadata.get("key") == "diagnosis":
+                    data = {"message": "m", "question": None, "handoff_summary": "h", "artifact": {
+                        "cause": "The line is flat, because the fit returns zeros.", "at_fault": inner.at_fault, "fix": "return the slope", "files": [ENGINE], "ways": ways}}
+                    return ModelResponse(text=json.dumps(data), structured_output=data, usage={})
+                return super().generate(request)
+
+        for at_fault in ("test", "code"):
+            provider = Asking(on_build=broken_build, on_repair=lambda text: reply({ENGINE: ORIGINAL if "by least squares." in text else BROKEN}))
+            provider.at_fault = at_fault
+            client, run_id, _ = self.run_to_end(provider)
+            client.post(f"/api/v1/runs/{run_id}/approve")
+            run = self.wait_settled(client, run_id)
+            text, actions = run["messages"][-1]["content"], run["recovery"]["actions"]
+            if at_fault == "test":  # a wrong test is nothing for a person to decide
+                self.assertNotIn("Ways to go on", text)
+                self.assertEqual(actions[0]["label"], "Fix these")
+        for part in ("could not mend: The line is flat", "1. Mend the fit: The line follows the points", "2. Show the points only", "Choose one below"):
+            self.assertIn(part, text)
+        self.assertEqual([(a["action"], a["label"], a.get("prefill"), a.get("note")) for a in actions[:3]], [
+            ("retry", "Mend the fit", "Compute the slope by least squares.", True), ("change", "Show the points only", "Leave the line out and say so on the page.", None),
+            ("accept", "Keep it as it is", None, None)])
+        client.post(f"/api/v1/runs/{run_id}/retry", json={"note": actions[0]["prefill"]})
+        run = self.wait_settled(client, run_id)
+        self.assertNotIn("open", [e for e in run["events"] if e["type"] == "build.completed"][-1]["data"])
+
     def test_a_new_cause_for_the_same_failure_earns_another_round(self):
         """Live failure (Kalman, 2026-12-15): two self-fixes chased the code; the third diagnosis found the test's own
         search for plot sources was wrong, but the loop had already stopped. Now that diagnosis is acted on."""

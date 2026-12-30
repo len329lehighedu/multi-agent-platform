@@ -599,7 +599,11 @@ function describeProblem(prefill = '') {
   const change = document.querySelector('input[name=mode][value=change]');
   if (change) change.checked = true;
   $('#prompt').placeholder = 'Describe what is wrong, what you expected, and where you saw it…';
-  if (prefill && !$('#prompt').value.trim()) $('#prompt').value = prefill;
+  // Another choice takes the place of the one before it, never of what the person wrote.
+  if (prefill && ['', state.prefilled].includes($('#prompt').value.trim())) {
+    $('#prompt').value = prefill;
+    state.prefilled = prefill.trim();
+  }
   $('#prompt').focus();
   $('#prompt').setSelectionRange($('#prompt').value.length, $('#prompt').value.length);
 }
@@ -662,6 +666,7 @@ function setPhase(phase, hint = '') {
     setAsking(null);
     setLive(null);
   } else setRunNotice('');
+  if (phase !== 'running') $('#early').hidden = true;
   renderLive();
   showTeam();
   state.failure = state.pendingFailure;
@@ -859,6 +864,12 @@ function ensurePreview(restart) {
   const tracked = next.finally(() => { if (previewCall === tracked) previewCall = null; });
   previewCall = tracked;
   return tracked;
+}
+
+async function openEarly() {
+  state.project = await api(`/api/v1/projects/${state.projectId}`);
+  $('#module-busy').hidden = true;
+  showTab('module');
 }
 
 async function doEnsurePreview(restart) {
@@ -1574,6 +1585,8 @@ function handle(event) {
       addTimeline(`Undone: ${plural(data.files.length, 'file')} put back`, 'amber', data.files.join(', '));
       break;
     case 'build.checks':
+      // Minutes before a first build is finished it can be used (5 to 10 of 15, measured 2026-12-30): nobody has to wait for the rest.
+      if (data.passed && state.runKind === 'module' && !state.built && state.phase === 'running') $('#early').hidden = false;
       addTimeline(data.passed ? 'Automated tests passed' : `Automated tests failed${data.round ? ` (after repair ${data.round})` : ''}`,
         data.passed ? 'green' : 'red', data.passed ? `${data.command} · ${(data.duration_ms / 1000).toFixed(1)}s` : data.output.slice(-200));
       break;
@@ -3703,6 +3716,7 @@ async function init() {
   $('#brief-form').addEventListener('change', briefInput);
   $('#brief-form').addEventListener('input', (e) => { if (e.target.matches('[data-other], textarea')) briefInput(e); });
   $('#brief-open').addEventListener('click', openBrief);
+  $('#early-open').addEventListener('click', () => openEarly().catch((error) => showError(error.message)));
   $('#editor-revert').addEventListener('click', revertEdit);
   $('#file-editor').addEventListener('input', syncEditor);
   $('#file-editor').addEventListener('keydown', (e) => {

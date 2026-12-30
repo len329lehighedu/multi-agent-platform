@@ -229,6 +229,18 @@ class Whole(StoppedHelpers):
         says, = [p["says"] for p in self.last(run, "build.completed")["open"]]
         self.assertTrue(says.endswith("Caveat: the two runs now differ in start value as well. Please decide whether that is acceptable."), says)
 
+    def test_a_limit_the_agents_made_up_is_not_worth_more_repairs(self):
+        """Live, 2026-12-29: "in 14 of 20 runs" was our own idea; 26 minutes and $0.90 later it passed, by a trick."""
+        way = {"title": "A longer training", "means": "It may show the effect.", "do": "Train longer.", "asks_for_less": False}
+        said = {"cause": "The effect is too small here.", "at_fault": "design", "fix": "train longer", "files": [], "ways": [way]}
+        for goal, goes_on in (("Build it", False), ("Build it; at least 14 of 20 runs must differ", True)):
+            team = Team(check="GreaterEqual(3, 14)", scripts={"diagnosis": lambda _r: said, "file_set:repair": lambda _r: {"files": [{"path": "engine/play.py", "content": "STEP = 1\n"}], "notes": "tried"}})
+            client = self.make_client({"fake": team})
+            client.application.extensions["module_foundry"]["builder"].screenshots = lambda _run, _out, _titles: {"shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": [], "layout": {}}
+            _, run = self.project_run(client, client.post("/api/v1/projects", json={"name": "Limits"}).get_json()["id"], goal)
+            self.assertEqual("build.continued" in [e["type"] for e in run["events"]], goes_on)
+            self.assertEqual(run["recovery"]["actions"][0]["label"], "A longer training")
+
     def test_the_tester_is_told_what_is_listed(self):
         team = Team(titles="")
         self.go(team)

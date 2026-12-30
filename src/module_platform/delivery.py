@@ -172,7 +172,14 @@ def open_points(failing: set[str], result: dict, known: dict, diagnosis: dict | 
     return points[:OPEN_LIMIT]
 
 
-def render(what: str, points: list[dict], counts: dict | None = None, stopped: str = "") -> str:
+def ways(run: RunRecord, points: list[dict]) -> dict | None:
+    """The diagnosis of a check the repairs did not mend in this work, when it says between what the person can choose. A fault that is too hard is work of
+    its own: what is wrong, how it could be solved, or where else to go (asked for by the users, 2026-12-30)."""
+    last = next((e.data for e in reversed(_since(run)) if e.type == "build.diagnosed" and e.data.get("available")), {})
+    return last if last.get("ways") and any(p.get("test") and not p.get("before") for p in points) else None
+
+
+def render(what: str, points: list[dict], counts: dict | None = None, stopped: str = "", choice: dict | None = None) -> str:
     """The first lines of the message that hands over work with open points."""
     passed, total = (counts or {}).get("ok", 0), sum((counts or {}).values())
     mine, older = [p for p in points if not p["before"]], [p for p in points if p["before"]]
@@ -183,4 +190,7 @@ def render(what: str, points: list[dict], counts: dict | None = None, stopped: s
         text += "\n\nAlready wrong before this work, so not caused by it:\n" + "\n".join(f"- {p['says']}" for p in older)
     if stopped:
         text += f"\n\nThe agents stopped repairing because the model could not be used any longer: {stopped.rstrip('.')}."
+    if choice and not stopped:
+        return (text + f"\n\nWhat the agents could not mend: {choice['cause']}\n\nWays to go on, the one they advise first:\n"
+                + "\n".join(f"{n}. {way['title']}: {way['means']}" for n, way in enumerate(choice["ways"], 1)) + "\n\nChoose one below, or say in the chat what you want instead.")
     return text + "\n\nChoose Fix these and the Builder goes on from here, or say in the chat what you want instead."
