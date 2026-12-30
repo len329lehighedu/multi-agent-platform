@@ -2727,7 +2727,7 @@ class ModuleBuilder:
 
         for round_number in range(1, VISUAL_ROUNDS + 2):
             shots = look()
-            if round_number == 1 and not shots.get("error") and layout_problems(shots.get("layout") or {}, leave=("empty", "dots", "text")):  # what that file can repair
+            if round_number == 1 and not shots.get("error") and layout_problems(shots.get("layout") or {}, leave=("empty", "dots", "text", "names")):  # what that file can repair
                 newer = self._newer_theme(run_id, module, known, checks_result)
                 if newer:
                     checks_result, shots = newer, look()
@@ -2772,7 +2772,7 @@ class ModuleBuilder:
                                                + "; ".join(str(i.get("problem", "")) for i in still[:3])), still
                 break
             # The Designer judges the look; after a fix of what it found it looks again at those issues only.
-            review = (self._designer_review(run_id, shots, ui, found, spec=spec, unsure=[*(checks_result.get("look") or []), *layout_questions(shots.get("layout") or {})])
+            review = (self._designer_review(run_id, shots, ui, found, spec=spec, unsure=[*(checks_result.get("look") or []), *layout_questions(shots.get("layout") or {}, ui)])
                       if round_number == 1 else
                       self._designer_review(run_id, shots, ui, found, earlier=designer_issues, spec=spec) if designer_issues else None)
             designer_issues = (review or {}).get("issues", [])

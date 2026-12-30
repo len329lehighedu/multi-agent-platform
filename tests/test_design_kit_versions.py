@@ -10,7 +10,7 @@ from module_platform.visual import raw_formulas
 from test_build import Scripted, reply
 from test_workflow import Helpers
 
-PRESENT = "d0ca7f2c54d4be53"
+PRESENT = "daa0dbbd0eaac8eb"
 OLD = design_kit.MODULE_THEME.replace("grid-template-columns: minmax(0, 1fr); ", "")
 FITS = {"app_width": 1280, "root_width": 1240, "plots": 3, "widest_plot": 880, "past_right_edge": 0}
 PAST = {**FITS, "past_right_edge": 4}

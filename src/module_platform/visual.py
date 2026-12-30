@@ -98,8 +98,22 @@ MEASURE = r'''() => {
         covered.push(`${(v.model.title && v.model.title.text) || 'untitled'}: ${under} of ${there} points`); break; }
     }
   } catch {}
+  // Names along an axis, printed over each other: 30 long names on a category axis were an unreadable smear.
+  const crowded = [], pen = document.createElement('canvas').getContext('2d'), css = (v) => typeof v === 'string' ? v : (v && v.value) || '';
+  for (const v of (window.foundryViews ? window.foundryViews() : []).filter((v) => v.model.renderers && v.frame && v.el && seen(v.el))) for (const side of ['below', 'above', 'left', 'right']) try {
+    const flat = side === 'below' || side === 'above', names = (f) => f.map((name) => Array.isArray(name) ? name[name.length - 1] : name).filter((name) => typeof name === 'string');
+    for (const axis of v.model[side].filter((m) => m.type === 'CategoricalAxis' && m.visible && m.major_label_policy.type === 'AllLabels' && ['horizontal', 0].includes(m.major_label_orientation))) {
+      const range = v.frame[flat ? 'x_ranges' : 'y_ranges'].get(axis[flat ? 'x_range_name' : 'y_range_name']), shown = names(range.factors), size = css(axis.major_label_text_font_size);
+      if (shown.length < 2 || !axis.major_label_text_color || axis.major_label_text_alpha === 0 || !parseFloat(size)) continue;
+      pen.font = `${size} ${css(axis.major_label_text_font) || 'helvetica'}`;
+      const wide = shown.map((name) => flat ? Math.max(...name.split('\n').map((line) => pen.measureText(line).width)) : pen.measureText('M').width);
+      const need = Math.max(...wide.slice(1).map((w, i) => (w + wide[i]) / 2));  // two neighbours: a long name between short ones has their room too
+      const room = (flat ? v.frame.bbox.width : v.frame.bbox.height) / shown.length;
+      if (need > room) crowded.push(`${(v.model.title && v.model.title.text) || 'untitled'}: ${shown.length} names along ${flat ? 'x' : 'y'}, ${Math.round(room)}px for each`);
+    }
+  } catch {}
   return {
-    cut_texts: [...new Set(cut.map((e) => e.textContent.trim().slice(0, 50)))].slice(0, 6), covered: covered.slice(0, 4),
+    crowded: crowded.slice(0, 4), cut_texts: [...new Set(cut.map((e) => e.textContent.trim().slice(0, 50)))].slice(0, 6), covered: covered.slice(0, 4),
     too_wide: [...new Set(wide.map((e) => `${e.className.match(/bk-(\w+)/)[1]} of ${fixed(e)}px in tab ${tabOf(e)}`))].slice(0, 4),
     app_width: Math.round(box.width), root_width: root ? Math.round(root.getBoundingClientRect().width) : null, plots: plots.length,
     widest_plot: Math.round(Math.max(0, ...plots.map((r) => r.width))),
@@ -120,12 +134,12 @@ DATA = r'''(title) => {
   const bare = (m) => m.renderers.length ? m.renderers.every((r) => r.glyph && r.data_source && rows(r) === 0) : (m.center || []).every((part) => /Axis$|^Grid$|^Legend$/.test(part.type));
   const roots = docs.flatMap((d) => d.roots());
   for (const from of title ? roots.flatMap(parts).filter((m) => m.type === 'TabPanel' && m.title === title).map((m) => [m]) : [roots]) {
-    const plots = [...new Set(from.flatMap(parts))].filter((m) => m.renderers && m.x_range && m.visible !== false);
+    const figures = [...new Set(from.flatMap(parts))].filter((m) => m.renderers && m.x_range), plots = figures.filter((m) => m.visible !== false);
     const drawn = plots.map((p) => ({ title: (p.title && p.title.text) || 'untitled', dots: p.renderers.filter((r) => r.glyph && r.data_source && r.visible !== false) }));
     const empty = plots.filter(bare), most = Math.max(0, ...plots.map(area));
     // Data beside an equally large plot for the result is a good start.
     const main = plots.filter((m) => area(m) > 0.9 * most), none = main.length && main.every((m) => empty.includes(m));
-    return { empty: empty.map((m) => drawn[plots.indexOf(m)].title), main_empty: none ? drawn[plots.indexOf(main[0])].title : '',
+    return { figures: figures.length, empty: empty.map((m) => drawn[plots.indexOf(m)].title), main_empty: none ? drawn[plots.indexOf(main[0])].title : '',
       small: drawn.flatMap((p) => { const own = p.dots.filter((r) => r.glyph.type === 'Scatter' && rows(r)), all = own.reduce((n, r) => n + rows(r), 0);
         const line = p.dots.some((r) => r.glyph.type === 'Line' && rows(r));  // a few marks on a curve are no data
         return own.filter((r) => size(r) < 6 && all <= 2000 && (!line || rows(r) > 20)).slice(0, 1).map((r) => `${p.title}: ${all} dots of ${size(r)}px`); }) };
@@ -231,7 +245,7 @@ with sync_playwright() as p:
         try:
             if title in result.get("layout", {}):
                 now = page.evaluate(DATA, title) or {}
-                result["layout"][title].update(opens_empty=opened.get("main_empty", ""), empty_at_first=opened.get("empty", [])[:6],
+                result["layout"][title].update(opens_empty=opened.get("main_empty", ""), empty_at_first=opened.get("empty", [])[:6], figures=now.get("figures"),
                                                still_empty=now.get("empty", [])[:6], small_dots=now.get("small", [])[:3])
         except Exception:
             pass
@@ -337,8 +351,9 @@ def capture(url: str, out_dir: Path, tab_titles: list[str]) -> dict:
 
     Returns {"shots", "console_errors", "app_rendered", "missing_tabs", "pressed", "layout"} or {"error"}; `layout`
     per tab: app_width, root_width (the Tabs), plots, widest_plot, past_right_edge, cut_controls, left_gap, right_gap (pixels
-    and counts), cut_texts, covered (points under a legend), and the same again under `wide` (a large screen) and `narrow` (the preview
-    beside the chat); once: opens_empty (the main plot), empty_at_first, still_empty (after the buttons) and small_dots, by title."""
+    and counts), cut_texts, covered (points under a legend), crowded (names over each other), and the same again under `wide` (a large screen) and `narrow` (the preview
+    beside the chat); once: opens_empty (the main plot), empty_at_first, still_empty (after the buttons) and small_dots, by title, and
+    the number of figures."""
     titles = list(tab_titles[:MAX_TABS]) or [""]
     # Into files, not pipes: a browser that does not close keeps a pipe open, and reading it to its end would wait for that
     # browser, even after the time limit.
@@ -418,12 +433,19 @@ def layout_problems(measured: dict, leave: tuple = ()) -> list[dict]:
     return found
 
 
-def layout_questions(measured: dict) -> list[str]:
+NO_FIGURE = re.compile(r"table|readout|text|equation|formula|score|summary|number|card", re.I)  # planned among the plots, and no figure of Bokeh
+
+
+def layout_questions(measured: dict, ui: dict | None = None) -> list[str]:
     """What the browser measured and only somebody who sees the pictures can judge."""
-    found = []
+    found, planned = [], {tab.get("title"): [p for p in tab.get("plots", []) if not NO_FIGURE.search(str(p.get("kind", "")))] for tab in (ui or {}).get("tabs", [])}
     for title, m in measured.items():
         if not isinstance(m, dict):
             continue
+        plots = planned.get(title, [])
+        if m.get("figures") is not None and m["figures"] < len(plots):
+            found.append(f"tab {title}: {len(plots)} plots are planned and it has {m['figures']}. Planned: "
+                         + "; ".join(str(p.get("question_answered") or p.get("id")) for p in plots) + ". Which one is missing, or does one plot answer two of them?")
         where, still = f"tab {title}" if title else "Bokeh app", m.get("still_empty") or []
         first = [name for name in m.get("empty_at_first") or [] if name != m.get("opens_empty") and name not in still]
         if still:
@@ -439,6 +461,9 @@ def _layout_at(title: str, m: dict, key: str) -> list[tuple[str, dict]]:
         found.append(("text", {"where": f"tab {title}" if title else "Bokeh app", "problem": f"These button texts or table headers do not fit{at}: {'; '.join(m['cut_texts'])}.",
                       "fix": "Shorten the text, or give it room: a button the whole width of the control panel, a table column a `width` that fits its title "
                              "(or fewer columns)."}))
+    if m.get("crowded") and key != "narrow":
+        found.append(("names", {"where": f"tab {title}" if title else "Bokeh app", "problem": f"The names along an axis are printed over each other{at} ({'; '.join(m['crowded'])}).",
+                      "fix": "Turn them (`p.xaxis.major_label_orientation = 0.9`), shorten them, put long names on the y axis, or give a plot with many names on the y axis more height."}))
     if m.get("plots"):
         app, widest = m.get("app_width") or 0, m.get("widest_plot") or 0
         where = f"tab {title}" if title else "Bokeh app"
