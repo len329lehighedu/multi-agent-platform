@@ -14,8 +14,8 @@ from types import SimpleNamespace
 import numpy as np
 from bokeh.colors import named
 from bokeh.core.property.vectorization import Field, Unspecified, Value
-from bokeh.models import (AnnularWedge, Axis, Band, Button, CategoricalAxis, CategoricalColorMapper, Circle, DataRange1d, DataTable, Div, Dropdown, FileInput, FixedTicker, GlyphRenderer, GraphRenderer,
-                          Grid, HBar, Image, ImageRGBA, ImageURL, LayoutDOM, Legend, Line, LogScale, MercatorAxis, MultiChoice, MultiSelect, Paragraph, Plot, PreText,
+from bokeh.models import (AllIndices, AnnularWedge, Axis, Band, Button, CategoricalAxis, CategoricalColorMapper, Circle, DataRange1d, DataTable, Div, Dropdown, FileInput, FixedTicker, GlyphRenderer, GraphRenderer,
+                          Grid, HBar, Image, ImageRGBA, ImageURL, LayoutDOM, Legend, Line, LogScale, MercatorAxis, MultiChoice, MultiLine, MultiSelect, Paragraph, Plot, PreText,
                           Range1d, Rect, Scatter, Step, StringFormatter, TextInput, Toggle, VBar, Wedge, Whisker)
 from sitecustomize import ASKS
 
@@ -33,6 +33,7 @@ TEX = re.compile(r"\\(?:(?:[dt]?frac|sqrt|sum|prod|int|partial|nabla|infty|cdot|
 FOLLOWS = re.compile(r"\b(fit\w*|model\w*|predict\w*|simulat\w*|regress\w*|estimat\w*|approximat\w*|trend|learned)\b", re.I)  # a line that should pass through the dots
 LIMIT = re.compile(r"upper|lower|limit|bound|threshold|[+\u00b1]", re.I)  # and one that should not
 LATER = re.compile(r"forecast|future|extrapolat|beyond", re.I)
+GROUPS = re.compile(r"(^|_)(label|class|group|kind|type|species|category|cluster|target|split|set)(es|s)?($|_)", re.I)  # a column that says what a point is
 KEPT = re.compile(r"\b(pinned|kept|saved|previous|earlier)\b", re.I)  # equal to the new run until something is changed
 
 
@@ -98,15 +99,33 @@ def _miscoloured(renderer) -> str:
     return ""
 
 
+def _nested(renderer) -> str:
+    """Bokeh draws nothing, and says nothing, for a line whose places are lists. A live module had a boundary and two margins that nobody could see (2026-12-29)."""
+    several = isinstance(renderer.glyph, MultiLine)
+    if not several and not isinstance(renderer.glyph, (Line, Step, Scatter, Circle)):
+        return ""
+    for name in ("xs", "ys") if several else ("x", "y"):
+        spec = _spec(renderer.glyph, name)
+        cells = list(renderer.data_source.data.get(spec.field, []))[:200] if isinstance(spec, Field) else []
+        lists = [isinstance(cell, (list, tuple, np.ndarray)) and all(isinstance(value, Real) for value in cell) for cell in cells]  # ("2025", "May") is one place on an axis of names
+        if cells and any(lists) and not several:
+            return f"its column '{spec.field}' holds lists, and it takes one number for each point: draw separate pieces with `multi_line`"
+        if cells and several and not any(lists):
+            return f"its column '{spec.field}' holds numbers, and `multi_line` takes a list for each line: use `line` for one line"
+    return ""
+
+
 def _draws(plot, renderer) -> bool:
     """At least one mark of this renderer can be seen: it has a row, a place on both axes and a colour."""
     if not hasattr(getattr(renderer, "data_source", None), "data"):
         return True  # a map, a network, a file the browser reads
-    return bool(_marks(plot, renderer)[1].any()) and "no colours" not in _miscoloured(renderer)
+    return bool(_marks(plot, renderer)[1].any()) and "no colours" not in _miscoloured(renderer) and not _nested(renderer)
 
 
 def _lost(plot, renderer, drawn) -> str:
     """Why a series that has values shows none of them. One of missing values only is a result that is not there yet."""
+    if nested := _nested(renderer):
+        return nested
     there, can = _marks(plot, renderer)
     if there.any() and not can.any():
         return "it is, or starts, at 0 or below, which has no place on a log axis: give it values above 0, or the plot a linear axis"
@@ -189,6 +208,11 @@ def _compared(plot, drawn, names):
         far = [np.sqrt(np.mean((v[i] - np.interp(u[i], x, y)) ** 2)) / np.std(v[i]) for (u, v), i in zip(beside, shared) if i.sum() > 5 and np.ptp(v[i]) > 0]  # marks along an axis are no data
         if far and min(far) > 1.2 and FOLLOWS.search(name.replace("_", " ")) and not LIMIT.search(name):
             yield "misses", f"'{name}'"
+    for r, name, _dots in dots:
+        if isinstance(getattr(r.view, "filter", None), AllIndices) and not any(isinstance(spec := _spec(r.glyph, look), Field) and spec.field in r.data_source.data for look in ("fill_color", "line_color", "marker", "size", "fill_alpha")):
+            for column, cells in r.data_source.data.items():
+                if GROUPS.search(str(column)) and 2 <= len(kinds := {str(cell) for cell in list(cells)[:5000]}) <= 8 and len(cells) >= 3 * len(kinds):
+                    yield "groups", f"'{name}' has {len(kinds)} kinds in its column '{column}'"
     words = lambda name: set(name.lower().split())
     for r, name, _line in lines:
         for points, other_name, _dots in dots:
@@ -477,5 +501,6 @@ class Look:
                  (compared("apart"), "A line covers none of the x values of the dots beside it: {}. Is it a forecast, or should it be computed for the same times or settings as the data?"),
                  (compared("misses"), "A line is far from the dots beside it: {}. Is it meant to follow them, and is a bad fit the lesson?"),
                  (compared("one colour"), "A line and dots with different names have nearly one colour: {}. Can the learner tell them apart, or do they belong together?"),
+                 (compared("groups"), "Dots of different groups look the same: {}. Does the learner have to tell the groups apart (a colour or marker for each)?"),
                  (compared("squeezed"), "Something much larger flattens the rest of the plot: {}. Can the learner still read what matters?"))
         return [text.format(_listed(places)) for found, text in kinds if (places := _once(found))]

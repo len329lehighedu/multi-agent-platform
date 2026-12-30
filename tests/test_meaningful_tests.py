@@ -385,7 +385,7 @@ class AnotherTab(SmallModule):
             builder, before, (result, files), events = self.corrected(failure)
             self.assertIs(result, before)  # what would have been handed over still is
             builder._restore.assert_called_once()
-            self.assertEqual((files, events["tests.whole_module"]), ([], {"tests": ["test_count"], "left": True}))
+            self.assertEqual((files, events["tests.whole_module"]), ([], {"tests": ["test_count"], "left": True, "tried": not isinstance(failure, Exception)}))  # a try that could not be made is made again
 
 
 class DrawnNumbers(SmallModule):

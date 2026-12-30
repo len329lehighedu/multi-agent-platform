@@ -436,6 +436,15 @@ def _flat(items) -> list:
     return [part for item in items for part in (_flat(item) if isinstance(item, (list, tuple)) else [item]) if part is not None]
 
 
+def _beside(main) -> list:
+    """`[p, [q, r]]` is p with q and r stacked beside it, unless they are plots over time, which each take the whole width."""
+    every = _flat(main)
+    if len(main) < 2 or any(isinstance(part, str) or _series(part) for part in every):
+        return every
+    return [column(*_flat(part), sizing_mode="stretch_both") if isinstance(part, (list, tuple)) and len(_flat(part)) > 1 else part
+            for part in ([part[0] if isinstance(part, (list, tuple)) and len(part) == 1 else part for part in main])]
+
+
 def layer_switches(**layers) -> CheckboxButtonGroup:
     """Buttons that show and hide parts of a plot: `layer_switches(x1=[...], x2=[...], Data=[...], Model=[...])`, each the
     renderers that draw_points and draw_model returned. One that is in several lists shows only while all of them are on."""
@@ -619,13 +628,15 @@ def _below(part):
 
 def tab_layout(panel, main, *args, below=(), intro: str = "") -> LayoutDOM:
     """A tab that fills the screen of a laptop or a larger one: the control panel at the left, the main plot beside it, and under both,
-    over the whole width, what comes next. `main` is a plot, a column (a plot and its switches) or a list; each further part is a plot, a
-    table, a Div, or a list of plots that share a row. Plots over time are never put side by side: each has the whole width, from edge to
+    over the whole width, what comes next. `main` is a plot, a column (a plot and its switches) or a list: at most two plots stand side by
+    side, a list inside it is a stack beside the first plot, and more plots come below. Each further part is a plot, a table, a Div, or a list of plots that share a row. Plots over time are never put side by side: each has the whole width, from edge to
     edge. Texts and tables in `main` stand above and below its plots. A drawing keeps its shape with `aspect_ratio=width / height`."""
     after = [part for part in [*args, *(below if isinstance(below, (list, tuple)) else [below])] if part is not None]
     panel = control_panel(panel) if isinstance(panel, (list, tuple, dict)) else panel
-    parts = [part for part in (_flat(main) if isinstance(main, (list, tuple)) else _kids(main) if isinstance(main, Row) else [main]) if part is not None]
+    parts = [part for part in (_beside(main) if isinstance(main, (list, tuple)) else _kids(main) if isinstance(main, Row) else [main]) if part is not None]
     plots = [part for part in parts if not isinstance(part, str) and _has_plot(part)]
+    if len(plots) > 2 and not any(isinstance(plot, Plot) and (_shape(plot) or _series(plot)) for plot in plots):  # three in a row beside the panel are too narrow to read
+        after, parts, plots = [plots[2:], *after], [part for part in parts if part not in plots[2:]], plots[:2]
     for part in [*plots, *(part for part in _flat(after) if not isinstance(part, str))]:
         for plot in part.select({"type": Plot}):
             _parity(plot)

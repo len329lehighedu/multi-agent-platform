@@ -66,6 +66,18 @@ class Kit(unittest.TestCase):
         self.assertEqual(r.glyph.marker, "triangle")
         self.assertEqual(self.labels(), ["cat", "dog", "Training data (2)", "Test data (1)"])
 
+    def test_at_most_two_plots_stand_beside_each_other(self):
+        """Live, 2026-12-29: `[p, [q, r]]` became three plots of 294 px in one row, and the Builder could not mend it from the tab."""
+        panel = lambda: self.kit["control_panel"](Slider(start=0, end=1, value=0))
+        top = lambda layout: next(child for child in layout.children if isinstance(child, Row))
+        for main in (lambda p, q, r: [p, [q, r]], lambda p, q, r: [p, q, r]):
+            plots = [figure(), figure(), figure()]
+            layout = self.kit["tab_layout"](panel(), main(*plots))
+            self.assertEqual(len(top(layout).children), 3)  # the panel and two parts
+            self.assertEqual({plot.id for plot in layout.select({"type": type(plots[0])})}, {plot.id for plot in plots})
+        pictures = [figure(aspect_ratio=1) for _ in range(3)]  # before, filter, after: compared side by side
+        self.assertEqual(len(top(self.kit["tab_layout"](panel(), pictures)).children), 4)
+
     def test_the_legend_names_nothing_that_is_not_drawn(self):
         data, fit, empty = dots(30), ColumnDataSource({"t": [], "y": []}), ColumnDataSource({"t": [], "y": []})
         self.kit["draw_points"](self.plot, data, "t", "y", "train")

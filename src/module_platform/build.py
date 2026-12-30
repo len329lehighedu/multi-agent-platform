@@ -2862,15 +2862,18 @@ class ModuleBuilder:
                 pending = None
             found = self._seen_by_code(module, shots)
             if round_number > VISUAL_ROUNDS or (round_number > 1 and self._repairs_cost(run_id) >= REPAIR_USD):
+                if designer_issues:  # the last fix's look is checked once more, with nothing left to fix it
+                    look_again = self._designer_review(run_id, shots, ui, found + known_faults(), earlier=designer_issues, spec=spec)
+                    still = designer_issues if look_again is None else look_again["issues"]  # not looked at again: still open
+                    self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if found + still else "looks_right", "issues": found + still})
+                    if still and not found:
+                        return checks_result, (f"Visual review: after {len(fixed)} fix(es) the Designer still sees: "
+                                               + "; ".join(str(i.get("problem", "")) for i in still[:3])), still
+                    # What code measured does not stand for what the Designer saw: a boundary that was never drawn was dropped for a narrow plot (live, 2026-12-29).
+                    found = [*still, *found]
                 if found:
                     return checks_result, (f"Visual review: after {len(fixed)} fix(es) the app still has problems in the browser: "
                                            + "; ".join(i["problem"] for i in found[:3])), found
-                if designer_issues:  # the last fix's look is checked once more, with nothing left to fix it
-                    still = (self._designer_review(run_id, shots, ui, found + known_faults(), earlier=designer_issues, spec=spec) or {}).get("issues", [])
-                    self._emit(run_id, "visual.reviewed", {"round": round_number, "verdict": "fix" if still else "looks_right", "issues": still})
-                    if still:
-                        return checks_result, (f"Visual review: after {len(fixed)} fix(es) the Designer still sees: "
-                                               + "; ".join(str(i.get("problem", "")) for i in still[:3])), still
                 break
             # The Designer judges the look; after a fix of what it found it looks again at those issues only.
             review = (self._designer_review(run_id, shots, ui, found + known_faults(), spec=spec, unsure=[*(checks_result.get("look") or []), *layout_questions(shots.get("layout") or {}, ui, " ".join(checks_result.get("look") or []))])

@@ -281,7 +281,8 @@ opened, from the `X-File-Hash` header of the routes that return a file's text (`
 is another one by now the save is refused with 409 `file_changed` and nothing is written. Without it a save works as
 before. `PUT /projects/{id}/files/{path}` and `POST /projects/{id}/revert-edit` do the same for a project without a
 run (no run event is recorded). A file whose checks fail is kept, with the failing
-output returned. Event: `file.edited` (`path`, `by`, `edit`, `checks_passed`).
+output returned. Event: `file.edited` (`path`, `by`, `edit`, `checks_passed`; `app` when every test passes and only these plots or
+tables are hard to read).
 `POST /runs/{run_id}/revert-edit` with `{"edit": "<id>"}` undoes the latest manual edit, only while the
 file is still exactly as that edit left it (else 400); event `file.edit_reverted`. The console's Files tab is the
 editor for these routes, and it restarts the preview after each save.
@@ -415,7 +416,7 @@ repair is told what is wrong. Event `limits.checked`: `tests`, `corrected` (test
 ## Tests about the whole module
 
 At the end of a build or change that wrote tests, the tests that look at the whole app run once more on a copy with an empty tab. Event
-`tests.whole_module` names those that then fail; the Builder corrects them and they are run with that tab again, or they stay and the summary says so (`left`).
+`tests.whole_module` names those that then fail; the Builder corrects them and they are run with that tab again, or they stay and the summary says so (`left`; `tried` when a repair was really made, so that it is not paid for again).
 
 ## Changes to failing tests
 

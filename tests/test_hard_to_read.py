@@ -170,9 +170,27 @@ class Whole(StoppedHelpers):
         self.assertEqual({p.relative_to(self.module).as_posix(): p.read_bytes() for p in self.module.rglob("*.py")}, before)
 
     def test_a_skipped_planned_test_is_named_beside_it(self):
-        team = Team(titles="", check='IsNotNone(build_app())\n\n    @unittest.skip("later")\n    def test_t1_other(self):\n        self.assertTrue(True)')
+        team = Team(titles="", check='IsNotNone(build_app())\n\n    @unittest.skip("later")\n    def test_t5_other(self):\n        self.assertTrue(True)')
         _, run = self.go(team)
-        self.assertEqual({p["test"] for p in self.last(run, "build.completed")["open"]}, {"", "test_t1_other"})
+        self.assertEqual({p["test"] for p in self.last(run, "build.completed")["open"]}, {"", "test_t5_other"})
+
+    def test_what_the_designer_saw_is_not_dropped_for_what_code_measured(self):
+        """Live, 2026-12-29: the boundary of a support vector machine was never drawn, the Designer said so twice, and only a narrow plot was handed over as open."""
+        issue = {"where": "Train", "problem": "The boundary is not drawn.", "fix": "tabs/train_tab.py: draw it"}
+        for answer in ({"verdict": "fix", "issues": [issue]}, None):  # it sees it still, or its last look fails
+            looks = []
+
+            def review(_request):
+                looks.append(1)
+                return answer if len(looks) > 2 else {"verdict": "fix", "issues": [issue]}
+            team = Team(scripts={"visual_review": review, "file_set:visual": lambda _r: {"files": [{"path": "engine/play.py", "content": f"STEP = {len(looks)}\n"}], "notes": "tried"}})
+            client = self.make_client({"fake": team})
+            narrow = {"Train": {"app_width": 1280, "root_width": 1232, "plots": 3, "widest_plot": 294, "past_right_edge": 0}}
+            client.application.extensions["module_foundry"]["builder"].screenshots = lambda _run, _out, _titles: {
+                "shots": [], "console_errors": [], "app_rendered": True, "missing_tabs": [], "layout": narrow}
+            _, run = self.project_run(client, client.post("/api/v1/projects", json={"name": "Boundary"}).get_json()["id"], "Build it")
+            says = " ".join(p["says"] for p in self.last(run, "build.completed")["open"])
+            self.assertTrue("The boundary is not drawn." in says and "294px" in says, says)
 
     def test_the_tester_is_told_what_is_listed(self):
         team = Team(titles="")

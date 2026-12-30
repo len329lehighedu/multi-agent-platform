@@ -228,6 +228,18 @@ app(Fit=column(button("Fit", lambda: s.update(data=dict(x=[1, 2, 3, 4, 5], y=%s)
         good = self.opened(body % ("np.where(x < 5, 0, x)", '["red", "blue"]', '["0", "1"]', ".5", "[1, 2, 1, 0, 1]"))
         self.assertEqual((good["faults"], good["look"]), ("", []))
 
+    def test_a_line_whose_places_are_lists_is_not_drawn(self):
+        """Live, 2026-12-29: pieces of a boundary went to `line`, Bokeh drew nothing and said nothing, and every test passed."""
+        body = "p = figure(title='Margin', **NAMED); p.scatter(x, x); p.%s(source=ColumnDataSource(dict(a=%s, b=%s)), legend_label='boundary', **dict(%s)); app(Fit=p)"
+        pieces = "[[1, 2], [2, 3]]"
+        self.one(self.opened(body % ("line", pieces, pieces, "x='a', y='b'")), "not drawn as meant", "'boundary' in 'Margin'", "multi_line")
+        self.assertEqual(self.opened(body % ("multi_line", pieces, pieces, "xs='a', ys='b'"))["faults"], "")
+
+    def test_groups_that_look_alike_are_a_question(self):
+        body = "p = figure(title='Classes', **NAMED); s = ColumnDataSource(dict(x=x, y=x, label=['a', 'b'] * 25)); p.scatter('x', 'y', source=s, legend_label='points'%s); app(Fit=p)"
+        self.assertIn("'points' has 2 kinds in its column 'label'", " ".join(self.opened(body % "")["look"]))
+        self.assertEqual(self.opened(body % ", color=factor_cmap('label', ['red', 'blue'], ['a', 'b'])")["look"], [])
+
     def test_a_series_without_a_result_yet_or_shown_later_is_quiet(self):
         said = self.opened("""
 p = figure(title="Fit", y_axis_type="log", **NAMED); p.line(x, x + 1); p.line(x, np.full(50, np.nan), color="red", legend_label="nothing yet")
