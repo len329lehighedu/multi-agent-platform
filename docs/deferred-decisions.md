@@ -1,10 +1,12 @@
 # Deferred decisions
 
-## Authentication and authorization (revisit at deploy time)
+## Authentication and authorization (not planned)
 
-Not implemented. The console and `/api/v1` are open on localhost only.
+**Decided on 2026-12-30: the platform is not put on the internet.** Every developer clones the repository and runs it on their own computer, and modules are
+shared through GitHub. So there is no sign-in, no server and no sandbox for what the agents write: the console and `/api/v1` answer on localhost only, and
+must not be opened to others, because generated code runs with the rights of the person who started the platform.
 
-Planned for deployment:
+What would be needed first if that is ever decided differently:
 
 - Database-backed users and run store (replace `JsonRunStore`; the store boundary already exists).
 - Google OAuth sign-in.
