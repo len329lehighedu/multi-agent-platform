@@ -86,14 +86,18 @@ class LooseEnds(unittest.TestCase):
     def test_a_setting_that_is_stored_and_never_read_is_found(self):
         """Changing a control in one tab did not change the other tabs that depend on it."""
         train = ("def train_tab_layout(engine, storage):\n    depth = Slider(title='Depth', start=1, end=9, value=3)\n"
-                 "    def keep():\n        storage['depth'] = int(depth.value)\n    def moved(attr, old, new):\n        storage['seed'] = new\n")
+                 "    def keep():\n        storage['depth'] = int(depth.value)\n    def moved(_attr, _old, value):\n        storage['seed'] = int(value)\n"
+                 "    depth.on_change('value', lambda attr, old, new: storage.update(size=new))\n")
         module = self.module(tabs__train_tab=train, tabs__look_tab="def look_tab_layout(engine, storage):\n    return engine.fit(depth=3)\n", engine__model="def fit(depth, seed=0):\n    return depth\n")
-        self.assertEqual(self.names(module), {("unread", "depth"), ("unread", "seed")})
+        self.assertEqual(self.names(module), {("unread", "depth"), ("unread", "seed"), ("unread", "size")})
         self.assertIn('tabs/train_tab.py:4 stores a control\'s value as storage["depth"], but no file of the module reads that entry', loose_ends.line(loose_ends.find(module)[0]))
-        for look in ("storage['depth'] + storage.get('seed', 0)", "[storage[name] for name in ('depth', 'seed')]", "engine.fit(**storage)", "dict(storage.items())",
-                     "[mine[f'{name}'] for mine in [storage]]", "('depth' in storage, storage.pop('seed'))"):
+        for look in ("storage['depth'] + storage.get('seed', 0) + storage['size']", "[storage[name] for name in ('depth', 'seed', 'size')]", "engine.fit(**storage)", "dict(storage.items())",
+                     "[mine[f'{name}'] for mine in [storage]]", "('depth' in storage, storage.pop('seed'), storage['size'])",
+                     "[show(name) for name in sorted(storage)]", "print(storage)", "storage[engine.names()[0]]", "storage.get(engine.name)"):
             module = self.module(tabs__train_tab=train, tabs__look_tab=f"def look_tab_layout(engine, storage):\n    return {look}\n")
             self.assertEqual(self.names(module), set(), look)
+        module = self.module(tabs__train_tab=train, tabs__look_tab="def look_tab_layout(engine, storage):\n    for name in storage:\n        show(name)\n    new = engine.rows()\n    storage['rows_seen'] = new\n")
+        self.assertEqual(self.names(module), set())
 
     def test_a_shared_dictionary_that_goes_ways_that_cannot_be_followed(self):
         """Correct code in other styles: each stores `run` in the shared dictionary, under another name."""

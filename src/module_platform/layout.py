@@ -265,7 +265,7 @@ CONTROLS_STEP = ("the controls", "the tabs one after another", "the controls aft
 CONTROLS_FAIL = "The app opens, but these controls do not work for a learner who changes them:"
 DRAWN_FAIL = "The app opens, but a learner cannot read these plots and tables:"
 FAULT_LINE = "[platform fault] "  # each fault once more on a line of its own: to compare with what was there before, and for the person
-LEFT_LINE = "[platform left] "  # what there was no time to try
+LEFT_LINE = "[platform left] "  # what the checks did not get to: no time, or faults enough before it
 LOOK_LINE = "[platform look] "  # what code cannot tell from a fault: for the Designer, who sees the pictures
 
 # Runs in a subprocess with the module folder as argv[1] and the entry file as argv[2]. The "[platform step]" lines say what
@@ -471,7 +471,7 @@ def leave():  # a slow callback, or a thread that one started, is not waited for
         print("DRAWN_FAIL", *[text for text, _places in unseen], sep=chr(10))
     for line in [*(fault[2:] for fault in faults), *(line for _text, places in unseen for line in places)]:
         print("FAULT_LINE" + line)
-    for question in [*drawn.questions(), *tried.questions()]:
+    for question in drawn.questions():
         print("LOOK_LINE" + question)
     if untried:
         print("LEFT_LINE" + ", ".join([*untried.values()][:8]) + (f" and {len(untried) - 8} more" if len(untried) > 8 else ""))
@@ -481,7 +481,7 @@ def leave():  # a slow callback, or a thread that one started, is not waited for
 
 def at_most(seconds):
     watch = threading.Timer(seconds, leave)
-    watch.daemon, watch.name = True, "platform"
+    watch.daemon = True
     watch.start()
     return watch
 
@@ -558,9 +558,12 @@ from bokeh.models import Button, Tabs
 drawn = Look({name: f"tabs/{stem}_tab.py" for stem, name in sys.modules["module_tabs"].find_tabs()} if hasattr(sys.modules.get("module_tabs"), "find_tabs") else {})
 tabs = next(iter(sorted(doc.select({"type": Tabs}), key=lambda t: -len(t.tabs))), None)
 panels = list(tabs.tabs) if tabs else []  # not their contents: a tab may get new ones when it opens
-places = panels or [SimpleNamespace(title="", child=doc)]  # an app without tabs: its buttons are pressed too
-working = lambda: {*(thread for thread in threading.enumerate() if thread.name != "platform"), *doc.session_callbacks}  # which ones, not how many: a stopped timer may still be counted
-tried = Tried(doc, tabs, places, hidden, tell, hidden_mistakes, working)
+def beside(what):  # what is on the page outside the tabs, which is all of it when there are none
+    inside = {m.id for panel in panels for m in panel.child.references()}
+    return [m for m in doc.select(what) if m.id not in inside]
+
+places = [*panels, SimpleNamespace(title="", child=SimpleNamespace(select=beside))]
+tried = Tried(doc, tabs, places, hidden, tell, hidden_mistakes)
 untried = {w.id: f"{type(w).__name__} '{label(w)}'" for w in [*(w for w, _name, _old in controls(doc)), *in_order(doc, Button)] if not w.disabled and w.id not in hidden
            and (any(w._callbacks.get(name) for name in ("value", "active", "value_throttled")) or w._event_callbacks.get("button_click"))}
 hidden_mistakes("Opening the app")
@@ -572,7 +575,8 @@ trying.clear()
 watch.cancel()
 step("the tabs one after another")
 watch = at_most(3 * SECONDS)
-opened, pressed, before = set(), False, working()
+opened, pressed, before = set(), False, {*threading.enumerate(), *doc.session_callbacks}
+later = lambda: bool({*threading.enumerate(), *doc.session_callbacks} - before)  # which ones, not how many: a stopped timer may still be counted
 
 def go_to(at, after=""):
     title = panels[at].title
@@ -602,9 +606,9 @@ for at, panel in enumerate(places):
         untried.pop(button.id, None)
         if button.disabled or button.id in hidden or not button._event_callbacks.get("button_click"):
             continue
-        what = f"Button '{button.label}'" + (f" in the tab '{title}'" if tabs else "")
+        what = f"Button '{button.label}'" + (f" in the tab '{title}'" if at < len(panels) else "")
         try:
-            if tabs:
+            if at < len(panels):
                 tabs.set_from_json("active", at)
             button._trigger_event(ButtonClick(button))
         except Exception as error:
@@ -614,15 +618,15 @@ for at, panel in enumerate(places):
         pressed = True
         hidden_mistakes(what)
         answers += hook.texts
-        if tabs:
+        if at < len(panels):
             drawn.look(title, panel.child, pressed=True)
         came = ""
         for to in [to for to in range(len(panels)) if to != at]:
-            go_to(to, f" after '{button.label}' in the tab '{title}'{came}")
+            go_to(to, f" after {what[7:]}{came}")
             came = f" and the tab '{panels[to].title}'"
         hook.texts.clear()
-    if tabs and not stopped:
-        drawn.all_pressed(title, panel.child, answers, bool(working() - before))
+    if not stopped:
+        drawn.all_pressed(title, panel.child, answers, later())
 
 if not pressed:  # the first tab last: it is open already, and nothing happens when it is opened
     for at in [*range(1, len(panels)), 0][:len(panels)]:
@@ -643,8 +647,7 @@ if len(faults) < 4:
     step("each choice with its buttons")
     watch = at_most(SECONDS + 1)
     try:
-        tried.each(SECONDS - 1, waits=drawn.told)
-        tried.runs()
+        tried.each(SECONDS - 1)
         watch.cancel()
         step("an upload")
         watch = at_most(SECONDS)

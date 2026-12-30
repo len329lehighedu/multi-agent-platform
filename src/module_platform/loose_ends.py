@@ -152,7 +152,8 @@ class _Shared(ast.NodeVisitor):
         self.passed: list[tuple[str, int | str, ast.AST]] = []  # (function, position or keyword, what it gets)
         self.takes: list[tuple[str, list[str]]] = []  # (function or class, its parameters)
         self.settings: list[tuple[str, str, int]] = []  # (the dictionary's name here, key, line): what a control writes there
-        self.whole: list[str] = []  # dictionaries that are read as a whole: `storage.items()`, `fit(**storage)`
+        self.whole: list[str] = []  # dictionaries that are read as a whole (`storage.items()`, `fit(**storage)`), or by a name only known while running
+        self._new = ""  # what `def moved(attr, old, new)` calls the value it is given
 
     def _store(self, name: str, key) -> None:
         text = self._text(key)
@@ -179,11 +180,20 @@ class _Shared(ast.NodeVisitor):
         elif value is not None and not isinstance(value, ast.Constant):
             self.unknown.append(name)
 
-    def visit_FunctionDef(self, node):
-        self.takes.append((node.name, [a.arg for a in (*node.args.posonlyargs, *node.args.args) if a.arg not in ("self", "cls")]))
-        self.generic_visit(node)
+    def _setting(self, name: str, key, value) -> None:
+        if self._text(key) and (_from_control(value) or any(isinstance(n, ast.Name) and n.id == self._new for n in ast.walk(value))):
+            self.settings.append((name, self._text(key), value.lineno))
 
-    visit_AsyncFunctionDef = visit_FunctionDef
+    def visit_FunctionDef(self, node):
+        given, outer = [a.arg for a in (*node.args.posonlyargs, *node.args.args) if a.arg not in ("self", "cls")], self._new
+        if not isinstance(node, ast.Lambda):
+            self.takes.append((node.name, given))
+        if len(given) == 3 and given[1].strip("_") in ("", "o", "old"):
+            self._new = given[2]
+        self.generic_visit(node)
+        self._new = outer
+
+    visit_AsyncFunctionDef = visit_Lambda = visit_FunctionDef
 
     def visit_ClassDef(self, node):
         self.generic_visit(node)
@@ -193,8 +203,8 @@ class _Shared(ast.NodeVisitor):
         for target in node.targets:
             if _holder(target):
                 self.filled(_holder(target), node.value)
-            if isinstance(target, ast.Subscript) and self._text(target.slice) and (_from_control(node.value) or _holder(node.value) == "new"):  # def moved(attr, old, new)
-                self.settings.append((_holder(target.value), self._text(target.slice), node.lineno))
+            if isinstance(target, ast.Subscript):
+                self._setting(_holder(target.value), target.slice, node.value)
         self.generic_visit(node)
 
     def visit_Attribute(self, node):
@@ -210,6 +220,7 @@ class _Shared(ast.NodeVisitor):
     visit_AnnAssign = visit_AugAssign = visit_NamedExpr = _one
 
     def visit_For(self, node):
+        self.whole.append(_holder(node.iter))
         if _holder(node.target):
             self.unknown.append(_holder(node.target))
         self.generic_visit(node)
@@ -221,6 +232,8 @@ class _Shared(ast.NodeVisitor):
             self._store(_holder(node.value), node.slice)
         elif isinstance(node.ctx, ast.Load) and _holder(node.value) == "storage" and self._text(node.slice):
             self.reads.append((self._text(node.slice), node.lineno, f'storage["{self._text(node.slice)}"]', False))
+        elif isinstance(node.ctx, ast.Load) and not self._text(node.slice):
+            self.whole.append(_holder(node.value))
         self.generic_visit(node)
 
     def visit_Compare(self, node):
@@ -230,6 +243,8 @@ class _Shared(ast.NodeVisitor):
 
     def visit_Call(self, node):
         does, name = (node.func.attr, _holder(node.func.value)) if isinstance(node.func, ast.Attribute) else ("", "")
+        if does in ("get", "pop") and node.args and not self._text(node.args[0]):
+            self.whole.append(name)
         if node.args and does in ("setdefault", "__setitem__"):
             self._store(name, node.args[0])
         elif does == "update":
@@ -237,10 +252,13 @@ class _Shared(ast.NodeVisitor):
                 self.filled(name, value)
             for word in node.keywords:
                 self._store(name, ast.Constant(word.arg)) if word.arg else self.unknown.append(name)
+                self._setting(name, ast.Constant(word.arg), word.value) if word.arg else None
         elif node.args and does == "get" and name == "storage" and self._text(node.args[0]):
             self.reads.append((self._text(node.args[0]), node.lineno, f'storage.get("{self._text(node.args[0])}")', True))
         self.whole += [_holder(word.value) for word in node.keywords if word.arg is None]
         called = _holder(node.func)
+        if called in ONLY_READ - {"len", "bool", "isinstance", "id"}:
+            self.whole += map(_holder, node.args)
         if called:
             self.passed += [(called, at, value) for at, value in [*enumerate(node.args), *((word.arg, word.value) for word in node.keywords if word.arg)]]
         self.generic_visit(node)
