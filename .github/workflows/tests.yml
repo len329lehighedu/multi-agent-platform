@@ -19,7 +19,7 @@ jobs:
         python: ["3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os == 'macos-latest' }} # GitHub often has no Mac free; the platform is written and tested on one
-    timeout-minutes: 50 # Windows needs about 27
+    timeout-minutes: 90 # Windows needed 35 to more than 50 on 2026-12-30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -38,6 +38,10 @@ jobs:
         run: python scripts/failed_tests.py suite.log
         env:
           PYTHONUTF8: "1"
+      - name: Say where it stopped when the time was over
+        if: cancelled()
+        shell: bash
+        run: echo "::error title=Stopped at::$(tail -c 700 suite.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
 
   # What a teammate does, in a folder with a space and an accent in its name: clone, start, then a whole module in a browser (the recorded demo).
   first-start:
